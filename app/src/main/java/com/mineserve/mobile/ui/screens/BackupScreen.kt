@@ -30,11 +30,15 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -77,6 +81,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** 待确认导入的来源（kind: folder / archive） */
+private data class PendingImport(val kind: String, val uri: Uri)
+
 @Composable
 fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
     val context = LocalContext.current
@@ -103,6 +110,10 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
     }
     // 待删除的外部备份文件（二次确认）
     var pendingDeleteBackup by remember { mutableStateOf<String?>(null) }
+    // 待重命名的外部备份
+    var pendingRenameBackup by remember { mutableStateOf<String?>(null) }
+    var renameValue by remember { mutableStateOf("") }
+    LaunchedEffect(pendingRenameBackup) { renameValue = pendingRenameBackup ?: "" }
     // 权限引导对话框（首次进入未授权弹一次）
     var showPermDialog by remember { mutableStateOf(false) }
     var permDialogShown by remember { mutableStateOf(false) }
@@ -144,6 +155,62 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
         exportTarget = null
     }
 
+    // 导入服务器（SAF 文件夹 / 压缩包选择 → 确认对话框）
+    val importingServer by vm.isImportingServer.collectAsState()
+    var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
+    var importName by remember { mutableStateOf("") }
+    val folderImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let { pendingImport = PendingImport("folder", it) }
+    }
+    val archiveImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        uri?.let { pendingImport = PendingImport("archive", it) }
+    }
+    LaunchedEffect(pendingImport) {
+        pendingImport?.let { p -> importName = vm.proposeImportName(p.kind, p.uri) ?: "" }
+    }
+
+    // 导入确认对话框（可修改服务器名称）
+    if (pendingImport != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(stringResource(R.string.import_server_title), fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.import_server_confirm_hint), color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = importName,
+                        onValueChange = { importName = it },
+                        label = { Text(stringResource(R.string.import_server_name_label)) },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(R.string.import_server_detect_hint), color = Muted, fontSize = 10.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val p = pendingImport!!
+                    pendingImport = null
+                    val name = importName.trim().ifBlank { null }
+                    if (p.kind == "folder") vm.importServerFromFolder(p.uri, name)
+                    else vm.importServerFromArchive(p.uri, name)
+                }) {
+                    Text(stringResource(R.string.import_server_confirm), color = Indigo, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text(stringResource(R.string.import_server_cancel), color = Muted)
+                }
+            }
+        )
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         // 嵌套在外层 McApp Scaffold 内：insets 已由外层消费，这里不再重复应用，避免顶部空白/白色遮挡
@@ -154,11 +221,11 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
         ) {
             HeaderBlock(eyebrow = stringResource(R.string.eyebrow_backup), title = stringResource(R.string.s324))
 
-            McCard(title = "自动备份") {
-                Text("仅在服务端运行时写入公共备份目录，自动清理仅作用于同服务器、同类型的自动备份。", color = Muted, fontSize = 11.sp)
+            McCard(title = stringResource(R.string.bk_auto_title)) {
+                Text(stringResource(R.string.bk_auto_hint), color = Muted, fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "关闭", 30 to "30分钟", 60 to "1小时", 180 to "3小时").forEach { (minutes, label) ->
+                    listOf(0 to stringResource(R.string.bk_off), 30 to stringResource(R.string.bk_30min), 60 to stringResource(R.string.bk_1hour), 180 to stringResource(R.string.bk_3hours)).forEach { (minutes, label) ->
                         SegPill(text = label, selected = config.autoBackupIntervalMin == minutes) {
                             vm.setAutoBackupInterval(minutes)
                         }
@@ -180,19 +247,19 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                 OutlinedTextField(
                     value = if (config.autoBackupIntervalMin > 0) config.autoBackupIntervalMin.toString() else "",
                     onValueChange = { vm.setAutoBackupInterval(it.toIntOrNull() ?: 0) },
-                    label = { Text("自定义间隔（分钟）") },
+                    label = { Text(stringResource(R.string.bk_interval_custom)) },
                     singleLine = true,
                     modifier = Modifier.width(180.dp)
                 )
                 OutlinedTextField(
                     value = config.maxSnapshots.toString(),
                     onValueChange = { vm.setMaxSnapshots(it.toIntOrNull() ?: config.maxSnapshots) },
-                    label = { Text("自动保留数量") },
+                    label = { Text(stringResource(R.string.bk_max_keep)) },
                     singleLine = true,
                     modifier = Modifier.width(150.dp)
                 )
             }
-            Text("间隔范围 5–10080 分钟；保留数量范围 1–100。输入 0 可关闭自动备份。", color = Muted, fontSize = 11.sp)
+            Text(stringResource(R.string.bk_auto_hint2), color = Muted, fontSize = 11.sp)
 
             if (!hasStoragePerm) {
                 Box(
@@ -258,8 +325,8 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                 )
             }
 
-            McCard(title = "手动世界备份") {
-                Text("保存到 /storage/emulated/0/世界与服务器的备份/", color = Muted, fontSize = 11.sp)
+            McCard(title = stringResource(R.string.bk_manual_world)) {
+                Text(stringResource(R.string.bk_save_to), color = Muted, fontSize = 11.sp)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -319,6 +386,53 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                 )
             }
 
+            // 导入服务器（文件夹 / 压缩包）
+            McCard(title = stringResource(R.string.import_server_title)) {
+                Text(stringResource(R.string.import_server_hint), color = Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { folderImportLauncher.launch(null) },
+                        enabled = isBootstrapped && !importingServer,
+                        colors = ButtonDefaults.buttonColors(containerColor = Indigo),
+                        shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.import_server_folder), color = Color.White, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { archiveImportLauncher.launch(arrayOf("*/*")) },
+                        enabled = isBootstrapped && !importingServer,
+                        colors = ButtonDefaults.buttonColors(containerColor = Coral),
+                        shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Archive, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.import_server_archive), color = Color.White, fontSize = 12.sp)
+                    }
+                }
+                if (importingServer) {
+                    val importProgress by vm.importProgress.collectAsState()
+                    Spacer(Modifier.height(8.dp))
+                    val frac = importProgress
+                    if (frac != null) {
+                        LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.import_server_progress, (frac * 100).toInt()), color = Muted, fontSize = 11.sp)
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(stringResource(R.string.import_server_busy), color = Muted, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(R.string.import_server_strip_hint),
+                    color = Coral, fontSize = 10.sp, lineHeight = 14.sp
+                )
+            }
+
             // 外部备份文件列表（导入/还原/删除）
             McCard(
                 title = stringResource(R.string.backup_ext_list_title, extBackups.size),
@@ -339,9 +453,9 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                     extBackups.forEachIndexed { i, f ->
                         if (i > 0) Spacer(Modifier.height(6.dp))
                         val info = vm.externalBackupInfo(f)
-                        val kindLabel = if (info.kind == BackupManager.BackupKind.World) "世界备份" else "完整服务器"
-                        val coreLabel = if (info.kind == BackupManager.BackupKind.Server) " · 核心: ${info.coreTag ?: "—"}" else ""
-                        val detail = "$kindLabel · ${info.origin?.label ?: "历史"} · 目录: ${info.dirName ?: "—"}" +
+                        val kindLabel = if (info.kind == BackupManager.BackupKind.World) stringResource(R.string.bk_kind_world) else stringResource(R.string.bk_kind_server)
+                        val coreLabel = if (info.kind == BackupManager.BackupKind.Server) stringResource(R.string.bk_core_prefix, info.coreTag ?: "—") else ""
+                        val detail = "$kindLabel · ${info.origin?.label ?: stringResource(R.string.bk_hist)} · ${stringResource(R.string.bk_dir_prefix, info.dirName ?: "—")}" +
                             "$coreLabel · ${formatBackupTime(info.createdTime, f.lastModified())} · ${formatBytesCompat(f.length())}"
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -360,6 +474,20 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                                 enabled = isBootstrapped
                             ) {
                                 Text(stringResource(R.string.backup_ext_restore), color = Indigo, fontSize = 11.sp)
+                            }
+                            // 校验备份完整性
+                            IconButton(
+                                onClick = { vm.validateExternalBackup(f.name) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.FactCheck, stringResource(R.string.bk_validate_btn), tint = Indigo, modifier = Modifier.size(16.dp))
+                            }
+                            // 重命名备份
+                            IconButton(
+                                onClick = { pendingRenameBackup = f.name },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Outlined.Edit, stringResource(R.string.bk_rename_btn), tint = Indigo, modifier = Modifier.size(16.dp))
                             }
                             // 删除备份（二次确认）
                             IconButton(
@@ -396,6 +524,37 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                     dismissButton = {
                         TextButton(onClick = { pendingDeleteBackup = null }) {
                             Text(stringResource(R.string.s402), color = Muted)
+                        }
+                    }
+                )
+            }
+
+            // 重命名外部备份对话框
+            if (pendingRenameBackup != null) {
+                AlertDialog(
+                    onDismissRequest = { pendingRenameBackup = null },
+                    title = { Text(stringResource(R.string.bk_rename_title), fontWeight = FontWeight.Bold) },
+                    text = {
+                        OutlinedTextField(
+                            value = renameValue,
+                            onValueChange = { renameValue = it },
+                            label = { Text(stringResource(R.string.bk_rename_label)) },
+                            singleLine = true
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val old = pendingRenameBackup!!
+                            pendingRenameBackup = null
+                            vm.renameExternalBackup(old, renameValue.trim())
+                            scope.launch { delay(500); refreshExtBackups() }
+                        }) {
+                            Text(stringResource(R.string.bk_ok), color = Coral, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingRenameBackup = null }) {
+                            Text(stringResource(R.string.bk_cancel), color = Muted)
                         }
                     }
                 )
@@ -441,7 +600,7 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
 
             // 旧应用私有快照仅保留读取、恢复和删除能力，不再创建新文件。
             McCard(
-                title = "历史私有快照（${snapshots.size}）",
+                title = stringResource(R.string.bk_snapshots_title, snapshots.size),
                 trailing = {
                     IconButton(onClick = { vm.loadSnapshots() }) {
                         Icon(Icons.Outlined.Refresh, stringResource(R.string.s333), tint = Indigo, modifier = Modifier.size(18.dp))

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.res.stringResource
+import com.mineserve.mobile.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -122,8 +123,8 @@ fun McApp() {
                 NavigationBarItem(
                     selected = subPage in setOf(SubPage.More, SubPage.Network, SubPage.Backup, SubPage.Diagnostics, SubPage.KeepAlive, SubPage.DownloadHelp, SubPage.MtGuide, SubPage.OpLevelGuide),
                     onClick = { subPage = SubPage.More; showLogs = false },
-                    icon = { Icon(Icons.Outlined.MoreVert, contentDescription = "更多") },
-                    label = { Text("更多", fontSize = 10.sp) },
+                    icon = { Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.mcapp_more)) },
+                    label = { Text(stringResource(R.string.mcapp_more), fontSize = 10.sp) },
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = Indigo, selectedTextColor = Indigo, indicatorColor = IndigoSoft, unselectedIconColor = Muted, unselectedTextColor = Muted)
                 )
             }
@@ -156,7 +157,6 @@ fun McApp() {
                         SubPage.CrashReports -> CrashReportsScreen(vm = vm, onBack = { subPage = null })
                         SubPage.More -> MoreScreen(
                             onNetwork = { subPage = SubPage.Network },
-                            onBackup = { subPage = SubPage.Backup },
                             onDiagnostics = { subPage = SubPage.Diagnostics },
                             onKeepAlive = { subPage = SubPage.KeepAlive },
                             onHelp = { subPage = SubPage.DownloadHelp },
@@ -169,7 +169,8 @@ fun McApp() {
                     McTab.Dashboard -> DashboardScreen(
                         vm = vm,
                         onShowDownloadHelp = { subPage = SubPage.DownloadHelp },
-                        onShowDiagnostics = { subPage = SubPage.Diagnostics }
+                        onShowDiagnostics = { subPage = SubPage.Diagnostics },
+                        onImportServer = { subPage = SubPage.Backup }
                     )
                     McTab.Download -> DownloadScreen(
                         vm = vm,
@@ -179,7 +180,8 @@ fun McApp() {
                         vm = vm,
                         onPlugins = { subPage = SubPage.Plugins },
                         onProperties = { subPage = SubPage.Properties },
-                        onIcon = { subPage = SubPage.ServerIcon }
+                        onIcon = { subPage = SubPage.ServerIcon },
+                        onBackup = { subPage = SubPage.Backup }
                     )
                     McTab.Players -> PlayersScreen(
                         vm = vm,

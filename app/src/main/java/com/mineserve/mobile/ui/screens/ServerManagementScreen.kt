@@ -1,5 +1,8 @@
 package com.mineserve.mobile.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.mineserve.mobile.R
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,24 +34,26 @@ fun ServerManagementScreen(
     vm: McViewModel,
     onPlugins: () -> Unit,
     onProperties: () -> Unit,
-    onIcon: () -> Unit
+    onIcon: () -> Unit,
+    onBackup: () -> Unit
 ) {
     val config by vm.config.collectAsState()
     val state by vm.serverState.collectAsState()
     val active = config.installedCores.firstOrNull { it.name == config.activeCoreName }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("服务器管理", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.sm_title), fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text(
-            active?.let { "${it.name} · ${it.core.displayName} ${it.version}" } ?: "请先选择服务器核心",
+            active?.let { stringResource(R.string.sm_active, it.name, it.core.displayName, it.version) } ?: stringResource(R.string.sm_no_core),
             color = if (active == null) Color(0xFFD94B4B) else Muted,
             fontSize = 12.sp
         )
-        Text(if (state.isRunning) "服务器运行中" else "服务器未运行", color = if (state.isRunning) Color(0xFF2E9B62) else Muted, fontSize = 12.sp)
-        ManagementEntry("模组与插件", "安装、更新和管理服务器插件或模组", Icons.Outlined.Extension, onPlugins)
-        ManagementEntry("服务器配置", "编辑当前核心对应的配置文件", Icons.Outlined.Tune, onProperties)
-        ManagementEntry("服务器图标", "更换 Java Edition 的 server-icon.png", Icons.Outlined.Image, onIcon)
+        Text(if (state.isRunning) stringResource(R.string.sm_running) else stringResource(R.string.sm_stopped), color = if (state.isRunning) Color(0xFF2E9B62) else Muted, fontSize = 12.sp)
+        ManagementEntry(stringResource(R.string.sm_mods), stringResource(R.string.sm_mods_desc), Icons.Outlined.Extension, onPlugins)
+        ManagementEntry(stringResource(R.string.sm_config), stringResource(R.string.sm_config_desc), Icons.Outlined.Tune, onProperties)
+        ManagementEntry(stringResource(R.string.sm_icon), stringResource(R.string.sm_icon_desc), Icons.Outlined.Image, onIcon)
+        ManagementEntry(stringResource(R.string.sm_backup), stringResource(R.string.sm_backup_desc), Icons.Outlined.Backup, onBackup)
         if (active?.core?.isBedrock == true) {
-            Text("PowerNukkitX 暂不支持 Java Edition 的服务器图标。", color = Color(0xFFD94B4B), fontSize = 11.sp)
+            Text(stringResource(R.string.sm_pnx_icon_warn), color = Color(0xFFD94B4B), fontSize = 11.sp)
         }
     }
 }
