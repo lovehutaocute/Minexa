@@ -1,5 +1,38 @@
 # 更新日志
 
+## 1.5.7（versionCode 68）
+
+修复了一些已知问题。核心是「Java 信任库（cacerts）不可用」这条链，两层根因都已定位。
+
+- **App 写出的 PKCS12 JDK 读不了**：Android 的 Conscrypt 写 PKCS12 用 **BER 不定长编码**
+  （文件头 `30 80`），OpenJDK 的 `DerInputStream` 只认定长 DER —— 读成 **0 个条目且不抛异常**
+  （keytool exit=0 / "contains 0 entries"）。所以「App 体检 100+ 张、一键修复报成功」与
+  「JVM 报 `trustAnchors parameter must be non-empty`」可以同时成立；旧的一键修复还会把一份
+  可用的库重写成 JDK 完全读不了的库，越修越坏。
+- **新增 `TermuxRuntime.rebuildStoreWithJdk`**：导出 PEM 目录 → 以 JEP 330 单文件源码模式
+  跑 `RebuildTrustStore.java`（JDK 自己生成 keystore）→ `keytool` 复检 → 才替换原文件。
+  凡 JDK 之后要读的信任库，一律由 JDK 生成，App 不再直接写。
+- **JDK 默认读数只认 JKS**：`TrustStoreManager` 加载 cacerts 时口令是 `null`，
+  JKS 会跳过完整性校验照常读出条目，PKCS12 静默变 **0 个锚点**。据此把重建出来的库统一成
+  **JKS**，并新增 `TrustStoreRepairer.detectStoreType()`（按 `FE ED FE ED` 判类型），
+  注入的 `trustStoreType`、PRoot 容器的 `keytool -storetype` 均按实际格式给。
+- **启动前自愈**：`ensureRuntimeTrustStore` 检测到 cacerts 读不出来就原地重建
+  （首次约 10s，之后按 mtime 短路）；不再返回 null 依赖 JDK 默认库，一律显式注入。
+- **一键修复顺序修正**：先问 keytool 能否读取，读得动才做增量 topUp，读不动直接 JDK 重建 ——
+  避免「先用 Conscrypt 回写、把好库写坏」。
+- **`verifyStoreWithJvm` 超时失效**：`readText()` 原排在 `waitFor(20s)` 之前，读输出会阻塞到
+  进程退出，keytool 卡住时启动流程会永久挂住；改为后台线程读 + 先判超时，并抽出
+  `runJdkTool()`（固定 `LANG=en_US`，避免本地化文案把条目数解析成 0）。
+- **崩溃报告缺 App 侧诊断**：`emitLog` 现在同步追加进 `LaunchSession` 的捕获文件
+  （新增 `appendToSessionLog` + 写锁，与 stdout reader 互斥），报告的「全部日志」终于包含
+  `[startMc]` / `[ca]` 这些归因行。
+- 真机验证（vivo V2520A / Termux JDK 25 / Fabric 26.3）：`accepted anchors=150`（不带任何
+  `-D` 参数）、`Done (3.193s)!`、25565 正常监听。
+
+### 兼容性
+
+- 签名密钥不变，可直接覆盖安装；服务器、世界与设置不受影响
+
 ## 1.5.6（versionCode 67）
 
 修复了一些已知问题。

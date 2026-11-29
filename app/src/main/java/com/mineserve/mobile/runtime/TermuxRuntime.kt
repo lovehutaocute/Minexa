@@ -44,6 +44,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import java.security.cert.X509Certificate
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 
@@ -2316,10 +2317,14 @@ class TermuxRuntime(context: Context) {
         val guestPath = "$GUEST_SERVER_DIR/$relative"
         emitLog("[ca] 容器 installer 并集信任库：$guestPath")
         val pass = TrustStoreRepairer.DEFAULT_PASSWORD
+        // 类型必须跟文件头一致：宿主现在生成的是 JKS（JDK 默认读数只认 JKS），
+        // 写死 PKCS12 会让容器里的 JDK 用错解析器 → 0 张锚点。
+        val storeType = TrustStoreRepairer.detectStoreType(File(host))
         val keytool = "${profile.javaHomeInGuest}/bin/keytool"
         return "TS='$guestPath'; " +
-            "if [ -s \"\$TS\" ] && '$keytool' -list -keystore \"\$TS\" -storepass $pass 2>/dev/null | grep -q trustedCertEntry; then " +
-            "TSARGS=\"-Djavax.net.ssl.trustStore=\$TS -Djavax.net.ssl.trustStoreType=PKCS12 " +
+            "if [ -s \"\$TS\" ] && '$keytool' -list -keystore \"\$TS\" -storetype $storeType " +
+            "-storepass $pass 2>/dev/null | grep -q trustedCertEntry; then " +
+            "TSARGS=\"-Djavax.net.ssl.trustStore=\$TS -Djavax.net.ssl.trustStoreType=$storeType " +
             "-Djavax.net.ssl.trustStorePassword=$pass\"; " +
             "echo '[ca] 容器 installer 使用并集信任库'; " +
             "else TSARGS=; echo '[ca] 并集信任库不可用，改为在容器内重建 JDK cacerts'; " +
@@ -3766,10 +3771,14 @@ class TermuxRuntime(context: Context) {
     /** 用本机证书包离线补齐 cacerts（不动系统包、不联网）；成功返回 true。 */
     private fun repairCacertsLocally(version: JavaVersion): Boolean {
         val file = cacertsFile(version) ?: return false
-        val write = TrustStoreRepairer.topUp(file, readLocalCertificatePemSources())
-        emitLog("[bootstrap] cacerts 离线补齐：导入 ${write.imported} 张，现共 ${write.health.certificates} 张" +
-            (write.error?.let { "（$it）" } ?: ""))
-        return write.health.usable
+        // 必须交给 JDK 生成：App 侧的 KeyStore 写出来的是 BER 不定长 PKCS12，
+        // JDK 读成 0 条且不报错 —— 用它「补齐」等于把坏库换成另一个坏库。
+        val certs = collectRuntimeTrustCerts()
+        if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
+            emitLog("[bootstrap] cacerts 离线补齐：可用证书只有 ${certs.size} 张，不足以重建")
+            return false
+        }
+        return rebuildStoreWithJdk(version, file, certs)
     }
 
     /**
@@ -3847,25 +3856,33 @@ class TermuxRuntime(context: Context) {
         val available = TrustStoreRepairer.collectCertificates(sources)
         note("本机证书包 ${sources.size} 份，可解析 ${available.size} 张证书")
 
-        // ── 第 1 步：离线补齐 + 转成 JDK 能读的 keystore（几秒内完成，不联网）──
-        var write = TrustStoreRepairer.topUp(target, sources)
-        if (write.error != null) {
-            note("离线补齐失败：${write.error}")
-        } else {
-            note("离线写入：导入 ${write.imported} 张，现共 ${write.health.certificates} 张（${write.health.format}）")
-        }
+        // ── 第 1 步：先问 JDK 能不能读，再决定怎么补 ──
+        //
+        // 顺序不能反：过去是「先 topUp、再复检」，而 topUp 会用 App 的 KeyStore
+        // （Conscrypt）把整库回写成 **BER 不定长 PKCS12**，JDK 读出来 0 个条目
+        // 且不报错 —— 于是「一键修复」本身就把一份还能用的库修成了 JDK 完全不认的库。
+        // 现在：JDK 读得动才做增量补齐（快、不动整库）；读不动直接交给 JDK 重建。
+        var write = TrustStoreWrite(0, before)
         var jvmCheck = verifyStoreWithJvm(version, target.path)
+        if (jvmCheck == true) {
+            write = TrustStoreRepairer.topUp(target, sources)
+            if (write.error != null) {
+                note("离线补齐失败：${write.error}")
+            } else {
+                note("离线写入：导入 ${write.imported} 张，现共 ${write.health.certificates} 张（${write.health.format}）")
+            }
+            jvmCheck = verifyStoreWithJvm(version, target.path)
+        }
 
         // App 进程读得出来 ≠ 子 JVM 读得出来（PKCS12 生成方不同、口令/路径细节都可能差）。
-        // JVM 复检不通过时，用「并集」整体重写成新库 —— 这是唯一能兜住
-        // `trustAnchors parameter must be non-empty` 的做法。
         var rebuiltUnion = false
         if (jvmCheck != true) {
+            // ⚠️ 这里**绝不能**再让 App 的 KeyStore 重写这份库。只能交给 JDK 自己生成
+            // （见 [rebuildStoreWithJdk]）。
             val union = TrustStoreRepairer.certificatesOf(target) + available
-            val rewrite = TrustStoreRepairer.writeNewStore(TrustStoreRepairer.writeDestination(target), union)
-            note("JVM 读不到现有库，改用并集重写：${union.size} 张（${rewrite.error ?: "写入成功"}）")
-            write = rewrite
-            rebuiltUnion = true
+            note("正在用 JDK 自己重建证书库（${union.size} 张证书）…")
+            rebuiltUnion = rebuildStoreWithJdk(version, target, union)
+            note(if (rebuiltUnion) "JDK 重建完成" else "JDK 重建失败")
             jvmCheck = verifyStoreWithJvm(version, target.path)
         }
 
@@ -4000,40 +4017,65 @@ class TermuxRuntime(context: Context) {
             // 那组崩溃最可能的漏点：keytool 一旦缺失/超时，这里就把一份 JVM 其实读不到的
             // cacerts 判成「没问题」，于是调用方一行不注、服务端照样 `trustAnchors … non-empty`。
             // 复检结果未知时改走并集库（超集，风险更低），由 [javaTrustStoreDecision] 再判一次。
-            if (verified == true) return null
+            // ⚠️ 这里**不能**返回 null（null = 让 JVM 用它的默认库）。
+            // 实测：JDK 默认加载 cacerts 时口令是 null，JKS 能读出全部条目，
+            // PKCS12 静默变成 **0 个锚点** —— 于是「体检通过、keytool 也读得到 150 张」
+            // 的库，JVM 照样报 `trustAnchors must be non-empty`。显式注入才可靠。
+            if (verified == true) {
+                // 顺手把 PKCS12 形态统一成 JKS：不走我们注入的 java 进程（终端里手敲的、
+                // apt 里的工具）读默认库时口令是 null，只有 JKS 能读出锚点。
+                if (TrustStoreRepairer.detectStoreType(jdkCacerts) != "JKS" &&
+                    rebuildStoreWithJdk(version, jdkCacerts, collectRuntimeTrustCerts())
+                ) {
+                    trustStoreVerified[jdkCacerts.path] =
+                        runCatching { jdkCacerts.lastModified() }.getOrDefault(0L)
+                }
+                return jdkCacerts.absolutePath
+            }
             emitLog(
                 "[ca] JDK cacerts 体检通过但子 JVM 复检" +
                     (if (verified == null) "跑不起来（keytool 不可用）" else "失败") +
-                    "，改用并集信任库"
+                    "，正在用 JDK 原地重建"
             )
+            // 原地治好 JDK 自己的 cacerts —— 用户不该为了这个去点「一键修复」。
+            // 只有第一次会走到这里（重建后 keytool 就认得，之后按 mtime 直接短路）。
+            if (rebuildStoreWithJdk(version, jdkCacerts, collectRuntimeTrustCerts())) {
+                trustStoreVerified[jdkCacerts.path] =
+                    runCatching { jdkCacerts.lastModified() }.getOrDefault(0L)
+                return jdkCacerts.absolutePath
+            }
+            emitLog("[ca] JDK cacerts 原地重建失败，改用并集信任库")
         }
 
         val file = File(installer.rootDir, "var/lib/mineserve/ca/java-truststore.p12")
-        if (TrustStoreRepairer.inspect(file).usable) return file.absolutePath
+        // 已存在也不能只看 App 侧体检：那份库可能正是 App 自己用 Conscrypt 写的
+        // （BER 不定长），`inspect` 数得出 100+ 张，JDK 却读成 0 条。必须让 JDK 自己验。
+        if (TrustStoreRepairer.inspect(file).usable) {
+            if (verifyStoreWithJvm(version, file.absolutePath) == true) return file.absolutePath
+            emitLog("[ca] 已有并集库 JDK 读不了（App 也读得动 ≠ JDK 读得动），准备用 JDK 重建")
+            val certs = collectRuntimeTrustCerts()
+            if (rebuildStoreWithJdk(version, file, certs)) {
+                healJdkCacerts(version, certs)
+                return file.absolutePath
+            }
+            return null
+        }
 
         emitLog("[ca] JDK cacerts 体检：${jdkHealth?.describe() ?: "未找到"}，改用并集信任库")
 
-        val sources = mutableListOf<String>()
-        // 不只导出「本次选的版本」那一份：installer 由 `$PREFIX/bin/java` 包装器启动，
-        // 它最终指向哪套 JDK 不受调用方控制（装了多个版本时包装器可能指向最后一个）。
-        // 把所有已装宿主 JDK 的 cacerts 都并进来，注入的库才不会在别的 JVM 上缺锚点。
-        installedJavaVersions().filter { it != JavaVersion.Java8 }.forEach { v ->
-            cacertsFile(v)?.let { jdk -> TrustStoreRepairer.exportPem(jdk)?.let(sources::add) }
-        }
-        sources += readLocalCertificatePemSources()
-
-        val certs = TrustStoreRepairer.collectCertificates(sources)
+        val certs = collectRuntimeTrustCerts()
         if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
             emitLog("[ca] 并集信任库来源不足（${certs.size} 张证书），继续用 JDK 自带 cacerts")
             return null
         }
-        val write = TrustStoreRepairer.writeNewStore(file, certs)
-        if (write.error != null || !write.health.usable) {
-            emitLog("[ca] 并集信任库不可用（${write.error ?: write.health.describe()}），继续用 JDK 自带 cacerts")
-            return null
+        // 不再先用 App 的 KeyStore 写一份再让 JDK 验 —— Conscrypt 写出的一定是 BER 不定长，
+        // keytool 必然读成 0 条，等于每次都白写一遍再重建。直接交给 JDK 生成。
+        if (rebuildStoreWithJdk(version, file, certs)) {
+            healJdkCacerts(version, certs)
+            return file.absolutePath
         }
-        emitLog("[ca] 已生成并集信任库 ${file.absolutePath}（${write.health.certificates} 张证书）")
-        return file.absolutePath
+        emitLog("[ca] 并集信任库重建失败，继续用 JDK 自带 cacerts")
+        return null
     }
 
     /**
@@ -4041,54 +4083,21 @@ class TermuxRuntime(context: Context) {
      *
      * 为什么不能只靠 `TrustStoreRepairer.inspect`：那是在 App 进程里用同一套
      * KeyStore API 读的，能证明文件格式没坏，但不能证明 **子 JVM** 会用同一个路径/口令
-     * 读到它（`-Djavax.net.ssl.trustStore` 拼错、路径不可读、JDK 版本不认 PKCS12 都会翻车）。
-     * 所以再用 JDK 自带的 `keytool`（同目录、同 libjli、同读法）数一遍条目 ——
-     * 数得出来才算真的修好了。
+     * 读到它。2026-11-29 的真机证据：App 读同一份文件数出 100+ 张，keytool 数出 **0 张**
+     * 且 exit=0 —— App 侧体检根本不是「JDK 能用」的判据。
      */
     fun verifyStoreWithJvm(version: JavaVersion, storePath: String): Boolean? {
-        val jvmDir = javaCandidates(version).map(::File).firstOrNull { it.isDirectory } ?: return null
+        val jvmDir = jdkHome(version) ?: return null
         val keytool = File(jvmDir, "bin/keytool")
         if (!keytool.exists()) {
             emitLog("[ca] $keytool 不存在，跳过 JVM 复检")
             return null
         }
-        // 必须显式给 LD_LIBRARY_PATH：keytool 是 native 启动器，直接执行时找不到同目录的
-        // libjli.so（Termux 的 JDK 没有 $ORIGIN RPATH），会以 exit=127/1 退出，
-        // 于是「明明库是好的」也被判成不可用，白丢一次修复机会。
-        val libPath = listOf(
-            File(jvmDir, "lib").absolutePath,
-            File(jvmDir, "lib/jli").absolutePath,
-            File(installer.rootDir, "lib").absolutePath,
-            File(installer.rootDir, "usr/lib").absolutePath,
-            "/system/lib64"
-        ).joinToString(":")
-        val result = runCatching {
-            val pb = ProcessBuilder(
-                keytool.absolutePath, "-list", "-keystore", storePath,
-                "-storepass", TrustStoreRepairer.DEFAULT_PASSWORD
-            ).redirectErrorStream(true).apply {
-                environment()["LD_LIBRARY_PATH"] = libPath
-                environment()["JAVA_HOME"] = jvmDir.absolutePath
-                directory(File(installer.rootDir, "home").apply { mkdirs() })
-            }.start()
-            // ⚠️ 必须**先 waitFor、再收输出**：`readText()` 会一直阻塞到管道关闭（即进程退出），
-            // 原先「先 readText 再 waitFor(20s)」的顺序让超时判定形同虚设 ——
-            // keytool 一旦卡住（PRoot/公共存储上真的会），整条启动链就永久停在这里，
-            // 界面上表现为「点启动后一直转圈、连一行日志都没有」。
-            val out = StringBuilder()
-            val reader = Thread {
-                runCatching {
-                    pb.inputStream.bufferedReader().use { r -> out.append(r.readText()) }
-                }
-            }.also { it.isDaemon = true; it.start() }
-            val finished = pb.waitFor(20, TimeUnit.SECONDS)
-            if (!finished) {
-                pb.destroyForcibly()
-                runCatching { pb.waitFor(2, TimeUnit.SECONDS) }
-            }
-            reader.join(2_000)
-            ExecOutput(if (finished) pb.exitValue() else 124, synchronized(out) { out.toString() })
-        }.getOrNull() ?: return null
+        val result = runJdkTool(
+            jvmDir,
+            keytool,
+            listOf("-list", "-keystore", storePath, "-storepass", TrustStoreRepairer.DEFAULT_PASSWORD)
+        ) ?: return null
         if (result.code != 0) {
             emitLog("[ca] keytool 读库失败（exit=${result.code}）：${result.text.take(200).replace("\n", " ")}")
             return false
@@ -4100,6 +4109,183 @@ class TermuxRuntime(context: Context) {
         val ok = entries >= TrustStoreRepairer.MIN_USABLE_CERTIFICATES
         emitLog("[ca] keytool 复检 $storePath：$entries 条${if (ok) "，可用" else "，不可用"}")
         return ok
+    }
+
+    /** 当前 Java 版本实际安装的 JDK 根目录（`$PREFIX/lib/jvm/<dir>`）。 */
+    private fun jdkHome(version: JavaVersion): File? =
+        javaCandidates(version).map(::File).firstOrNull { it.isDirectory }
+
+    /**
+     * JDK 自带工具（keytool / java）的 `LD_LIBRARY_PATH`。
+     *
+     * 必须显式给：keytool 是 native 启动器，直接执行时找不到同目录的 libjli.so
+     * （Termux 的 JDK 没有 $ORIGIN RPATH），会以 exit=127/1 退出，
+     * 于是「明明库是好的」也被判成不可用，白丢一次修复机会。
+     */
+    private fun jdkLibPath(jvmDir: File): String = listOf(
+        File(jvmDir, "lib").absolutePath,
+        File(jvmDir, "lib/jli").absolutePath,
+        File(installer.rootDir, "lib").absolutePath,
+        File(installer.rootDir, "usr/lib").absolutePath,
+        "/system/lib64"
+    ).joinToString(":")
+
+    /**
+     * 以 JDK 自己的运行环境执行一次 JDK 工具，返回退出码 + 合并输出。
+     *
+     * 有一处**不能改回去的顺序**：必须**先 waitFor、再收输出**。`readText()` 会一直阻塞到
+     * 管道关闭（即进程退出），原来的「先 readText 再 waitFor(20s)」让超时判定形同虚设 ——
+     * keytool 一旦卡住，整条启动链永久停在这里，界面上是「点启动一直转圈、没有一行日志」。
+     */
+    private fun runJdkTool(
+        jvmDir: File,
+        executable: File,
+        args: List<String>,
+        timeoutSeconds: Long = 20
+    ): ExecOutput? = runCatching {
+        val pb = ProcessBuilder(listOf(executable.absolutePath) + args)
+            .redirectErrorStream(true)
+            .apply {
+                environment()["LD_LIBRARY_PATH"] = jdkLibPath(jvmDir)
+                environment()["JAVA_HOME"] = jvmDir.absolutePath
+                // 固定英文输出：条目数文案随 locale 变，中文版「您的密钥库包含 N 个条目」
+                // 会让按英文正则解析的代码读成 0 条（那会把好库判成坏库）。
+                environment()["LANG"] = "en_US.UTF-8"
+                directory(File(installer.rootDir, "home").apply { mkdirs() })
+            }
+            .start()
+        val out = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                pb.inputStream.bufferedReader().use { r -> out.append(r.readText()) }
+            }
+        }.also { it.isDaemon = true; it.start() }
+        val finished = pb.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        if (!finished) {
+            pb.destroyForcibly()
+            runCatching { pb.waitFor(2, TimeUnit.SECONDS) }
+        }
+        reader.join(2_000)
+        ExecOutput(if (finished) pb.exitValue() else 124, synchronized(out) { out.toString() })
+    }.getOrNull()
+
+    /**
+     * 用 **JDK 自己** 重建信任库：写 PEM 目录 → 让 JDK 跑一段小程序生成 PKCS12 → keytool 复检。
+     *
+     * 为什么必须交给 JDK 来做（本文件里最重要的一条教训）：App 进程用的是 Android 的
+     * Conscrypt/BouncyCastle，它写出的 PKCS12 是 **BER 不定长编码**（文件头 `30 80`）。
+     * OpenJDK 的 DerInputStream 只认定长 DER → 读出来 **0 个条目，而且不报错**
+     * （keytool exit=0，"Your keystore contains 0 entries"）。表现就是：
+     *   - App 体检「100+ 张证书，健康」→ 一键修复什么都不做 / 修完更坏；
+     *   - JVM 里 `trustAnchors parameter must be non-empty` → Fabric 下载首跳就死。
+     * 所以凡是「JDK 之后要读的信任库」，一律由 JDK 生成。
+     */
+    private fun rebuildStoreWithJdk(
+        version: JavaVersion,
+        target: File,
+        certs: List<X509Certificate>
+    ): Boolean {
+        val jvmDir = jdkHome(version) ?: return false
+        val javaBin = File(jvmDir, "bin/java")
+        if (!javaBin.isFile) {
+            emitLog("[ca] $javaBin 不存在，无法用 JDK 重建信任库")
+            return false
+        }
+        if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
+            emitLog("[ca] 可用证书只有 ${certs.size} 张，不足以重建信任库")
+            return false
+        }
+        val work = File(installer.rootDir, "var/lib/mineserve/ca/rebuild").apply {
+            runCatching { deleteRecursively() }
+            mkdirs()
+        }
+        val pemDir = File(work, "pem").apply { mkdirs() }
+        var written = 0
+        certs.forEachIndexed { index, cert ->
+            if (TrustStoreRepairer.writePemFile(File(pemDir, "%04d.pem".format(index)), cert)) written++
+        }
+        if (written == 0) {
+            emitLog("[ca] 证书导出 PEM 全部失败，无法重建信任库")
+            return false
+        }
+        val source = File(work, "RebuildTrustStore.java")
+        runCatching { source.writeText(REBUILD_TRUST_STORE_JAVA) }.getOrElse {
+            emitLog("[ca] 写重建脚本失败：${it.message}")
+            return false
+        }
+        val tmp = File(installer.rootDir, "tmp").apply { mkdirs() }
+        target.parentFile?.mkdirs()
+        val staged = File(target.parentFile, target.name + ".jdk")
+        runCatching { staged.delete() }
+        emitLog("[ca] 正在用 JDK 重建信任库（$written 张证书），可能要十几秒…")
+        // 单文件源码模式（JEP 330）：一次 JVM 启动就把库写好，比逐张 keytool -importcert
+        // （150 次 fork，PRoot/手机上是分钟级）快两个数量级。
+        val result = runJdkTool(
+            jvmDir,
+            javaBin,
+            listOf(
+                "-Djava.io.tmpdir=${tmp.absolutePath}",
+                source.absolutePath,
+                pemDir.absolutePath,
+                staged.absolutePath
+            ),
+            timeoutSeconds = 180
+        )
+        if (result == null) {
+            emitLog("[ca] JDK 重建进程起不来")
+            return false
+        }
+        if (result.code != 0) {
+            emitLog("[ca] JDK 重建信任库失败（exit=${result.code}）：${result.text.take(300).replace("\n", " ")}")
+            return false
+        }
+        if (verifyStoreWithJvm(version, staged.absolutePath) != true) {
+            emitLog("[ca] JDK 重建出的库仍过不了 keytool 复检，放弃")
+            runCatching { staged.delete() }
+            return false
+        }
+        val ok = runCatching {
+            if (target.isFile && target.length() > 0L) {
+                target.copyTo(File(target.parentFile, target.name + ".bak"), overwrite = true)
+            }
+            if (!staged.renameTo(target)) {
+                target.delete()
+                staged.copyTo(target, overwrite = true)
+                staged.delete()
+            }
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            emitLog("[ca] 已用 JDK 重建信任库 ${target.absolutePath}（${certs.size} 张证书）")
+        } else {
+            emitLog("[ca] JDK 重建的库写入 $target 失败")
+        }
+        return ok
+    }
+
+    /**
+     * 顺手把 JDK 自己的 `lib/security/cacerts` 也修好。
+     *
+     * 为什么不能只管注入：`$PREFIX/bin/java` 包装器、apt 里的工具、用户自己敲的
+     * `java -jar` 都不走 [startMc] 的注入。那份 cacerts 一旦被 App 写坏（BER），
+     * 这些路径照样 `trustAnchors … non-empty`，用户会以为「修了还是坏的」。
+     */
+    private fun healJdkCacerts(version: JavaVersion, certs: List<X509Certificate>) {
+        val jdk = cacertsFile(version) ?: return
+        if (verifyStoreWithJvm(version, jdk.path) == true) return
+        emitLog("[ca] JDK 自带 cacerts 也读不了，一并用 JDK 重建：${jdk.path}")
+        rebuildStoreWithJdk(version, jdk, certs)
+    }
+
+    /** 运行期并集信任库的证书来源：所有已装 JDK 的 cacerts + 本机全部 PEM 证书包。 */
+    private fun collectRuntimeTrustCerts(): List<X509Certificate> {        val sources = mutableListOf<String>()
+        // 不只导出「本次选的版本」那一份：installer 由 `$PREFIX/bin/java` 包装器启动，
+        // 它最终指向哪套 JDK 不受调用方控制（装了多个版本时包装器可能指向最后一个）。
+        installedJavaVersions().filter { it != JavaVersion.Java8 }.forEach { v ->
+            cacertsFile(v)?.let { jdk -> TrustStoreRepairer.exportPem(jdk)?.let(sources::add) }
+        }
+        sources += readLocalCertificatePemSources()
+        return TrustStoreRepairer.collectCertificates(sources)
     }
 
     private data class ExecOutput(val code: Int, val text: String)
@@ -4138,8 +4324,18 @@ class TermuxRuntime(context: Context) {
         val verdict = if (trustStoreVerified[path] == mtime) true else
             verifyStoreWithJvm(version, path).also { if (it == true) trustStoreVerified[path] = mtime }
         if (verdict == false) {
-            // keytool 明确读不动这份库：传进去只会把「网络/证书问题」变成「路径非法」。
-            return TrustStoreDecision(emptyArray(), "并集库 $path 用 keytool 复检失败，拒绝注入")
+            // keytool 读不动 = JDK 侧看到 0 个锚点（典型：App 用 Conscrypt 写出的 BER PKCS12）。
+            // 传进去只会把「网络/证书问题」变成「路径非法」，但**也不能就此收手** ——
+            // 「一键修复修不了」就是卡在这里没有下一步。交给 JDK 重建一次再判。
+            emitLog("[ca] 并集库 JDK 读不了，正在用 JDK 重建：$path")
+            val rebuilt = rebuildStoreWithJdk(version, File(path), collectRuntimeTrustCerts()) &&
+                verifyStoreWithJvm(version, path) == true
+            if (!rebuilt) {
+                return TrustStoreDecision(
+                    emptyArray(),
+                    "并集库 $path 用 keytool 复检失败，且用 JDK 重建也没成功，拒绝注入"
+                )
+            }
         }
         if (verdict == null) {
             // 复检跑不起来（keytool 缺失、超时、进程启动失败）≠ 库坏了。
@@ -4153,13 +4349,16 @@ class TermuxRuntime(context: Context) {
                 )
             }
         }
+        // 类型必须按**实际文件头**给：JKS 与 PKCS12 的解析器不同，
+        // 给错类型 = 读到 0 张锚点（`trustAnchors must be non-empty`）。
+        val storeType = TrustStoreRepairer.detectStoreType(File(path))
         return TrustStoreDecision(
             arrayOf(
                 "-Djavax.net.ssl.trustStore=$path",
-                "-Djavax.net.ssl.trustStoreType=PKCS12",
+                "-Djavax.net.ssl.trustStoreType=$storeType",
                 "-Djavax.net.ssl.trustStorePassword=${TrustStoreRepairer.DEFAULT_PASSWORD}"
             ),
-            "并集库 $path（${TrustStoreRepairer.inspect(File(path)).certificates} 张证书）"
+            "信任库 $path（$storeType，${TrustStoreRepairer.inspect(File(path)).certificates} 张证书）"
         )
     }
 
@@ -7024,6 +7223,59 @@ class TermuxRuntime(context: Context) {
          * 应用往里 append 会出现每行两份。
          */
         private const val MC_CONSOLE_LOG_NAME = "logs/mineserve-console.log"
+
+        /**
+         * 用 JDK 自己生成 PKCS12 信任库的单文件源码（JEP 330，`java Foo.java` 直接运行）。
+         *
+         * 生成的库与 `$JAVA_HOME/lib/security/cacerts` 同源同编码（定长 DER），
+         * JDK 的 keytool/TrustManager 一定能读 —— 这是「App 写出的 PKCS12 是 BER 不定长、
+         * JDK 读成 0 条」的唯一根治办法。参数：<证书 PEM 目录> <输出文件>。
+         */
+        private const val REBUILD_TRUST_STORE_JAVA = """
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+
+public class RebuildTrustStore {
+    public static void main(String[] args) throws Exception {
+        char[] pass = "changeit".toCharArray();
+        // 必须是 JKS，不能是 PKCS12：JDK 默认读取 cacerts 时口令是 null，
+        // JKS 会跳过完整性校验照常读出条目，PKCS12 则静默得到 0 个条目。
+        KeyStore ks = KeyStore.getInstance("JKS");
+        ks.load(null, pass);
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        int n = 0;
+        DirectoryStream<Path> files = Files.newDirectoryStream(Paths.get(args[0]), "*.pem");
+        try {
+            for (Path p : files) {
+                try (InputStream in = Files.newInputStream(p)) {
+                    for (Certificate c : cf.generateCertificates(in)) {
+                        ks.setCertificateEntry("minexa-" + n, c);
+                        n++;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } finally {
+            files.close();
+        }
+        System.out.println("certificates=" + n);
+        if (n == 0) {
+            System.exit(2);
+        }
+        try (OutputStream os = Files.newOutputStream(Paths.get(args[1]))) {
+            ks.store(os, pass);
+        }
+        System.out.println("done");
+    }
+}
+"""
 
         /**
          * 按偏移增量读日志时最多回看的字节数。

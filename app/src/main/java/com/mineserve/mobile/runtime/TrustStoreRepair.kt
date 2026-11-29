@@ -168,6 +168,26 @@ object TrustStoreRepairer {
         return if (text.contains(BEGIN)) TrustStoreFormat.PEM else TrustStoreFormat.KEYSTORE
     }
 
+    /**
+     * 判出这个 keystore 是 **JKS** 还是 **PKCS12**。
+     *
+     * 为什么必须判：JDK 的 `TrustStoreManager`（即「不写 `-Djavax.net.ssl.trustStore`
+     * 时用的那份默认库」）在拿不到口令时会用 **null 口令**去 `KeyStore.load()`：
+     *   - **JKS**：null 口令 = 跳过完整性校验，条目照常读出 → 150 张锚点；
+     *   - **PKCS12**：null 口令 → **0 个条目，而且不抛异常**。
+     * 实测（2026-11-29）：同一个 150 张证书的库，`PKCS12` 时
+     * `TrustManagerFactory.init(null)` 得到 0 个锚点，`JKS` 时得到 150 个。
+     * 所以「JDK 自己要读的那份」必须是 JKS；注入时 `trustStoreType` 也按实际格式给，
+     * 否则 JDK 用错解析器照样读成 0 张。
+     */
+    fun detectStoreType(file: File): String = runCatching {
+        val head = readHead(file, 4)
+        val isJks = head.size == 4 &&
+            head[0] == 0xFE.toByte() && head[1] == 0xED.toByte() &&
+            head[2] == 0xFE.toByte() && head[3] == 0xED.toByte()
+        if (isJks) "JKS" else "PKCS12"
+    }.getOrDefault("PKCS12")
+
     private fun readHead(file: File, limit: Int): ByteArray {
         file.inputStream().use { input ->
             val buffer = ByteArray(limit)
@@ -350,6 +370,22 @@ object TrustStoreRepairer {
         )
         appendLine(END)
     }
+
+    /**
+     * 把证书写成 PEM 文件，供 **JDK 自己**（keytool / 一段用 JDK 编译执行的小程序）构建
+     * 信任库时读取。
+     *
+     * 为什么需要它：App 进程写出的 PKCS12 是 Android Conscrypt 的产物 —— **BER 不定长编码**
+     * （文件头 `30 80`）。OpenJDK 的 `DerInputStream` 只认定长 DER，读出来是 **0 个条目**
+     * 且**不报错**（keytool exit=0，"Your keystore contains 0 entries"）。于是
+     * 「App 体检说 100+ 张证书」与「JVM 报 trustAnchors 为空」可以同时成立 ——
+     * 这正是 2026-11-29 那串 Fabric 崩溃的真因，也是「一键修复越修越坏」的原因。
+     */
+    fun writePemFile(file: File, cert: X509Certificate): Boolean = runCatching {
+        file.parentFile?.mkdirs()
+        file.writeText(pemOf(cert), Charsets.US_ASCII)
+        true
+    }.getOrDefault(false)
 
     /** 备份原文件：修复失败时用户/客服还能回退，不至于连「坏的」都没了。 */
     private fun backup(target: File) {
