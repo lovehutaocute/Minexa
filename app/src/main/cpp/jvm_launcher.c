@@ -1,0 +1,169 @@
+/*
+ * liblaunch.so —— PIE JVM 启动器（dlopen FCL/Pojav JRE 的 libjli.so）
+ *
+ * 借鉴 EdgeCube / FoldCraftLauncher 设计：
+ *   Android targetSdk >= 29 起不允许直接 execve app_data_file 中的 ELF，
+ *   但 nativeLibraryDir 下的可执行 PIE 文件可以运行，并 dlopen filesDir 里的 libjli.so。
+ *   本文件编译为可执行 ELF 并命名为 liblaunch.so 随 APK 打入 lib/<abi>/。
+ *
+ * 与 Kotlin 侧的约定：
+ *   env JAVA_HOME        必填。JRE home；argv[0] 设为 "$JAVA_HOME/bin/java"
+ *   env LD_LIBRARY_PATH  JRE 的 lib 与 lib/server 目录
+ *   env EC_LIBJLI        选填。libjli.so 绝对路径
+ *   argv[1..]            已展开 @argfile 的 JVM/服务端参数
+ */
+
+#include <android/log.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define TAG "MinexaJvmLaunch"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...)                                                    \
+    do {                                                             \
+        __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__);    \
+        fprintf(stderr, "[liblaunch] ");                             \
+        fprintf(stderr, __VA_ARGS__);                                \
+        fputc('\n', stderr);                                         \
+        fflush(stderr);                                              \
+    } while (0)
+
+static void disable_heap_tagging(void) {
+    int (*mallopt_ptr)(int, int) = (int (*)(int, int)) dlsym(RTLD_DEFAULT, "mallopt");
+    if (mallopt_ptr) {
+        int r = mallopt_ptr(55, 0);
+        LOGI("disable_heap_tagging: mallopt(55, 0) = %d", r);
+        if (r) return;
+    }
+    bool (*android_mp)(int, void *, size_t) =
+        (bool (*)(int, void *, size_t)) dlsym(RTLD_DEFAULT, "android_mallopt");
+    if (android_mp) {
+        int lv = 0;
+        android_mp(8, &lv, sizeof(lv));
+    }
+}
+
+typedef int JLI_Launch_t(
+    int argc, char **argv,
+    int jargc, const char **jargv,
+    int appclassc, const char **appclassv,
+    const char *fullversion,
+    const char *dotversion,
+    const char *pname,
+    const char *lname,
+    unsigned char javaargs,
+    unsigned char cpwildcard,
+    unsigned char javaw,
+    int ergo
+);
+
+static void preload_jre_libs(const char *java_home) {
+    char lib_root[PATH_MAX];
+    snprintf(lib_root, sizeof(lib_root), "%s/lib", java_home);
+    const char *targets[] = {
+        "libjvm.so", "libverify.so", "libjava.so",
+        "libnet.so", "libnio.so", "libzip.so",
+        NULL
+    };
+    char stack[64][PATH_MAX];
+    int top = 0;
+    snprintf(stack[top++], sizeof(stack[0]), "%s", lib_root);
+    while (top > 0) {
+        char *dir = stack[--top];
+        DIR *d = opendir(dir);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            char full[PATH_MAX];
+            snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+            if (e->d_type == DT_DIR) {
+                if (top < 64) snprintf(stack[top++], sizeof(stack[0]), "%s", full);
+            } else if (e->d_type == DT_REG || e->d_type == DT_LNK || e->d_type == DT_UNKNOWN) {
+                for (int t = 0; targets[t] != NULL; t++) {
+                    if (strcmp(e->d_name, targets[t]) == 0) {
+                        void *h = dlopen(full, RTLD_NOW | RTLD_GLOBAL);
+                        if (h) LOGI("preloaded %s", full);
+                        else LOGI("preload skipped %s: %s", full, dlerror());
+                        break;
+                    }
+                }
+            }
+        }
+        closedir(d);
+    }
+}
+
+int main(int argc, char **argv) {
+    disable_heap_tagging();
+
+    const char *java_home = getenv("JAVA_HOME");
+    if (!java_home || java_home[0] == '\0') {
+        LOGE("JAVA_HOME 未设置");
+        return 1;
+    }
+    const char *libjli_path = getenv("EC_LIBJLI");
+    if (!libjli_path || libjli_path[0] == '\0') {
+        libjli_path = "libjli.so";
+    }
+
+    preload_jre_libs(java_home);
+
+    dlerror();
+    void *libjli = dlopen(libjli_path, RTLD_LAZY | RTLD_GLOBAL);
+    if (!libjli) {
+        const char *err = dlerror();
+        LOGE("dlopen(%s) 失败: %s", libjli_path, err ? err : "(unknown)");
+        return 1;
+    }
+
+    JLI_Launch_t *JLI_Launch = (JLI_Launch_t *) dlsym(libjli, "JLI_Launch");
+    if (!JLI_Launch) {
+        const char *err = dlerror();
+        LOGE("dlsym(JLI_Launch) 失败: %s", err ? err : "(unknown)");
+        return 1;
+    }
+
+    char java_bin[PATH_MAX];
+    snprintf(java_bin, sizeof(java_bin), "%s/bin/java", java_home);
+
+    char **jli_argv = (char **) malloc(sizeof(char *) * (size_t) (argc + 1));
+    if (!jli_argv) {
+        LOGE("malloc 失败");
+        return 1;
+    }
+    jli_argv[0] = java_bin;
+    for (int i = 1; i < argc; i++) {
+        jli_argv[i] = argv[i];
+    }
+    jli_argv[argc] = NULL;
+
+    struct sigaction clean_sa;
+    memset(&clean_sa, 0, sizeof(clean_sa));
+    for (int sigid = SIGHUP; sigid < NSIG; sigid++) {
+        clean_sa.sa_handler = (sigid == SIGSEGV) ? SIG_IGN : SIG_DFL;
+        sigaction(sigid, &clean_sa, NULL);
+    }
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+
+    int ret = JLI_Launch(
+        argc, jli_argv,
+        0, NULL,
+        0, NULL,
+        "", "",
+        "java", "openjdk",
+        0, 0, 0, 0
+    );
+
+    free(jli_argv);
+    return ret;
+}

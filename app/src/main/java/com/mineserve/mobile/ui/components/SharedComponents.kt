@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -51,10 +52,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -94,6 +97,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -382,7 +386,8 @@ fun HeroBlock(
      * 只影响呈现，[ServerState.startupPhase] 本身照常推进。
      */
     skipStartupProgress: Boolean = false,
-    onRefresh: (() -> Unit)? = null
+    onRefresh: (() -> Unit)? = null,
+    onPlayersClick: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
     // 外层不 clip：主题包把 hero 声明成 overflow 时，立绘要能探出卡片上下边缘。
@@ -548,25 +553,63 @@ fun HeroBlock(
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            Spacer(Modifier.height(10.dp))
+            val onlineValue = if (state.isRunning) "${state.onlinePlayers}/${state.maxPlayers}" else "--/--"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 HeroStat(
-                    if (state.isRunning) String.format("%.1f", state.tps) else "--",
-                    stringResource(R.string.hero_tps)
+                    value = if (state.isRunning) String.format("%.1f", state.tps) else "--",
+                    label = stringResource(R.string.hero_tps),
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight(0.68f)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+                if (onPlayersClick != null) {
+                    HeroPlayerActionStat(
+                        value = onlineValue,
+                        label = stringResource(R.string.hero_online),
+                        hint = stringResource(R.string.hero_online_tap),
+                        running = state.isRunning,
+                        onClick = onPlayersClick,
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .padding(horizontal = 8.dp)
+                    )
+                } else {
+                    HeroStat(
+                        value = onlineValue,
+                        label = stringResource(R.string.hero_online),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 10.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight(0.68f)
+                        .background(Color.White.copy(alpha = 0.14f))
                 )
                 HeroStat(
-                    if (state.isRunning) "${state.onlinePlayers}/${state.maxPlayers}" else "--/--",
-                    stringResource(R.string.hero_online)
-                )
-                HeroStat(
-                    if (state.isRunning && state.runningSinceMs > 0)
+                    value = if (state.isRunning && state.runningSinceMs > 0)
                         formatUptime(android.os.SystemClock.elapsedRealtime() - state.runningSinceMs)
                     else "--",
-                    stringResource(R.string.hero_uptime)
+                    label = stringResource(R.string.hero_uptime),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 10.dp)
                 )
             }
             // CPU 与内存同为水平进度条，各占一行；CPU 是整机读数，未运行服务端时也照常显示。
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             CpuMeterBar(percent = cpuPercent)
             Spacer(Modifier.height(8.dp))
             MemoryBar(
@@ -722,6 +765,7 @@ private fun HeroMeterBar(label: String, ratio: Float, valueText: String) {
                 color = hero.heroOnSoft,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1
             )
         }
@@ -733,24 +777,106 @@ private fun formatMemoryFull(mb: Long): String =
     if (mb >= 1024) String.format(java.util.Locale.US, "%.1f GB", mb / 1024.0) else "${mb} MB"
 
 @Composable
-private fun HeroStat(value: String, label: String) {
+private fun HeroStat(value: String, label: String, modifier: Modifier = Modifier) {
     val hero = LocalSkin.current.ext
     Column(
-        modifier = Modifier.clearAndSetSemantics {
+        modifier = modifier.clearAndSetSemantics {
             contentDescription = "$value, $label"
         }
     ) {
         Text(
             value,
             color = hero.heroOnSoft,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1
         )
         Text(
             label,
             color = hero.heroOnDim,
-            fontSize = 9.sp
+            fontSize = 9.5.sp,
+            maxLines = 1
         )
+    }
+}
+
+/**
+ * Hero 卡片内「在线玩家」可点击入口：
+ * 用半透明磨砂边框胶囊 + 玩家图标 + 「管理 >」引导与按压缩放/轻触觉反馈，
+ * 让用户在主界面一眼看出玩家人数区域可点击进入玩家管理。
+ */
+@Composable
+private fun HeroPlayerActionStat(
+    value: String,
+    label: String,
+    hint: String,
+    running: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hero = LocalSkin.current.ext
+    val haptic = rememberTickHaptic()
+    val cd = stringResource(R.string.hero_online_manage_cd)
+    val accent = if (running) MintBright else hero.heroOnSoft
+    Column(
+        modifier = modifier
+            .pressScale(pressedScale = 0.95f)
+            .clip(McShape.Small)
+            .background(Color.White.copy(alpha = 0.11f))
+            .border(1.dp, Color.White.copy(alpha = 0.24f), McShape.Small)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = cd,
+                onClick = { haptic(); onClick() }
+            )
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .clearAndSetSemantics {
+                contentDescription = "$value, $label, $cd"
+            }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                value,
+                color = hero.heroOnSoft,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Outlined.People,
+                contentDescription = null,
+                tint = accent.copy(alpha = 0.9f),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Spacer(Modifier.height(1.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "$label · $hint",
+                color = accent,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(13.dp)
+            )
+        }
     }
 }
 
@@ -891,13 +1017,20 @@ fun McCard(
                     trailing?.invoke()
                     if (collapsible) {
                         Spacer(Modifier.width(2.dp))
+                        val chevronRotation by animateFloatAsState(
+                            targetValue = if (expanded) 180f else 0f,
+                            animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+                            label = "card-chevron-rotation"
+                        )
                         Icon(
-                            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            Icons.Outlined.ExpandMore,
                             contentDescription = stringResource(
                                 if (expanded) R.string.diag_crash_collapse else R.string.s623
                             ),
                             tint = Muted,
-                            modifier = Modifier.size(McIcon.Item)
+                            modifier = Modifier
+                                .size(McIcon.Item)
+                                .graphicsLayer { rotationZ = chevronRotation }
                         )
                     }
                 }

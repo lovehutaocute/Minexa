@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,12 +50,15 @@ import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.Indigo
+import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.pressScale
+import com.mineserve.mobile.ui.theme.rememberTickHaptic
 import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.ui.components.skinTileOverlay
 import com.mineserve.mobile.ui.components.AppDialog
@@ -65,7 +70,8 @@ fun ServerManagementScreen(
     onAddons: () -> Unit,
     onProperties: () -> Unit,
     onIcon: () -> Unit,
-    onWorlds: () -> Unit
+    onWorlds: () -> Unit,
+    onPlayers: () -> Unit = {}
 ) {
     val config by vm.config.collectAsState()
     val state by vm.serverState.collectAsState()
@@ -148,6 +154,8 @@ fun ServerManagementScreen(
                     )
                 }
             }
+            // 玩家管理（原底部 Tab）：与世界、配置、插件同属当前服务端管理范畴
+            ManagementEntry(stringResource(R.string.sm_entry_players), stringResource(R.string.sm_entry_players_desc), Icons.Outlined.People, onPlayers)
             // 世界（存档）是服务端目录下的实体，属服务器管理；原先藏在「更多」里，路径太长
             ManagementEntry(stringResource(R.string.sm_entry_worlds), stringResource(R.string.sm_entry_worlds_desc), Icons.Outlined.Map, onWorlds)
             ManagementEntry(stringResource(R.string.sm_entry_props), stringResource(R.string.sm_entry_props_desc), Icons.Outlined.Tune, onProperties)
@@ -278,11 +286,14 @@ private fun EditServerInfoDialog(
 
 @Composable
 private fun ManagementEntry(title: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    // 与 McCard 同款外观：12dp 圆角 + 1dp 描边 + 极浅投影 + 统一内边距，
-    // 这样本页的入口卡与其它页面的卡片是同一套视觉语言。
+    // 与 McCard 同款外观：统一圆角 + 1dp 描边 + 极浅投影 + 统一内边距，
+    // 加入吨位感图标底托、右箭头导引与轻按压反馈。
+    val haptic = rememberTickHaptic()
     Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        onClick = { haptic(); onClick() },
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(pressedScale = 0.985f),
         shape = McShape.Card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -293,11 +304,25 @@ private fun ManagementEntry(title: String, description: String, icon: androidx.c
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = Indigo, modifier = Modifier.size(McIcon.Item))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(McShape.Row)
+                    .background(IndigoSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Indigo, modifier = Modifier.size(McIcon.Item))
+            }
             Column(Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Text(description, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
             }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = Muted,
+                modifier = Modifier.size(McIcon.Action)
+            )
         }
     }
 }

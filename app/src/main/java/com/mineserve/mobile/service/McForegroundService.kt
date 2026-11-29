@@ -1,6 +1,7 @@
 package com.mineserve.mobile.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -25,6 +26,9 @@ import com.mineserve.mobile.runtime.ConsoleLineParser
 import com.mineserve.mobile.runtime.TermuxRuntime
 import com.mineserve.mobile.server.BackupManager
 import com.mineserve.mobile.server.ExternalBackupStore
+import com.mineserve.mobile.server.McServerController
+import com.mineserve.mobile.server.StandbyPingManager
+import com.mineserve.mobile.server.StandbyTarget
 import com.mineserve.mobile.server.sendSaveWorld
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +75,7 @@ class McForegroundService : Service() {
      * 手动停止时必须不补 —— 否则「停止」按钮会变成 5 秒后自动复活。
      */
     @Volatile private var stopRequestedByUser = false
+    @Volatile private var lastNotifStandbyPort: Int? = null
 
     /**
      * 常驻通知正文来自 `getString`，Service 的 base Context 不走 Application 那层覆盖，
@@ -120,6 +125,12 @@ class McForegroundService : Service() {
                     // 配置变更立即生效：按当前 MC 存活状态重新同步锁。
                     syncLocks(mcAlive)
                 }
+        }
+        scope.launch {
+            McApplication.get(this@McForegroundService).repository.configFlow
+                .map { Triple(it.standbyAutoWakeEnabled, it.activeCoreName, it.localPort) }
+                .distinctUntilChanged()
+                .collect { syncStandbyState() }
         }
         // 移到 IO 线程，避免主线程阻塞导致 ANR
         scope.launch { detectSurvivingProcess() }
@@ -194,7 +205,14 @@ class McForegroundService : Service() {
         // 漏掉一次就抛 ForegroundServiceDidNotStartInTimeException 杀进程。
         ensureForeground()
         when (intent?.action) {
-            ACTION_START -> Unit
+            ACTION_START -> {
+                stopRequestedByUser = false
+                StandbyPingManager.stopAll()
+            }
+            ACTION_SYNC_STANDBY -> {
+                stopRequestedByUser = false
+                scope.launch { syncStandbyState() }
+            }
             ACTION_REFRESH_KEEP_ALIVE -> {
                 scope.launch { syncOverlayFromConfig() }
             }
@@ -245,6 +263,7 @@ class McForegroundService : Service() {
             }
             ACTION_STOP -> {
                 stopRequestedByUser = true
+                StandbyPingManager.stopAll()
                 // 用户主动停止：撤掉保活闹钟，别再把它拉回来。
                 KeepAliveWatchdog.cancel(this)
                 scope.launch {
@@ -571,6 +590,7 @@ class McForegroundService : Service() {
                         if (alive) {
                             com.mineserve.mobile.data.WidgetUpdater.refresh(this@McForegroundService)
                         }
+                        syncStandbyState(alive = alive, startupPending = startupPending)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -789,9 +809,99 @@ class McForegroundService : Service() {
             .build()
     }
 
+    private suspend fun syncStandbyState(alive: Boolean? = null, startupPending: Boolean? = null) {
+        val isAlive = alive ?: runCatching { termux.isMcRunning() }.getOrDefault(false)
+        val pending = startupPending ?: termux.isStartupPending()
+        val app = McApplication.get(this)
+        val repo = app.repository
+        val config = runCatching { repo.configFlow.first() }.getOrNull() ?: return
+
+        if (isAlive || pending || !config.standbyAutoWakeEnabled || stopRequestedByUser) {
+            StandbyPingManager.stopAll()
+            repo.updateServerState { st ->
+                if (!st.standbyActive && st.standbyPort == null) st
+                else st.copy(standbyActive = false, standbyPort = null)
+            }
+            updateStandbyNotification(null)
+            return
+        }
+
+        val target = StandbyPingManager.targetFor(config)
+        if (target == null) {
+            StandbyPingManager.stopAll()
+            repo.updateServerState { st ->
+                if (!st.standbyActive && st.standbyPort == null) st
+                else st.copy(standbyActive = false, standbyPort = null)
+            }
+            updateStandbyNotification(null)
+            return
+        }
+
+        // Low-power standby keeps WakeLock & WifiLock released while listening lightly on port.
+        syncLocks(false)
+        StandbyPingManager.startStandby(
+            target = target,
+            onLog = { termux.emitLog(it) },
+            onBindFailed = { failedTarget, e ->
+                Log.w(TAG, "Standby bind failed on ${failedTarget.port}: ${e.message}")
+                repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
+                updateStandbyNotification(null)
+            },
+            onWake = { wokeTarget ->
+                handleStandbyWake(wokeTarget)
+            }
+        )
+        repo.updateServerState { st ->
+            if (st.standbyActive && st.standbyPort == target.port) st
+            else st.copy(standbyActive = true, standbyPort = target.port)
+        }
+        updateStandbyNotification(target.port)
+    }
+
+    private fun handleStandbyWake(target: StandbyTarget) {
+        val app = McApplication.get(this)
+        val repo = app.repository
+        repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
+        updateStandbyNotification(null)
+        scope.launch {
+            try {
+                val latestConfig = repo.configFlow.first()
+                if (!latestConfig.standbyAutoWakeEnabled) return@launch
+                if (termux.isMcRunning() || termux.isStartupPending()) return@launch
+                Log.i(TAG, "Standby auto-wake triggered for ${target.serverName} (${target.port})")
+                val controller = McServerController(app.termuxRuntime, repo)
+                controller.start(latestConfig, userInitiated = false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Standby auto-wake start failed: ${e.message}", e)
+                termux.emitLog("[standby] 自动唤醒启动失败: ${e.message}")
+            }
+        }
+    }
+
+    private fun updateStandbyNotification(standbyPort: Int?) {
+        if (!foregroundStarted || lastNotifStandbyPort == standbyPort) return
+        lastNotifStandbyPort = standbyPort
+        val notif = if (standbyPort != null) {
+            buildNotification(
+                getString(R.string.notif_title_standby),
+                getString(R.string.notif_text_standby, standbyPort)
+            )
+        } else {
+            buildNotification(
+                getString(R.string.notif_title_running),
+                getString(R.string.notif_text_running)
+            )
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.notify(NOTIF_ID, notif) }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        StandbyPingManager.stopAll()
         // 非用户主动停止 → 补一次「5 秒后拉起」的闹钟。心跳最长 10 分钟才来一次，
         // 这里补短的能让服务立刻回来；重启过于频繁时 KeepAliveWatchdog 会自行退避。
         if (!stopRequestedByUser && KeepAliveWatchdog.isEnabled(this)) {
@@ -808,6 +918,7 @@ class McForegroundService : Service() {
         const val NOTIF_ID = 1001
         const val ACTION_START = "com.mineserve.mobile.action.START"
         const val ACTION_STOP = "com.mineserve.mobile.action.STOP"
+        const val ACTION_SYNC_STANDBY = "com.mineserve.mobile.action.SYNC_STANDBY"
         const val ACTION_REFRESH_KEEP_ALIVE = "com.mineserve.mobile.action.REFRESH_KEEP_ALIVE"
         const val ACTION_REFRESH_STATUS = "com.mineserve.mobile.action.REFRESH_STATUS"
         /** 保活心跳（由 [KeepAliveWatchdog] 的闹钟投递）。 */
@@ -861,6 +972,12 @@ class McForegroundService : Service() {
          * 拉起服务：已在前台就 startService，否则 startForegroundService。
          * 厂商限制导致抛异常时只记日志，不让广播/闹钟回调崩溃。
          */
+        fun syncStandby(context: Context) {
+            val intent = Intent(context, McForegroundService::class.java)
+                .setAction(ACTION_SYNC_STANDBY)
+            startServiceSafely(context, intent)
+        }
+
         private fun startServiceSafely(context: Context, intent: Intent) {
             try {
                 if (isRunning) context.startService(intent)

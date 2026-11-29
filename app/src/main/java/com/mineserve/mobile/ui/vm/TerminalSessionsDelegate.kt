@@ -2,11 +2,16 @@ package com.mineserve.mobile.ui.vm
 
 import android.content.Context
 import com.mineserve.mobile.R
+import com.mineserve.mobile.runtime.PtyNative
+import com.mineserve.mobile.runtime.PtyProcess
 import com.mineserve.mobile.runtime.TermuxRuntime
 import com.mineserve.mobile.ui.LogBuffer
 import com.mineserve.mobile.ui.TerminalLogProcessor
 import com.mineserve.mobile.ui.TerminalSession
 import com.mineserve.mobile.ui.TerminalSessionType
+import com.mineserve.mobile.ui.terminal.TerminalBuffer
+import com.mineserve.mobile.ui.terminal.TerminalSnapshot
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -34,6 +39,18 @@ internal class TerminalSessionsDelegate(
 ) {
     private val terminalMutex = Mutex()
     @Volatile private var interactiveTerminalSessionId: String? = null
+    private val ptyShells = ConcurrentHashMap<String, PtyProcess>()
+    private val ptyBuffers = ConcurrentHashMap<String, TerminalBuffer>()
+    private val ptyDims = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val ptyRenderedVersions = ConcurrentHashMap<String, Long>()
+    @Volatile private var lastMcBufferVersion = -1L
+
+    private val _mcTerminalSnapshot = MutableStateFlow(termuxRuntime.mcTerminalBuffer.snapshot())
+    val mcTerminalSnapshot: StateFlow<TerminalSnapshot> = _mcTerminalSnapshot.asStateFlow()
+
+    private val _termuxSnapshots = MutableStateFlow<Map<String, TerminalSnapshot>>(emptyMap())
+    val termuxSnapshots: StateFlow<Map<String, TerminalSnapshot>> = _termuxSnapshots.asStateFlow()
+
     private val _terminalSessions = MutableStateFlow(
         listOf(
             TerminalSession("minecraft", str(R.string.mc_console_label), TerminalSessionType.Minecraft),
@@ -72,13 +89,88 @@ internal class TerminalSessionsDelegate(
         }
         // 回收该会话的输出缓冲：此前只有 clearTerminalSession 会清，反复新建/关闭会让条目永久残留
         synchronized(terminalOutputBuffers) { terminalOutputBuffers.remove(id) }
+        ptyShells.remove(id)?.destroyForcibly()
+        ptyBuffers.remove(id)
+        ptyDims.remove(id)
+        ptyRenderedVersions.remove(id)
+        _termuxSnapshots.update { it - id }
         nextActive?.let { _activeTerminalSessionId.value = it }
+    }
+
+    fun isPtyAvailable(): Boolean = PtyNative.isAvailable()
+
+    fun ensureTermuxInteractiveShell(id: String) {
+        if (!isBootstrapped.value || !PtyNative.isAvailable()) return
+        val session = _terminalSessions.value.firstOrNull { it.id == id } ?: return
+        if (session.type != TerminalSessionType.Termux) return
+        val existing = ptyShells[id]
+        if (existing != null && existing.isAlive) return
+        val (cols, rows) = ptyDims[id] ?: (80 to 24)
+        val buffer = ptyBuffers.getOrPut(id) { TerminalBuffer(cols, rows) }
+        val proc = termuxRuntime.startInteractiveShell(
+            cols = cols,
+            rows = rows,
+            onRawBytes = { bytes, len ->
+                buffer.feedBytes(bytes, len)
+            },
+            onExit = { code ->
+                ptyShells.remove(id)
+                buffer.feedText("\r\n[bash exited with code $code]\r\n")
+                updateTerminalSession(id) { it.copy(busy = false) }
+            }
+        ) ?: return
+        ptyShells[id] = proc
+        updateTerminalSession(id) { it.copy(busy = true) }
+    }
+
+    fun sendTerminalRawBytes(id: String, bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        if (id == "minecraft") {
+            return termuxRuntime.sendMcRawBytes(bytes)
+        }
+        ensureTermuxInteractiveShell(id)
+        val proc = ptyShells[id] ?: return false
+        return runCatching {
+            proc.writeRaw(bytes)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun resizeTerminalSession(id: String, cols: Int, rows: Int) {
+        val c = cols.coerceAtLeast(20)
+        val r = rows.coerceAtLeast(6)
+        if (id == "minecraft") {
+            termuxRuntime.resizeMcTerminal(c, r)
+            _mcTerminalSnapshot.value = termuxRuntime.mcTerminalBuffer.snapshot()
+            lastMcBufferVersion = termuxRuntime.mcTerminalBuffer.version
+            return
+        }
+        ptyDims[id] = c to r
+        val buf = ptyBuffers.getOrPut(id) { TerminalBuffer(c, r) }
+        buf.resize(c, r)
+        ptyShells[id]?.resize(c, r)
+        _termuxSnapshots.update { it + (id to buf.snapshot()) }
+        ptyRenderedVersions[id] = buf.version
     }
 
     fun executeTerminalCommand(id: String, command: String) {
         if (command.isBlank()) return
         val session = _terminalSessions.value.firstOrNull { it.id == id } ?: return
         if (session.type != TerminalSessionType.Termux || !isBootstrapped.value) return
+        // 原生 PTY 可用时，持久化交互 Shell 直接吞入整行指令（保留 cd/env 状态与彩色输出）
+        val activePty = ptyShells[id]?.takeIf { it.isAlive }
+        if (activePty != null) {
+            runCatching { activePty.writeRaw((command + "\r").toByteArray(Charsets.UTF_8)) }
+            return
+        }
+        if (PtyNative.isAvailable()) {
+            ensureTermuxInteractiveShell(id)
+            val spawned = ptyShells[id]?.takeIf { it.isAlive }
+            if (spawned != null) {
+                runCatching { spawned.writeRaw((command + "\r").toByteArray(Charsets.UTF_8)) }
+                return
+            }
+        }
         scope.launch {
             terminalMutex.withLock {
                 updateTerminalSession(id) { it.copy(busy = true) }
@@ -111,6 +203,11 @@ internal class TerminalSessionsDelegate(
     /** 清空指定终端会话的显示行（保留会话本身） */
     fun clearTerminalSession(id: String) {
         synchronized(terminalOutputBuffers) { terminalOutputBuffers.remove(id) }
+        ptyBuffers[id]?.let { buf ->
+            buf.clear()
+            _termuxSnapshots.update { it + (id to buf.snapshot()) }
+            ptyRenderedVersions[id] = buf.version
+        }
         updateTerminalSession(id) { it.copy(lines = kotlinx.collections.immutable.persistentListOf()) }
     }
 
@@ -139,6 +236,26 @@ internal class TerminalSessionsDelegate(
                     continue
                 }
                 delay(logFlushMs)
+                val mcVer = termuxRuntime.mcTerminalBuffer.version
+                if (mcVer != lastMcBufferVersion) {
+                    lastMcBufferVersion = mcVer
+                    _mcTerminalSnapshot.value = termuxRuntime.mcTerminalBuffer.snapshot()
+                }
+                if (ptyBuffers.isNotEmpty()) {
+                    var anyChanged = false
+                    val nextMap = HashMap(_termuxSnapshots.value)
+                    for ((id, buf) in ptyBuffers) {
+                        val ver = buf.version
+                        if (ptyRenderedVersions[id] != ver) {
+                            ptyRenderedVersions[id] = ver
+                            nextMap[id] = buf.snapshot()
+                            anyChanged = true
+                        }
+                    }
+                    if (anyChanged) {
+                        _termuxSnapshots.value = nextMap
+                    }
+                }
                 val batch = synchronized(terminalOutputBuffers) {
                     terminalOutputBuffers.mapValues { (_, buffer) -> buffer.snapshotAndClear() }
                         .filterValues { it.isNotEmpty() }

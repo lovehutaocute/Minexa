@@ -2,13 +2,27 @@ package com.mineserve.mobile.ui.vm
 
 import android.content.Context
 import com.mineserve.mobile.R
+import com.mineserve.mobile.server.ChunkOptimizer
 import com.mineserve.mobile.server.WorldManager
 import com.mineserve.mobile.data.FileOps
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+data class ChunkOptimizeUiState(
+    val worldName: String = "",
+    val busy: Boolean = false,
+    val progressText: String = "",
+    val progressPercent: Int = 0,
+    val preview: ChunkOptimizer.OptimizeResult? = null,
+    val completed: ChunkOptimizer.OptimizeResult? = null,
+    val backupPath: String? = null
+)
 
 internal class WorldMaintenanceDelegate(
     private val app: Context,
@@ -23,6 +37,8 @@ internal class WorldMaintenanceDelegate(
     private val reportError: (String) -> Unit
 ) {
     private val worldManager by lazy(worldManagerProvider)
+    private val _chunkOptimizeState = MutableStateFlow(ChunkOptimizeUiState())
+    val chunkOptimizeState: StateFlow<ChunkOptimizeUiState> = _chunkOptimizeState.asStateFlow()
 
     /** 删除当前激活核心的世界文件夹（world / world_nether / world_the_end），不可恢复 */
     fun deleteWorldDirs() {
@@ -122,6 +138,115 @@ internal class WorldMaintenanceDelegate(
             }
         }
     }
+
+    fun clearChunkOptimizeState() {
+        _chunkOptimizeState.value = ChunkOptimizeUiState()
+    }
+
+    fun previewChunkOptimize(worldName: String, thresholdTicks: Long) {
+        val dirName = activeDirName() ?: return
+        if (!requireServerStopped(str(R.string.wl_chunk_optimize))) return
+        scope.launch {
+            _chunkOptimizeState.value = ChunkOptimizeUiState(
+                worldName = worldName,
+                busy = true,
+                progressText = str(R.string.wl_chunk_scanning),
+                progressPercent = 0
+            )
+            try {
+                val outcome = worldManager.optimizeWorldChunks(
+                    dirName = dirName,
+                    worldName = worldName,
+                    thresholdTicks = thresholdTicks,
+                    dryRun = true,
+                    backupFirst = false
+                ) { phase, pct ->
+                    _chunkOptimizeState.value = _chunkOptimizeState.value.copy(
+                        progressText = phase,
+                        progressPercent = pct
+                    )
+                }
+                if (outcome.serverRunning) {
+                    _chunkOptimizeState.value = ChunkOptimizeUiState(worldName = worldName)
+                    reportError(str(R.string.wl_chunk_stop_first))
+                    return@launch
+                }
+                _chunkOptimizeState.value = _chunkOptimizeState.value.copy(
+                    busy = false,
+                    progressPercent = 100,
+                    preview = outcome.result
+                )
+            } catch (e: Exception) {
+                _chunkOptimizeState.value = ChunkOptimizeUiState(worldName = worldName)
+                reportError("${str(R.string.wl_chunk_failed)}：${e.message}")
+            }
+        }
+    }
+
+    fun executeChunkOptimize(worldName: String, thresholdTicks: Long, backupFirst: Boolean) {
+        val dirName = activeDirName() ?: return
+        if (!requireServerStopped(str(R.string.wl_chunk_optimize))) return
+        scope.launch {
+            val prevPreview = _chunkOptimizeState.value.preview
+            _chunkOptimizeState.value = ChunkOptimizeUiState(
+                worldName = worldName,
+                busy = true,
+                progressText = if (backupFirst) str(R.string.wl_chunk_backing_up) else str(R.string.wl_chunk_pruning),
+                progressPercent = 0,
+                preview = prevPreview
+            )
+            try {
+                val outcome = worldManager.optimizeWorldChunks(
+                    dirName = dirName,
+                    worldName = worldName,
+                    thresholdTicks = thresholdTicks,
+                    dryRun = false,
+                    backupFirst = backupFirst
+                ) { phase, pct ->
+                    _chunkOptimizeState.value = _chunkOptimizeState.value.copy(
+                        progressText = phase,
+                        progressPercent = pct
+                    )
+                }
+                when {
+                    outcome.serverRunning -> {
+                        _chunkOptimizeState.value = _chunkOptimizeState.value.copy(busy = false)
+                        reportError(str(R.string.wl_chunk_stop_first))
+                    }
+                    outcome.backupFailed -> {
+                        _chunkOptimizeState.value = _chunkOptimizeState.value.copy(busy = false)
+                        reportError(str(R.string.wl_backup_failed))
+                    }
+                    else -> {
+                        val res = outcome.result
+                        _chunkOptimizeState.value = ChunkOptimizeUiState(
+                            worldName = worldName,
+                            busy = false,
+                            progressPercent = 100,
+                            completed = res,
+                            backupPath = outcome.backupPath
+                        )
+                        if (res != null) {
+                            reportMessage(
+                                str(
+                                    R.string.wl_chunk_done_msg,
+                                    res.prunedChunks,
+                                    formatBytesMb(res.savedBytes)
+                                )
+                            )
+                        }
+                        loadWorlds()
+                    }
+                }
+            } catch (e: Exception) {
+                _chunkOptimizeState.value = _chunkOptimizeState.value.copy(busy = false)
+                reportError("${str(R.string.wl_chunk_failed)}：${e.message}")
+            }
+        }
+    }
+
+    private fun formatBytesMb(bytes: Long): String =
+        String.format(java.util.Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
 
     private fun str(id: Int, vararg args: Any?): String =
         app.getString(id, *args)

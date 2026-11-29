@@ -6,7 +6,6 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Dns
@@ -18,7 +17,6 @@ enum class McTab(val labelRes: Int, val icon: ImageVector) {
     Dashboard(R.string.tab_dashboard, Icons.Outlined.Dashboard),
     Download(R.string.tab_download, Icons.Outlined.Download),
     ServerManagement(R.string.tab_server_management, Icons.Outlined.Dns),
-    Players(R.string.tab_players, Icons.Outlined.People),
     Files(R.string.tab_files, Icons.Outlined.Folder),
     Terminal(R.string.tab_terminal, Icons.Outlined.Terminal),
     Settings(R.string.tab_settings, Icons.Outlined.Settings)

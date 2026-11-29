@@ -297,7 +297,14 @@ fun McApp() {
                             selected = tab == t && current == null,
                             onClick = { selectTab(t) },
                             icon = { Icon(t.icon, contentDescription = stringResource(t.labelRes)) },
-                            label = { Text(stringResource(t.labelRes), fontSize = 10.sp) },
+                            label = {
+                                Text(
+                                    stringResource(t.labelRes),
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Indigo,
                                 selectedTextColor = Indigo,
@@ -313,7 +320,14 @@ fun McApp() {
                         selected = current?.page == SubPage.More,
                         onClick = { navigate(SubPage.More) },
                         icon = { Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.mcapp_more)) },
-                        label = { Text(stringResource(R.string.mcapp_more), fontSize = 10.sp) },
+                        label = {
+                            Text(
+                                stringResource(R.string.mcapp_more),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Indigo, selectedTextColor = Indigo, indicatorColor = skin.ext.navActiveStart, unselectedIconColor = Muted, unselectedTextColor = Muted)
                     )
                 }
@@ -462,6 +476,11 @@ private fun SubPageContent(
         SubPage.Ftp -> FtpScreen(vm = vm, onBack = onBack)
         SubPage.Automation -> AutomationScreen(vm = vm, onBack = onBack)
         SubPage.Theme -> ThemeScreen(onBack = onBack)
+        SubPage.Players -> PlayersScreen(
+            vm = vm,
+            onNavigateProperties = { onNavigate(SubPage.Properties, "") },
+            onNavigateOpGuide = { onNavigate(SubPage.OpLevelGuide, "") }
+        )
         SubPage.More -> MoreScreen(
             onNetwork = { onNavigate(SubPage.Network, "") },
             onBackup = { onNavigate(SubPage.Backup, "") },
@@ -505,7 +524,8 @@ private fun PageForKey(
                     vm = vm,
                     onShowDownloadHelp = { onNavigate(SubPage.DownloadHelp, "") },
                     onShowDiagnostics = { onNavigate(SubPage.Diagnostics, "") },
-                    onEnvManager = { module -> onNavigate(SubPage.EnvManager, module.toString()) }
+                    onEnvManager = { module -> onNavigate(SubPage.EnvManager, module.toString()) },
+                    onOpenPlayers = { onNavigate(SubPage.Players, "") }
                 )
                 McTab.Download -> DownloadScreen(
                     vm = vm,
@@ -517,12 +537,8 @@ private fun PageForKey(
                     onAddons = { onNavigate(SubPage.Addons, "") },
                     onProperties = { onNavigate(SubPage.Properties, "") },
                     onIcon = { onNavigate(SubPage.ServerIcon, "") },
-                    onWorlds = { onNavigate(SubPage.WorldManage, "") }
-                )
-                McTab.Players -> PlayersScreen(
-                    vm = vm,
-                    onNavigateProperties = { onNavigate(SubPage.Properties, "") },
-                    onNavigateOpGuide = { onNavigate(SubPage.OpLevelGuide, "") }
+                    onWorlds = { onNavigate(SubPage.WorldManage, "") },
+                    onPlayers = { onNavigate(SubPage.Players, "") }
                 )
                 McTab.Files -> FileManagerScreen(vm = vm)
                 McTab.Terminal -> TerminalScreen(vm = vm)

@@ -34,7 +34,9 @@ enum class SubPage {
     More,
     Automation,
     /** 外观 → 主题：主题包列表 / 导入 / 导出 / 删除。加在末尾，避免历史返回栈的编码错位。 */
-    Theme
+    Theme,
+    /** 玩家管理：从「服务器」管理页或概览 Hero 状态卡玩家人数入口进入。 */
+    Players
 }
 
 /**

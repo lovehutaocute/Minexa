@@ -114,6 +114,7 @@ import com.mineserve.mobile.ui.vm.WorldDelegateGraph
 import com.mineserve.mobile.ui.vm.formatDiagnosticBytes
 import com.mineserve.mobile.ui.vm.modrinthLoader
 import com.mineserve.mobile.ui.vm.previewLayers as parsePreviewLayers
+import com.mineserve.mobile.ui.terminal.TerminalSnapshot
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -399,6 +400,8 @@ class McViewModel(
 
     val terminalSessions: StateFlow<List<TerminalSession>> get() = terminalSessionsDelegate.terminalSessions
     val activeTerminalSessionId: StateFlow<String> get() = terminalSessionsDelegate.activeTerminalSessionId
+    val mcTerminalSnapshot: StateFlow<TerminalSnapshot> get() = terminalSessionsDelegate.mcTerminalSnapshot
+    val termuxSnapshots: StateFlow<Map<String, TerminalSnapshot>> get() = terminalSessionsDelegate.termuxSnapshots
 
     fun createTerminalSession() = terminalSessionsDelegate.createTerminalSession()
 
@@ -413,11 +416,20 @@ class McViewModel(
     /** 向当前 Termux 会话中的命令发送一行 stdin。 */
     fun sendTerminalInput(id: String, input: String) = terminalSessionsDelegate.sendTerminalInput(id, input)
 
+    fun ensureTermuxInteractiveShell(id: String) = terminalSessionsDelegate.ensureTermuxInteractiveShell(id)
+
+    fun sendTerminalRawBytes(id: String, bytes: ByteArray): Boolean = terminalSessionsDelegate.sendTerminalRawBytes(id, bytes)
+
+    fun resizeTerminalSession(id: String, cols: Int, rows: Int) = terminalSessionsDelegate.resizeTerminalSession(id, cols, rows)
+
     /** 清空指定终端会话的显示行（保留会话本身） */
     fun clearTerminalSession(id: String) = terminalSessionsDelegate.clearTerminalSession(id)
 
     /** 清空 MC 控制台缓冲 */
-    fun clearConsole() = consoleLogDelegate.clearConsole()
+    fun clearConsole() {
+        consoleLogDelegate.clearConsole()
+        repo.termuxRuntime.clearMcTerminal()
+    }
 
     /** 进入 MC 终端时异步补读磁盘日志，实时输出仍由 consoleFlow 持续追加。 */
     fun loadRecentTerminalLog() = consoleLogDelegate.loadRecentTerminalLog()
@@ -1035,6 +1047,8 @@ class McViewModel(
     fun setDailyStopTime(hour: Int, minute: Int) = scheduleSettingsDelegate.setDailyStopTime(hour, minute)
 
     fun setStopAutoBackup(v: Boolean) = backupSettingsDelegate.setStopAutoBackup(v)
+
+    fun setStandbyAutoWake(v: Boolean) = backupSettingsDelegate.setStandbyAutoWake(v)
 
     // ── 自动化定时任务（更多 → 自动化） ──────────────────────────
 
@@ -2037,6 +2051,17 @@ class McViewModel(
     /** 重置世界：先自动导出一份安全备份，再删除目录，让服务端下次启动重新生成。 */
     fun resetWorld(worldName: String) = worldDelegates.maintenance.resetWorld(worldName)
 
+    val chunkOptimizeState: StateFlow<com.mineserve.mobile.ui.vm.ChunkOptimizeUiState>
+        get() = worldDelegates.maintenance.chunkOptimizeState
+
+    fun previewChunkOptimize(worldName: String, thresholdTicks: Long) =
+        worldDelegates.maintenance.previewChunkOptimize(worldName, thresholdTicks)
+
+    fun executeChunkOptimize(worldName: String, thresholdTicks: Long, backupFirst: Boolean) =
+        worldDelegates.maintenance.executeChunkOptimize(worldName, thresholdTicks, backupFirst)
+
+    fun clearChunkOptimizeState() = worldDelegates.maintenance.clearChunkOptimizeState()
+
     // ── 崩溃报告 ────────────────────────────────────────────────────
 
     private val crashReportManager = CrashReportManager(repo.termuxRuntime)
@@ -2123,7 +2148,16 @@ class McViewModel(
     // ── 定时备份配置 ────────────────────────────────────────────────
 
     private val backupSettingsDelegate by lazy {
-        BackupSettingsDelegate(updateConfig = ::updateConfig)
+        BackupSettingsDelegate(
+            updateConfig = ::updateConfig,
+            onStandbyChanged = { enabled ->
+                if (!enabled) {
+                    com.mineserve.mobile.server.StandbyPingManager.stopAll()
+                    repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
+                }
+                com.mineserve.mobile.service.McForegroundService.syncStandby(app)
+            }
+        )
     }
 
     fun setAutoBackupInterval(min: Int) = backupSettingsDelegate.setAutoBackupInterval(min)

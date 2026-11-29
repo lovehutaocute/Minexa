@@ -94,6 +94,7 @@ import com.mineserve.mobile.ui.components.skinButtonColors
 @Composable
 fun AutomationScreen(vm: McViewModel, onBack: () -> Unit) {
     val config by vm.config.collectAsState()
+    val serverState by vm.serverState.collectAsState()
     val tasks = config.automationTasks
     // editing == null 且 showEditor == true 表示「新建」
     var showEditor by remember { mutableStateOf(false) }
@@ -162,6 +163,29 @@ fun AutomationScreen(vm: McViewModel, onBack: () -> Unit) {
                         Text(stringResource(R.string.set_stop_backup_hint), color = Muted, fontSize = 11.sp)
                     }
                     McSwitch(checked = config.stopAutoBackup, onCheckedChange = { vm.setStopAutoBackup(it) })
+                }
+            }
+
+            McCard(title = stringResource(R.string.auto_standby_title)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.auto_standby_title), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.auto_standby_hint), color = Muted, fontSize = 11.sp)
+                        val activePort = serverState.standbyPort
+                        if (serverState.standbyActive && activePort != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                stringResource(R.string.auto_standby_listening, activePort),
+                                color = Mint,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    McSwitch(
+                        checked = config.standbyAutoWakeEnabled,
+                        onCheckedChange = { vm.setStandbyAutoWake(it) }
+                    )
                 }
             }
 

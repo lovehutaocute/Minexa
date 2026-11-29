@@ -56,7 +56,14 @@ class NavStackTest {
         // 「更多」挂在底栏最后一位，和 Tab 同级：不能因为它压了栈就隐藏底栏、加悬浮返回键
         assertEquals(true, NavEntry(SubPage.More).isRootLevel)
         assertEquals(false, NavEntry(SubPage.Network).isRootLevel)
+        assertEquals(false, NavEntry(SubPage.Players).isRootLevel)
         assertEquals(false, NavEntry(SubPage.EnvManager, "0").isRootLevel)
+    }
+
+    @Test
+    fun playersSubPageRoundTripsThroughNavStack() {
+        val entry = NavEntry(SubPage.Players)
+        assertEquals(entry, NavEntry.decode(entry.encode()))
     }
 
     @Test

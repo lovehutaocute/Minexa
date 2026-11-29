@@ -134,9 +134,11 @@ import com.mineserve.mobile.ui.installStepLabel
 import com.mineserve.mobile.ui.preview.PreviewPane
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
+import com.mineserve.mobile.ui.theme.FieldBg
 import com.mineserve.mobile.ui.theme.FieldGray
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
+import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.ui.components.hasSkinTile
 import com.mineserve.mobile.ui.components.skinSurface
@@ -147,6 +149,7 @@ import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.pressScale
 import com.mineserve.mobile.ui.theme.rememberTickHaptic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -181,7 +184,8 @@ fun DashboardScreen(
     vm: McViewModel,
     onShowDownloadHelp: () -> Unit,
     onShowDiagnostics: () -> Unit,
-    onEnvManager: (Int) -> Unit
+    onEnvManager: (Int) -> Unit,
+    onOpenPlayers: () -> Unit = {}
 ) {
     val isBootstrapped by vm.isBootstrapped.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -225,10 +229,13 @@ fun DashboardScreen(
                     title = stringResource(R.string.s340),
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            // 说明书入口：点击用系统浏览器打开在线说明书站点
+                            // 说明书入口：无边框轻量图标键，点击用系统浏览器打开在线说明书站点
                             IconButton(
                                 onClick = { openUrl(context, MANUAL_URL) },
-                                modifier = Modifier.size(McIcon.TouchCompact)
+                                modifier = Modifier
+                                    .size(McIcon.TouchCompact)
+                                    .clip(McShape.Circle)
+                                    .pressScale(pressedScale = 0.92f)
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Outlined.MenuBook,
@@ -238,10 +245,13 @@ fun DashboardScreen(
                                 )
                             }
                             Spacer(Modifier.width(2.dp))
-                            // QQ 群入口：企鹅图标，点开弹窗显示群号 / 复制 / 加群
+                            // QQ 群入口：无边框轻量企鹅图标键，点开弹窗显示群号 / 复制 / 加群
                             IconButton(
                                 onClick = { showQqDialog = true },
-                                modifier = Modifier.size(McIcon.TouchCompact)
+                                modifier = Modifier
+                                    .size(McIcon.TouchCompact)
+                                    .clip(McShape.Circle)
+                                    .pressScale(pressedScale = 0.92f)
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_qq_penguin),
@@ -251,41 +261,47 @@ fun DashboardScreen(
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
-                            // 视觉突出的「依赖与环境管理」入口（靛蓝填充 + 图标，高对比）
+                            // 视觉突出的「依赖与环境管理」长圆形胶囊入口（靛蓝渐变 + 图标，高对比）
                             // 这一整块都可换肤：底色 = ext.pillStart → pillEnd 渐变（无主题包时
                             // 等价于原来的纯 Indigo 填充）；主题包显式给了 ext.gold 时再加一圈
-                            // 金线描边（芙宁娜皮肤的那种描边），没给就保持无边框。
+                            // 金线描边（芙宁娜皮肤的那种描边），否则给一圈极浅高光细边提升精致感。
                             val pill = LocalSkin.current.ext
-                            // v2：`assets.pillButton` 有图就用图，渐变与金边都不再画。
+                            // v2：`assets.pillButton` 有图就用图，渐变与描边都不再画。
                             val pillTile = hasSkinTile(SkinTileSlots.PILL_BUTTON)
+                            val pillShape = McShape.Circle
                             Button(
                                 onClick = { onEnvManager(0) },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
                                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                                shape = McShape.ControlCompact,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = pillShape,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .height(36.dp)
+                                    .pressScale(pressedScale = 0.96f)
                                     .then(
                                         if (pillTile) Modifier else Modifier.background(
                                             Brush.linearGradient(listOf(pill.pillStart, pill.pillEnd)),
-                                            McShape.ControlCompact
+                                            pillShape
                                         )
                                     )
                                     .skinTileOverlay(
                                         SkinTileSlots.PILL_BUTTON,
-                                        McShape.ControlCompact,
+                                        pillShape,
                                         tint = pill.pillStart
                                     )
                                     .then(
-                                        if (pill.hasExplicitGold && !pillTile) {
-                                            Modifier.border(
+                                        when {
+                                            pillTile -> Modifier
+                                            pill.hasExplicitGold -> Modifier.border(
                                                 1.dp,
                                                 pill.gold.copy(alpha = 0.85f),
-                                                McShape.ControlCompact
+                                                pillShape
                                             )
-                                        } else {
-                                            Modifier
+                                            else -> Modifier.border(
+                                                1.dp,
+                                                Color.White.copy(alpha = 0.18f),
+                                                pillShape
+                                            )
                                         }
                                     )
                             ) {
@@ -295,7 +311,7 @@ fun DashboardScreen(
                                     tint = androidx.compose.ui.graphics.Color.White,
                                     modifier = Modifier.size(McIcon.Inline)
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Text(
                                     stringResource(R.string.env_title),
                                     color = androidx.compose.ui.graphics.Color.White,
@@ -312,7 +328,8 @@ fun DashboardScreen(
             item {
                 DashboardHeroBlock(
                     vm = vm,
-                    onRefresh = { vm.refreshServerStatus() }
+                    onRefresh = { vm.refreshServerStatus() },
+                    onOpenPlayers = onOpenPlayers
                 )
             }
 
@@ -579,42 +596,85 @@ private fun DashboardCoreSelectionCard(
                 }
             }
         } else {
-            Text(stringResource(R.string.s371), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                if (activeCore != null) {
-                    stringResource(R.string.s372, activeCore.name, activeCore.core.displayName, activeCore.version)
-                } else {
-                    stringResource(R.string.s373)
-                },
-                color = if (activeCore != null) Mint else Coral,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(8.dp))
             Box(modifier = Modifier.fillMaxWidth()) {
-                // 整行长条按钮（v2 `assets.rowButton`）：有图时容器让成透明，
-                // 由贴图承担底色；文字色仍按「有没有已选核心」区分，语义不变。
+                // 整行核心选择磁贴（v2 `assets.rowButton`）：有图时容器让成透明，
+                // 由贴图承担底色；无图时用柔和表面底 + 1dp 描边 + 核心首字母角标 + 「切换 ⌄」。
                 val hasRowTile = hasSkinTile(SkinTileSlots.ROW_BUTTON)
-                Button(
-                    onClick = { showCoreDropdown = true },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (hasRowTile) Color.Transparent
-                        else if (activeCore != null) IndigoSoft else Indigo,
-                        contentColor = if (activeCore != null) Indigo else Color.White
-                    ),
-                    shape = McShape.Control,
+                val badgeBg = if (activeCore != null) Indigo else Coral
+                val badgeLetter = activeCore?.core?.displayName?.firstOrNull()?.uppercase() ?: "?"
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pressScale(pressedScale = 0.985f)
+                        .clip(McShape.Control)
+                        .then(
+                            if (hasRowTile) Modifier
+                            else Modifier
+                                .background(FieldBg.copy(alpha = 0.65f))
+                                .border(1.dp, Line, McShape.Control)
+                        )
                         .skinTileOverlay(SkinTileSlots.ROW_BUTTON, McShape.Control)
+                        .clickable { showCoreDropdown = true }
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        if (activeCore != null) stringResource(R.string.s374, activeCore.name)
-                        else stringResource(R.string.s375),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(McShape.Small)
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            badgeLetter,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            activeCore?.name ?: stringResource(R.string.s375),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (activeCore != null) MaterialTheme.colorScheme.onSurface else Coral,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            if (activeCore != null) "${activeCore.core.displayName} ${activeCore.version}"
+                            else stringResource(R.string.s373),
+                            color = if (activeCore != null) Muted else Coral,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(McShape.Small)
+                            .background(IndigoSoft)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.dash_core_switch),
+                            color = Indigo,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = Indigo,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
                 DropdownMenu(
                     expanded = showCoreDropdown,
@@ -920,7 +980,8 @@ private fun DashboardSetupCard(
 @Composable
 private fun DashboardHeroBlock(
     vm: McViewModel,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenPlayers: () -> Unit
 ) {
     val installedCores by remember(vm) {
         vm.config
@@ -976,7 +1037,8 @@ private fun DashboardHeroBlock(
         isRefreshing = isRefreshingStatus,
         lastRefreshAtMs = lastRefreshAtMs,
         skipStartupProgress = skipStartupProgress,
-        onRefresh = onRefresh
+        onRefresh = onRefresh,
+        onPlayersClick = onOpenPlayers
     )
 }
 
@@ -997,7 +1059,14 @@ private fun DashboardAddressCard(vm: McViewModel) {
         collapsible = true,
         initiallyExpanded = false
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(McShape.Row)
+                .background(FieldBg.copy(alpha = 0.65f))
+                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.s387), color = Muted, fontSize = 10.sp)
                 Text(
@@ -1008,9 +1077,13 @@ private fun DashboardAddressCard(vm: McViewModel) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            // 命中区统一到 40dp、图标 18dp：原先默认 48dp 的命中区会把这一行撑高，
-            // 与卡片里 13sp 的正文不协调。
-            IconButton(onClick = { vm.refreshLanIp() }, modifier = Modifier.size(McIcon.Touch)) {
+            // 命中区统一到 36dp、图标 18dp，避免把浅底行撑得过高。
+            IconButton(
+                onClick = { vm.refreshLanIp() },
+                modifier = Modifier
+                    .size(McIcon.TouchCompact)
+                    .pressScale(pressedScale = 0.9f)
+            ) {
                 Icon(Icons.Outlined.Refresh, stringResource(R.string.s333), tint = Indigo, modifier = Modifier.size(McIcon.Action))
             }
             IconButton(
@@ -1018,7 +1091,9 @@ private fun DashboardAddressCard(vm: McViewModel) {
                     val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("", "${lanIp}:${localPort}"))
                 },
-                modifier = Modifier.size(McIcon.Touch)
+                modifier = Modifier
+                    .size(McIcon.TouchCompact)
+                    .pressScale(pressedScale = 0.9f)
             ) {
                 Icon(Icons.Outlined.ContentCopy, stringResource(R.string.s388), tint = Indigo, modifier = Modifier.size(McIcon.Action))
             }
@@ -1048,9 +1123,16 @@ private fun DashboardAddressCard(vm: McViewModel) {
 private fun DashboardTunnelAddressRow(label: String, url: String, onCopy: (String) -> Unit) {
     if (url.isBlank()) return
     Spacer(Modifier.height(6.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(McShape.Row)
+            .background(IndigoSoft.copy(alpha = 0.55f))
+            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = Muted, fontSize = 10.sp)
+            Text(label, color = Indigo, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             Text(
                 url,
                 fontSize = 13.sp,
@@ -1060,7 +1142,12 @@ private fun DashboardTunnelAddressRow(label: String, url: String, onCopy: (Strin
                 overflow = TextOverflow.Ellipsis
             )
         }
-        IconButton(onClick = { onCopy(url) }, modifier = Modifier.size(McIcon.Touch)) {
+        IconButton(
+            onClick = { onCopy(url) },
+            modifier = Modifier
+                .size(McIcon.TouchCompact)
+                .pressScale(pressedScale = 0.9f)
+        ) {
             Icon(Icons.Outlined.ContentCopy, stringResource(R.string.s388), tint = Indigo, modifier = Modifier.size(McIcon.Action))
         }
     }
@@ -1079,7 +1166,26 @@ private fun DashboardPluginsCard(vm: McViewModel) {
         title = stringResource(R.string.s390),
         compact = true,
         collapsible = true,
-        initiallyExpanded = false
+        initiallyExpanded = false,
+        trailing = if (installedPlugins.isNotEmpty()) {
+            {
+                Box(
+                    modifier = Modifier
+                        .clip(McShape.Small)
+                        .background(IndigoSoft)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.dash_plugins_badge, installedPlugins.size),
+                        color = Indigo,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else {
+            null
+        }
     ) {
         Column(
             modifier = Modifier.clearAndSetSemantics {
@@ -1298,6 +1404,7 @@ private fun StartStopBar(
                 .align(Alignment.CenterStart)
                 .width(leftWidth)
                 .fillMaxHeight()
+                .pressScale(pressedScale = 0.97f, enabled = if (isRunning) !forceStopInFlight else startEnabled)
                 .alpha(if (!isRunning && !startEnabled) 0.45f else 1f)
                 .clip(shape)
                 .skinTileOverlay(SkinTileSlots.START_BUTTON, shape, tint = Mint)
@@ -1366,6 +1473,7 @@ private fun StartStopBar(
                 .align(Alignment.CenterEnd)
                 .width(rightWidth)
                 .fillMaxHeight()
+                .pressScale(pressedScale = 0.97f, enabled = split > 0.6f && !stopInFlight)
                 .alpha(split)
                 // 停止键可换皮（v2 `assets.stopButton`），但**语义色不许改**：
                 // 没图时仍是 Coral；有图时由作者画的图承担底色，文字恒为白色，

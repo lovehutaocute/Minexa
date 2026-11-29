@@ -7,7 +7,7 @@
     <string name="notif_text_running">點擊查看即時狀態</string>
     <string name="tab_dashboard">概覽</string>
     <string name="tab_download">下載</string>
-    <string name="tab_server_management">伺服器管理</string>
+    <string name="tab_server_management">伺服器</string>
     <string name="tab_players">玩家</string>
     <string name="tab_files">檔案</string>
     <string name="tab_terminal">終端</string>
@@ -812,6 +812,8 @@
     <string name="hero_stopped">伺服器未啟動</string>
     <string name="hero_tps">TPS</string>
     <string name="hero_online">線上</string>
+    <string name="hero_online_tap">管理</string>
+    <string name="hero_online_manage_cd">點擊開啟玩家管理</string>
     <string name="hero_memory">記憶體</string>
     <string name="hero_uptime">運行時長</string>
     <string name="hero_cpu">CPU 使用率</string>
@@ -1871,6 +1873,8 @@
     <string name="sm_not_running">伺服器未執行</string>
     <string name="sm_entry_plugins">模組與外掛</string>
     <string name="sm_entry_plugins_desc">安裝、更新和管理伺服器外掛或模組</string>
+    <string name="sm_entry_players">玩家管理</string>
+    <string name="sm_entry_players_desc">檢視線上玩家，管理 OP、白名單與封鎖名單</string>
     <string name="sm_entry_worlds">世界管理</string>
     <string name="sm_entry_worlds_desc">切換、匯入、匯出與重設世界存檔</string>
     <string name="sm_entry_props">伺服器設定</string>
@@ -1887,6 +1891,8 @@
     <string name="sm_core_current">（目前）</string>
     <string name="sm_dlg_name_note">名稱與版本號僅修改顯示資訊，不會影響實際版本與核心。</string>
     <string name="sm_dlg_core_note">修改核心類型會改變應用程式對該伺服器的處理方式（啟動參數、外掛/模組目錄等），請確保與實際核心一致。</string>
+    <string name="dash_core_switch">切換</string>
+    <string name="dash_plugins_badge">%1$d 個</string>
 
 
     <!-- Worlds screen -->

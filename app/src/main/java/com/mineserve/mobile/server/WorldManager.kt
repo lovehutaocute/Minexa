@@ -602,6 +602,47 @@ class WorldManager(private val termux: TermuxRuntime) {
             }
         }
 
+    data class ChunkPruneOutcome(
+        val result: ChunkOptimizer.OptimizeResult? = null,
+        val backupPath: String? = null,
+        val backupFailed: Boolean = false,
+        val serverRunning: Boolean = false
+    )
+
+    suspend fun optimizeWorldChunks(
+        dirName: String,
+        worldName: String,
+        thresholdTicks: Long,
+        dryRun: Boolean = false,
+        backupFirst: Boolean = true,
+        onProgress: (phase: String, percent: Int) -> Unit = { _, _ -> }
+    ): ChunkPruneOutcome = withContext(Dispatchers.IO) {
+        if (termux.isMcRunningIn(dirName)) {
+            return@withContext ChunkPruneOutcome(serverRunning = true)
+        }
+        val root = worldsRoot(dirName)
+        val base = File(root, Worlds.sanitize(worldName))
+        if (!base.isDirectory || !Worlds.isInside(base, root)) {
+            return@withContext ChunkPruneOutcome(
+                result = ChunkOptimizer.OptimizeResult(0, 0, 0, 0, 0L, 0L, dryRun)
+            )
+        }
+        val backup = if (!dryRun && backupFirst) {
+            exportWorld(dirName, worldName) ?: return@withContext ChunkPruneOutcome(backupFailed = true)
+        } else null
+        val worldRoots = buildList {
+            add(base)
+            javaDimensionDirs(dirName, worldName).forEach { add(it.dir) }
+        }.distinctBy { it.absolutePath }
+        val result = ChunkOptimizer.optimizeWorld(
+            worldRoots = worldRoots,
+            thresholdTicks = thresholdTicks,
+            dryRun = dryRun,
+            onProgress = onProgress
+        )
+        ChunkPruneOutcome(result = result, backupPath = backup)
+    }
+
     private fun exportFileName(dirName: String, worldName: String): String {
         val ts = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
         return "世界_${Worlds.sanitize(dirName)}_${Worlds.sanitize(worldName)}_$ts.zip"

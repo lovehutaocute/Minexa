@@ -4,7 +4,8 @@ import com.mineserve.mobile.data.AutoBackupType
 import com.mineserve.mobile.data.McConfig
 
 internal class BackupSettingsDelegate(
-    private val updateConfig: ((McConfig) -> McConfig) -> Unit
+    private val updateConfig: ((McConfig) -> McConfig) -> Unit,
+    private val onStandbyChanged: (Boolean) -> Unit = {}
 ) {
     fun setAutoBackupInterval(min: Int) {
         updateConfig {
@@ -22,5 +23,10 @@ internal class BackupSettingsDelegate(
 
     fun setStopAutoBackup(enabled: Boolean) {
         updateConfig { it.copy(stopAutoBackup = enabled) }
+    }
+
+    fun setStandbyAutoWake(enabled: Boolean) {
+        updateConfig { it.copy(standbyAutoWakeEnabled = enabled) }
+        onStandbyChanged(enabled)
     }
 }

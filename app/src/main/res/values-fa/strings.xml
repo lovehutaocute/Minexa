@@ -7,7 +7,7 @@
     <string name="notif_text_running">برای دیدن وضعیت لحظه‌ای لمس کنید</string>
     <string name="tab_dashboard">نمای کلی</string>
     <string name="tab_download">دانلود</string>
-    <string name="tab_server_management">مدیریت سرور</string>
+    <string name="tab_server_management">سرور</string>
     <string name="tab_players">بازیکنان</string>
     <string name="tab_files">فایل‌ها</string>
     <string name="tab_terminal">ترمینال</string>
@@ -809,6 +809,8 @@
     <string name="hero_stopped">سرور اجرا نشده</string>
     <string name="hero_tps">TPS</string>
     <string name="hero_online">آنلاین</string>
+    <string name="hero_online_tap">مدیریت</string>
+    <string name="hero_online_manage_cd">برای باز کردن مدیریت بازیکنان لمس کنید</string>
     <string name="hero_memory">حافظه</string>
     <string name="hero_uptime">مدت اجرا</string>
     <string name="hero_cpu">مصرف CPU</string>
@@ -1827,6 +1829,8 @@
     <string name="sm_not_running">سرور متوقف است</string>
     <string name="sm_entry_plugins">مادها و افزونه‌ها</string>
     <string name="sm_entry_plugins_desc">نصب، به‌روزرسانی و مدیریت افزونه‌ها یا مادهای سرور</string>
+    <string name="sm_entry_players">مدیریت بازیکنان</string>
+    <string name="sm_entry_players_desc">مشاهده بازیکنان آنلاین، مدیریت OP، فهرست سفید و مسدودها</string>
     <string name="sm_entry_worlds">مدیریت دنیاها</string>
     <string name="sm_entry_worlds_desc">جابه‌جایی، درون‌ریزی، برون‌بری و بازنشانی ذخیره‌های دنیا</string>
     <string name="sm_entry_props">پیکربندی سرور</string>
@@ -1835,6 +1839,8 @@
     <string name="sm_entry_icon_desc">جایگزینی server-icon.png برای Java Edition</string>
     <string name="sm_entry_info">ویرایش اطلاعات سرور</string>
     <string name="sm_entry_info_desc">ویرایش نام نمایشی و شمارهٔ نسخهٔ این سرور</string>
+    <string name="dash_core_switch">تغییر</string>
+    <string name="dash_plugins_badge">%1$d</string>
     <string name="sm_bedrock_icon_note">PowerNukkitX هنوز از نماد سرور Java Edition پشتیبانی نمی‌کند.</string>
     <string name="sm_dlg_title">ویرایش اطلاعات سرور</string>
     <string name="sm_dlg_name">نام نمایشی</string>

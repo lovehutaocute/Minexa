@@ -5,7 +5,7 @@ import com.mineserve.mobile.R
 import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.ServerCore
 import com.mineserve.mobile.data.VersionSelection
-import com.mineserve.mobile.server.McServerController
+import com.mineserve.mobile.server.CoreVersionOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +16,7 @@ internal class CoreVersionsDelegate(
     private val app: Context,
     private val scope: CoroutineScope,
     private val config: StateFlow<McConfig>,
-    private val fetchVersionOptions: suspend (ServerCore) -> List<McServerController.CoreVersionOption>,
+    private val fetchVersionOptions: suspend (ServerCore) -> List<CoreVersionOption>,
     private val updateConfig: ((McConfig) -> McConfig) -> Unit,
     private val reportMessage: (String) -> Unit,
     private val reportError: (String) -> Unit

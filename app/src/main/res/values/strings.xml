@@ -7,7 +7,7 @@
     <string name="notif_text_running">点击查看实时状态</string>
     <string name="tab_dashboard">概览</string>
     <string name="tab_download">下载</string>
-    <string name="tab_server_management">服务器管理</string>
+    <string name="tab_server_management">服务器</string>
     <string name="tab_players">玩家</string>
     <string name="tab_files">文件</string>
     <string name="tab_terminal">终端</string>
@@ -812,6 +812,8 @@
     <string name="hero_stopped">服务器未启动</string>
     <string name="hero_tps">TPS</string>
     <string name="hero_online">在线</string>
+    <string name="hero_online_tap">管理</string>
+    <string name="hero_online_manage_cd">点击打开玩家管理</string>
     <string name="hero_memory">内存</string>
     <string name="hero_uptime">运行时长</string>
     <string name="hero_cpu">CPU 使用率</string>
@@ -1872,6 +1874,8 @@
     <string name="sm_not_running">服务器未运行</string>
     <string name="sm_entry_plugins">模组与插件</string>
     <string name="sm_entry_plugins_desc">安装、更新和管理服务器插件或模组</string>
+    <string name="sm_entry_players">玩家管理</string>
+    <string name="sm_entry_players_desc">查看在线玩家，管理 OP、白名单与封禁列表</string>
     <string name="sm_entry_worlds">世界管理</string>
     <string name="sm_entry_worlds_desc">切换、导入、导出与重置世界存档</string>
     <string name="sm_entry_props">服务器配置</string>
@@ -1888,6 +1892,8 @@
     <string name="sm_core_current">（当前）</string>
     <string name="sm_dlg_name_note">名称与版本号仅修改显示信息，不会影响实际版本与核心。</string>
     <string name="sm_dlg_core_note">修改核心类型会改变应用对该服务器的处理方式（启动参数、插件/模组目录等），请确保与实际核心一致。</string>
+    <string name="dash_core_switch">切换</string>
+    <string name="dash_plugins_badge">%1$d 个</string>
 
 
     <!-- Worlds screen -->
@@ -2678,5 +2684,32 @@
     <string name="automation_delete_confirm_title">删除定时任务</string>
     <string name="automation_delete_confirm_content">删除「%1$s」后，它将不再按计划自动执行。</string>
     <string name="tm_clear_confirm_content">清空后本次会话的输出历史将无法找回，确定清空吗？</string>
+    <string name="tm_mode_raw">原始终端</string>
+    <string name="tm_mode_line">命令行</string>
+    <string name="tm_raw_hint">点击终端任意位置唤起键盘输入 · 支持 Tab 补全与 Ctrl 组合键</string>
+    <string name="tm_keyboard">键盘</string>
     <string name="diag_crash_clear_confirm">崩溃日志是排查闪退问题的唯一现场，清除后将无法找回。确定清除吗？</string>
+    <string name="wl_chunk_optimize">区块清理</string>
+    <string name="wl_chunk_title">清理未驻留区块 · %1$s</string>
+    <string name="wl_chunk_desc">扫描 Anvil 区域文件（.mca），移除玩家停留时间不超过阈值的低活跃区块以释放存储空间。</string>
+    <string name="wl_chunk_threshold">停留时间阈值</string>
+    <string name="wl_chunk_preset_0">未驻留 (0s)</string>
+    <string name="wl_chunk_preset_10s">&lt; 10秒 (200t)</string>
+    <string name="wl_chunk_preset_1m">&lt; 1分钟 (1200t)</string>
+    <string name="wl_chunk_preset_5m">&lt; 5分钟 (6000t)</string>
+    <string name="wl_chunk_backup_before">清理前先备份世界</string>
+    <string name="wl_chunk_scan_btn">扫描预览</string>
+    <string name="wl_chunk_run_btn">确认清理</string>
+    <string name="wl_chunk_scanning">正在扫描区域文件…</string>
+    <string name="wl_chunk_backing_up">正在备份世界…</string>
+    <string name="wl_chunk_pruning">正在压缩重写区域文件…</string>
+    <string name="wl_chunk_stop_first">请先停止服务器再清理区块</string>
+    <string name="wl_chunk_failed">区块清理失败</string>
+    <string name="wl_chunk_preview_summary">已扫描 %1$d 个区域（%2$d 个区块），可清理 %3$d 个区块，删除 %4$d 个空区域，预计释放 %5$s。</string>
+    <string name="wl_chunk_done_msg">已清理 %1$d 个区块，释放 %2$s</string>
+    <string name="auto_standby_title">低功耗待机唤醒</string>
+    <string name="auto_standby_hint">停服后释放服务端内存并保持轻量端口监听，有玩家刷新服务器列表或尝试连入时自动拉起服务器</string>
+    <string name="auto_standby_listening">当前待机监听端口：%1$d</string>
+    <string name="notif_title_standby">Minexa 待机唤醒监听中</string>
+    <string name="notif_text_standby">轻量监听端口 %1$d · 玩家连接时自动启动服务端</string>
 </resources>

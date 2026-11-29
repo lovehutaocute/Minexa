@@ -869,6 +869,8 @@ data class McConfig(
     val dailyStopMinute: Int = 0,
     /** 服务器停止后自动备份一份世界快照（服从 maxSnapshots 保留策略） */
     val stopAutoBackup: Boolean = false,
+    /** 停服后进入低功耗待机唤醒监听（有玩家拉取列表或连接时自动启动服务器） */
+    val standbyAutoWakeEnabled: Boolean = false,
     /**
      * 自动化定时任务列表（更多页「自动化」）。
      *
@@ -962,6 +964,9 @@ data class ServerState(
     val runningSinceMs: Long = 0L,
     /** 启动过程阶段，仅保存在运行时状态，不写入配置。 */
     val startupPhase: StartupPhase = StartupPhase.Idle,
+    /** 低功耗待机唤醒监听是否激活，及其监听端口 */
+    val standbyActive: Boolean = false,
+    val standbyPort: Int? = null,
     val installSteps: List<StepState> = InstallStep.values().map {
         StepState(it, StepStatus.Wait)
     },

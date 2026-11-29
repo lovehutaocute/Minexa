@@ -1,23 +1,27 @@
 package com.mineserve.mobile.ui.screens
 
-// 性能修改理由：终端列表保留复用能力，并缓存行样式和截断超长显示文本以降低测量开销。
-//
-// 视觉修改理由（2026-11）：
-// 1. 原先整页把背景 / 文字 / 日志色写死成 #121419、#E8E8E8、#57E357 等散装十六进制。
-//    现在统一走 [LocalTerminalPalette]：色相全部归到项目色系，并且由终端页自己的
-//    「浅色终端」开关决定用哪一套 —— 默认深色，与 App 主题解耦。
-// 2. 标题栏原先只是一行 22sp 等宽文字 + 5 个裸图标按钮，和别的页「eyebrow + 标题」
-//    的层级语言不一致。现在改成同一套层次，并把低频操作（清空 / 新建 / 设置）收进
-//    溢出菜单，主操作只留「暂停滚动 + 复制」。
-// 3. 会话标签、快捷指令原先各自手搓圆角，与全项目的胶囊语言（McShape.Chip）不统一。
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.text.InputType
+import android.view.KeyCharacterMap
+import android.view.KeyEvent as AndroidKeyEvent
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +34,9 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -50,29 +57,49 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.Context
-import android.content.SharedPreferences
 import com.mineserve.mobile.R
+import com.mineserve.mobile.ui.ConfirmDialog
 import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
-import com.mineserve.mobile.ui.TerminalDisplayLine
-import com.mineserve.mobile.ui.TerminalLogTone
 import com.mineserve.mobile.ui.TerminalSession
 import com.mineserve.mobile.ui.TerminalSessionType
+import com.mineserve.mobile.ui.components.AppDialog
+import com.mineserve.mobile.ui.terminal.TerminalKeyMap
+import com.mineserve.mobile.ui.terminal.TerminalSnapshot
+import com.mineserve.mobile.ui.terminal.TerminalSpecialKey
+import com.mineserve.mobile.ui.terminal.TerminalStyledLine
 import com.mineserve.mobile.ui.theme.DarkTerminalPalette
 import com.mineserve.mobile.ui.theme.LightTerminalPalette
 import com.mineserve.mobile.ui.theme.LocalTerminalPalette
@@ -80,16 +107,11 @@ import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.TerminalPalette
 import kotlinx.coroutines.flow.distinctUntilChanged
-import com.mineserve.mobile.ui.components.AppDialog
 
-/**
- * 终端页的深浅色偏好。
- *
- * 与 App 主题解耦：用户可能整套 App 用浅色、但终端仍想要黑底（终端惯例），
- * 也可能反过来。所以这是终端页自己的一个开关，默认深色（KEY_TERMINAL_LIGHT 缺省 false）。
- */
 private const val LOG_PREFS = "log_prefs"
 private const val KEY_TERMINAL_LIGHT = "terminal_light"
+private const val KEY_TERMINAL_RAW_MODE = "terminal_raw_mode"
+private const val RAW_SENTINEL = "  "
 
 private data class QuickMcCommand(val emoji: String, val labelRes: Int, val command: String)
 
@@ -123,7 +145,6 @@ private val quickMcCommands = listOf(
 fun TerminalScreen(vm: McViewModel) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE) }
-    // 默认深色：缺省值 false = 黑色终端
     var lightTheme by remember { mutableStateOf(prefs.getBoolean(KEY_TERMINAL_LIGHT, false)) }
     CompositionLocalProvider(
         LocalTerminalPalette provides if (lightTheme) LightTerminalPalette else DarkTerminalPalette
@@ -149,32 +170,67 @@ private fun TerminalPane(
 ) {
     val sessions by vm.terminalSessions.collectAsState()
     val activeId by vm.activeTerminalSessionId.collectAsState()
-    // 会话列表由 VM 维护，理论上进来时至少有一条；真为空时给一帧空态，
-    // 不用 first() 硬取（否则整棵组合树会抛异常）。
     val active = sessions.firstOrNull { it.id == activeId } ?: sessions.firstOrNull() ?: return
-    // 性能修改理由（2026-11-15）：这里**不再** collect terminalConsoleLines。
-    // 日志每 200ms 发布一次，在这里订阅等于每次刷新都让整个 TerminalPane 重组 ——
-    // 标题栏、会话标签、22 个快捷指令胶囊、底部输入框全部跟着重算，配合下面的
-    // 强制滚动（每次都把 300 行全量测量一遍）就是「终端页卡得动不了」的成因。
-    // 现在日志只在 [MinecraftConsoleArea] 这一层订阅，只有日志区重组。
+
+    val mcSnapshot by vm.mcTerminalSnapshot.collectAsState()
+    val termuxSnapshots by vm.termuxSnapshots.collectAsState()
     val serverProps by vm.serverProperties.collectAsState()
     val context = LocalContext.current
     val pal = LocalTerminalPalette.current
-    var input by remember(activeId) { mutableStateOf("") }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var rawFocusTick by remember { mutableIntStateOf(0) }
+
+    // 全新双模式交互体验：默认在 Termux 会话开启原始 PTY 模式，MC 会话可随时一键切换
+    var rawMode by remember(active.id, prefs) {
+        mutableStateOf(
+            if (active.type == TerminalSessionType.Termux) true
+            else prefs.getBoolean(KEY_TERMINAL_RAW_MODE, false)
+        )
+    }
+    var ctrlDown by remember { mutableStateOf(false) }
+    var altDown by remember { mutableStateOf(false) }
+
+    // 命令行编辑模式下的历史栈与草稿
+    var lineDraft by remember(active.id) { mutableStateOf("") }
+    val cmdHistory = remember(active.id) { mutableStateListOf<String>() }
+    var histPos by remember(active.id) { mutableIntStateOf(0) }
+    var histStash by remember(active.id) { mutableStateOf("") }
+
     var translateLogs by remember { mutableStateOf(prefs.getBoolean("localize", true)) }
     var showSettings by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    // 日志汉化只对中文界面有意义；主题开关对所有语言都显示（它是通用偏好）。
     val isChineseUi = java.util.Locale.getDefault().language == "zh"
     var autoScrollPaused by rememberSaveable { mutableStateOf(false) }
     var pendingDangerousCommand by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+
     LaunchedEffect(Unit) {
         vm.setLogTranslationEnabled(translateLogs && isChineseUi)
         vm.loadRecentTerminalLog()
-        // 「allow-cheats=false 时玩家命令会静默失效」这条提示要读 server.properties，
-        // 而属性只在属性页/网络页加载过，直接进控制台会读到空表、提示永不出现。
         vm.loadServerProperties()
+    }
+
+    LaunchedEffect(active.id, active.type) {
+        if (active.type == TerminalSessionType.Termux) {
+            vm.ensureTermuxInteractiveShell(active.id)
+        }
+    }
+
+    val activeSnapshot: TerminalSnapshot = if (active.type == TerminalSessionType.Minecraft) {
+        mcSnapshot
+    } else {
+        termuxSnapshots[active.id] ?: TerminalSnapshot(emptyList(), 0, 0, 80, 24)
+    }
+
+    val sendRawBytes: (ByteArray) -> Unit = { bytes ->
+        vm.sendTerminalRawBytes(active.id, bytes)
+    }
+
+    val handleSpecialKey: (TerminalSpecialKey) -> Unit = { key ->
+        val payload = TerminalKeyMap.encodeSpecialKey(key, ctrl = ctrlDown, alt = altDown)
+        ctrlDown = false
+        altDown = false
+        sendRawBytes(payload)
     }
 
     val sendCommand: (String) -> Unit = { command ->
@@ -188,22 +244,31 @@ private fun TerminalPane(
         } else if (active.type == TerminalSessionType.Termux) {
             vm.executeTerminalCommand(active.id, command)
         } else if (command.trim() == "save-all") {
-            // 快捷条上的「保存世界」对基岩版要发 hold + resume：
-            // BDS 没有 save-all，只发 hold 会让世界从此不再落盘（真机实测）。
             vm.saveWorld()
         } else {
             vm.sendCommand(command)
         }
     }
 
-    val sendInput = {
-        if (input.isNotBlank()) {
-            if (active.type == TerminalSessionType.Termux && active.busy) {
-                vm.sendTerminalInput(active.id, input)
-            } else {
-                sendCommand(input)
+    val submitLineDraft: () -> Unit = {
+        val text = lineDraft
+        if (text.isNotEmpty()) {
+            if (cmdHistory.lastOrNull() != text) {
+                cmdHistory.add(text)
+                if (cmdHistory.size > 100) cmdHistory.removeAt(0)
             }
-            input = ""
+            histPos = cmdHistory.size
+            histStash = ""
+            if (active.type == TerminalSessionType.Termux && active.busy) {
+                if (!vm.sendTerminalRawBytes(active.id, (text + "\r").toByteArray(Charsets.UTF_8))) {
+                    vm.sendTerminalInput(active.id, text)
+                }
+            } else {
+                sendCommand(text)
+            }
+            lineDraft = ""
+        } else if (rawMode) {
+            sendRawBytes(byteArrayOf(0x0D))
         }
     }
 
@@ -216,15 +281,64 @@ private fun TerminalPane(
         containerColor = pal.surface,
         contentWindowInsets = WindowInsets(0.dp),
         bottomBar = {
-            // Kept in this screen's bottom slot so the app navigation bar and
-            // IME cannot overlay the command field or its send action.
-            CommandBar(
-                value = input,
-                onValueChange = { input = it },
-                onSubmit = { sendInput() },
-                prompt = if (active.type == TerminalSessionType.Minecraft) ">" else "$",
-                pal = pal
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(pal.bar)
+                    .imePadding()
+            ) {
+                HorizontalDivider(color = pal.line)
+                TerminalKeysBar(
+                    ctrlDown = ctrlDown,
+                    altDown = altDown,
+                    onToggleCtrl = { ctrlDown = !ctrlDown },
+                    onToggleAlt = { altDown = !altDown },
+                    onSpecialKey = handleSpecialKey,
+                    onLiteralText = { txt ->
+                        val bytes = TerminalKeyMap.encodeText(txt, ctrlDown, altDown)
+                        ctrlDown = false
+                        altDown = false
+                        sendRawBytes(bytes)
+                    },
+                    onToggleKeyboard = {
+                        if (rawMode) {
+                            rawFocusTick++
+                        } else {
+                            keyboardController?.show()
+                        }
+                    },
+                    pal = pal
+                )
+                if (rawMode) {
+                    RawPtyFooterStrip(
+                        onTapFocus = { rawFocusTick++ },
+                        pal = pal
+                    )
+                } else {
+                    HistoryCommandBar(
+                        value = lineDraft,
+                        onValueChange = { lineDraft = it },
+                        onSubmit = submitLineDraft,
+                        onHistoryPrev = {
+                            if (cmdHistory.isNotEmpty() && histPos > 0) {
+                                if (histPos == cmdHistory.size) histStash = lineDraft
+                                histPos--
+                                lineDraft = cmdHistory[histPos]
+                            }
+                        },
+                        onHistoryNext = {
+                            if (histPos < cmdHistory.size) {
+                                histPos++
+                                lineDraft = if (histPos == cmdHistory.size) histStash else cmdHistory[histPos]
+                            }
+                        },
+                        canPrev = cmdHistory.isNotEmpty() && histPos > 0,
+                        canNext = histPos < cmdHistory.size,
+                        prompt = if (active.type == TerminalSessionType.Minecraft) ">" else "$",
+                        pal = pal
+                    )
+                }
+            }
         }
     ) { terminalPadding ->
         Column(
@@ -234,19 +348,24 @@ private fun TerminalPane(
                 .padding(terminalPadding)
         ) {
             TerminalTopBar(
-                sessionName = active.name,
+                rawMode = rawMode,
+                onToggleRawMode = {
+                    val next = !rawMode
+                    rawMode = next
+                    if (active.type == TerminalSessionType.Minecraft) {
+                        prefs.edit().putBoolean(KEY_TERMINAL_RAW_MODE, next).apply()
+                    }
+                    if (next) {
+                        rawFocusTick++
+                    }
+                },
                 autoScrollPaused = autoScrollPaused,
                 onTogglePause = { autoScrollPaused = !autoScrollPaused },
                 onCopy = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    // 复制按需取当前全量历史（不进组合订阅，避免日志刷新带着整页重组）。
-                    val allLines = if (active.type == TerminalSessionType.Minecraft) {
-                        vm.terminalConsoleLines.value
-                    } else {
-                        vm.terminalSessions.value.firstOrNull { it.id == active.id }?.lines.orEmpty()
-                    }
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(active.name, allLines.joinToString("\n") { it.text }))
-                    android.widget.Toast.makeText(context, context.getString(R.string.tm_copied), android.widget.Toast.LENGTH_SHORT).show()
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val text = activeSnapshot.lines.joinToString("\n") { it.plainText }
+                    clipboard.setPrimaryClip(ClipData.newPlainText(active.name, text))
+                    Toast.makeText(context, context.getString(R.string.tm_copied), Toast.LENGTH_SHORT).show()
                 },
                 onClear = clearSession,
                 onNewSession = { vm.createTerminalSession() },
@@ -262,11 +381,8 @@ private fun TerminalPane(
                 onClose = { vm.closeTerminalSession(it) },
                 pal = pal
             )
-            if (active.type == TerminalSessionType.Minecraft) {
+            if (active.type == TerminalSessionType.Minecraft && !rawMode) {
                 QuickCommandRow(onSend = sendCommand, pal = pal)
-                // allow-cheats=false 时，**玩家在游戏里**发命令会「发出去什么都没有」，
-                // 连一句报错都没有（控制台自己不受影响，所以容易误判成客户端问题）。
-                // 这个开关在属性页深处，用户不会联想到，就在这里点明。
                 if (serverProps["allow-cheats"]?.equals("false", ignoreCase = true) == true) {
                     Text(
                         stringResource(R.string.tc_allow_cheats_off_hint),
@@ -276,32 +392,42 @@ private fun TerminalPane(
                     )
                 }
             }
-            // key(active.id)：切换会话时把「用户是否上滑过」「渲染窗口」这些本地状态
-            // 连同滚动跟随协程一起重建成初始值，不需要再单开一个 LaunchedEffect 去重置。
-            key(active.id) {
-                if (active.type == TerminalSessionType.Minecraft) {
-                    MinecraftConsoleArea(
-                        vm = vm,
-                        listState = listState,
-                        autoScrollPaused = autoScrollPaused,
-                        pal = pal,
-                        modifier = Modifier.weight(1f)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (rawMode) {
+                    HiddenRawPtyInputBridge(
+                        focusTick = rawFocusTick,
+                        ctrlDown = ctrlDown,
+                        altDown = altDown,
+                        onClearModifiers = {
+                            ctrlDown = false
+                            altDown = false
+                        },
+                        onBytes = sendRawBytes,
+                        onSpecialKey = handleSpecialKey
                     )
-                } else {
-                    TerminalLines(
-                        rawLines = active.lines,
+                }
+                key(active.id) {
+                    PtyTerminalViewport(
+                        sessionId = active.id,
+                        snapshot = activeSnapshot,
+                        rawMode = rawMode,
                         listState = listState,
                         autoScrollPaused = autoScrollPaused,
                         pal = pal,
-                        modifier = Modifier.weight(1f)
+                        onResize = { cols, rows -> vm.resizeTerminalSession(active.id, cols, rows) },
+                        onTapTerminal = {
+                            if (rawMode) {
+                                rawFocusTick++
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
         }
     }
+
     if (showSettings) {
-        // tm_localize 是「主标题\n副说明」两段式文案：整串丢进一个 Text 会让
-        // 标题和说明同字号同颜色，扫一眼分不出哪句是开关的名字。
         val localizeParts = stringResource(R.string.tm_localize).split('\n', limit = 2)
         AppDialog(
             onDismissRequest = { showSettings = false },
@@ -338,6 +464,7 @@ private fun TerminalPane(
             }
         )
     }
+
     pendingDangerousCommand?.let { command ->
         AppDialog(
             onDismissRequest = { pendingDangerousCommand = null },
@@ -360,103 +487,482 @@ private fun TerminalPane(
     }
 }
 
-/**
- * 控制台（Minecraft）日志区：全页唯一订阅 [McViewModel.terminalConsoleLines] 的地方。
- *
- * 性能修改理由（2026-11-15）：日志每 200ms 发布一次。原先订阅写在 TerminalPane 上，
- * 等于每次刷新都让整页重组 —— 标题栏、会话标签、22 个快捷指令胶囊（含 emoji 排版）、
- * 底部 BasicTextField 全部跟着重算，输入法打开时还会反复触发布局。订阅收进这一层后，
- * 日志刷新只影响日志区本身。
- */
-@Composable
-private fun MinecraftConsoleArea(
-    vm: McViewModel,
-    listState: LazyListState,
-    autoScrollPaused: Boolean,
-    pal: TerminalPalette,
-    modifier: Modifier
-) {
-    val lines by vm.terminalConsoleLines.collectAsState()
-    TerminalLines(lines, listState, autoScrollPaused, pal, modifier)
-}
+private class RawPtyInputView(context: Context) : View(context) {
+    var ctrlDown: Boolean = false
+    var altDown: Boolean = false
+    var onClearModifiers: () -> Unit = {}
+    var onBytes: (ByteArray) -> Unit = {}
+    var onSpecialKey: (TerminalSpecialKey) -> Unit = {}
+    var lastFocusTick: Int = 0
 
-/**
- * 日志列表 + 置底跟随。
- *
- * 性能修改理由（2026-11-15）：
- * 1. 自动滚动不再以 `rawLines` 为 key。rawLines 每次发布都是新实例（VM 每 200ms 重建），
- *    把它当 key 等于每 200ms 把协程连根销毁重建一次，snapshotFlow 的订阅也被反复拆装。
- *    现在以「最后一行 id」为 key：只在真的来了新日志时触发一次。
- * 2. 去掉 `scrollToItem(index, Int.MAX_VALUE)`。为了「消化」2^31 的偏移，LazyColumn
- *    会从目标位置一格一格往后量到列表末尾，等于每次滚动都把 300 行全量测量一遍。
- *    日志一密集就是持续占满主线程 —— 这是「卡得动不了」的主因。滚到最后一项即可，
- *    列表到底会自然钳位，观感一致。
- * 3. 字号/行高/字体收敛到同一个 [logTextStyle]，不再每行各建一个 TextStyle。
- */
-@Composable
-private fun TerminalLines(
-    rawLines: List<TerminalDisplayLine>,
-    listState: LazyListState,
-    autoScrollPaused: Boolean,
-    pal: TerminalPalette,
-    modifier: Modifier
-) {
-    // 保留完整历史用于复制/导出，但只把最近 MAX_RENDERED_LINES 行交给 Compose。
-    val renderedLines = remember(rawLines) { rawLines.takeLast(MAX_RENDERED_LINES) }
-    val tailId = renderedLines.lastOrNull()?.id ?: 0L
-    // 用户是否手动上滑：置底跟随只在「用户仍在底部附近」时生效
-    var userScrolledUp by remember { mutableStateOf(false) }
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible < layout.totalItemsCount - 2
-        }.distinctUntilChanged().collect { userScrolledUp = it }
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
     }
-    // 新日志 / 恢复跟随 / 首次进入：都只走这一条路径，一次刷新最多滚一次。
-    // 等一帧再滚，避免和同帧的列表更新抢主线程。
-    LaunchedEffect(listState, autoScrollPaused, tailId) {
-        // 用户正在拖/惯性滑动时不抢滚动权：否则手指被一次次拽回底部，表现就是「拖不动」。
-        if (autoScrollPaused || userScrolledUp || listState.isScrollInProgress) return@LaunchedEffect
-        if (renderedLines.isEmpty()) return@LaunchedEffect
-        withFrameNanos { }
-        listState.scrollToItem(renderedLines.lastIndex)
-    }
-    // 用户点「恢复滚动」时无条件回到底部（此时可能还停在上滑位置）。
-    LaunchedEffect(autoScrollPaused) {
-        if (!autoScrollPaused && renderedLines.isNotEmpty()) {
-            userScrolledUp = false
-            listState.scrollToItem(renderedLines.lastIndex)
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_NULL
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
+        return object : BaseInputConnection(this, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val str = text?.toString().orEmpty()
+                if (str.isNotEmpty()) {
+                    emitLiteral(str.replace("\n", "\r"))
+                }
+                return true
+            }
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean = true
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                val count = beforeLength.coerceAtLeast(1)
+                repeat(count) { onSpecialKey(TerminalSpecialKey.Backspace) }
+                return true
+            }
+
+            override fun performEditorAction(actionCode: Int): Boolean {
+                onSpecialKey(TerminalSpecialKey.Enter)
+                return true
+            }
         }
     }
-    if (renderedLines.isEmpty()) {
-        EmptyTerminalState(pal = pal, modifier = modifier)
-        return
+
+    override fun onKeyDown(keyCode: Int, event: AndroidKeyEvent): Boolean {
+        val hwCtrl = event.isCtrlPressed || ctrlDown
+        val hwAlt = event.isAltPressed || altDown
+        val special = when (keyCode) {
+            AndroidKeyEvent.KEYCODE_DEL -> TerminalSpecialKey.Backspace
+            AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> TerminalSpecialKey.Enter
+            AndroidKeyEvent.KEYCODE_TAB -> TerminalSpecialKey.Tab
+            AndroidKeyEvent.KEYCODE_ESCAPE -> TerminalSpecialKey.Esc
+            AndroidKeyEvent.KEYCODE_DPAD_UP -> TerminalSpecialKey.Up
+            AndroidKeyEvent.KEYCODE_DPAD_DOWN -> TerminalSpecialKey.Down
+            AndroidKeyEvent.KEYCODE_DPAD_LEFT -> TerminalSpecialKey.Left
+            AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> TerminalSpecialKey.Right
+            AndroidKeyEvent.KEYCODE_MOVE_HOME -> TerminalSpecialKey.Home
+            AndroidKeyEvent.KEYCODE_MOVE_END -> TerminalSpecialKey.End
+            AndroidKeyEvent.KEYCODE_PAGE_UP -> TerminalSpecialKey.PageUp
+            AndroidKeyEvent.KEYCODE_PAGE_DOWN -> TerminalSpecialKey.PageDown
+            else -> null
+        }
+        if (special != null) {
+            val bytes = TerminalKeyMap.encodeSpecialKey(special, hwCtrl, hwAlt)
+            onClearModifiers()
+            onBytes(bytes)
+            return true
+        }
+        val uni = event.unicodeChar
+        if (uni != 0 && (uni and KeyCharacterMap.COMBINING_ACCENT) == 0) {
+            val ch = String(Character.toChars(uni))
+            val bytes = TerminalKeyMap.encodeText(ch, hwCtrl, hwAlt)
+            onClearModifiers()
+            onBytes(bytes)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
-    LazyColumn(
-        state = listState,
+
+    private fun emitLiteral(text: String) {
+        val bytes = TerminalKeyMap.encodeText(text, ctrlDown, altDown)
+        onClearModifiers()
+        onBytes(bytes)
+    }
+}
+
+@Composable
+private fun HiddenRawPtyInputBridge(
+    focusTick: Int,
+    ctrlDown: Boolean,
+    altDown: Boolean,
+    onClearModifiers: () -> Unit,
+    onBytes: (ByteArray) -> Unit,
+    onSpecialKey: (TerminalSpecialKey) -> Unit
+) {
+    AndroidView(
+        factory = { ctx ->
+            RawPtyInputView(ctx).apply {
+                this.ctrlDown = ctrlDown
+                this.altDown = altDown
+                this.onClearModifiers = onClearModifiers
+                this.onBytes = onBytes
+                this.onSpecialKey = onSpecialKey
+                this.lastFocusTick = focusTick
+            }
+        },
+        update = { view ->
+            view.ctrlDown = ctrlDown
+            view.altDown = altDown
+            view.onClearModifiers = onClearModifiers
+            view.onBytes = onBytes
+            view.onSpecialKey = onSpecialKey
+            if (focusTick != view.lastFocusTick) {
+                view.lastFocusTick = focusTick
+                view.post {
+                    view.requestFocus()
+                    val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        },
+        modifier = Modifier.size(1.dp)
+    )
+}
+
+@Composable
+private fun PtyTerminalViewport(
+    sessionId: String,
+    snapshot: TerminalSnapshot,
+    rawMode: Boolean,
+    listState: LazyListState,
+    autoScrollPaused: Boolean,
+    pal: TerminalPalette,
+    onResize: (Int, Int) -> Unit,
+    onTapTerminal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val charMetrics = remember(textMeasurer) {
+        val measured = textMeasurer.measure("MMMMMMMMMM", style = logTextStyle)
+        (measured.size.width / 10f).coerceAtLeast(1f) to
+            measured.size.height.toFloat().coerceAtLeast(1f)
+    }
+
+    BoxWithConstraints(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTapTerminal
+            )
     ) {
-        items(
-            count = renderedLines.size,
-            key = { index -> renderedLines[index].id },
-            contentType = { "terminal-log" }
-        ) { index ->
-            val line = renderedLines[index]
-            Text(
-                remember(line.text) { line.text.forTerminalDisplay() },
-                color = pal.colorFor(line.tone),
-                style = logTextStyle,
-                softWrap = true
+        val horizPadPx = with(density) { 24.dp.toPx() }
+        val vertPadPx = with(density) { 20.dp.toPx() }
+        val cols = ((constraints.maxWidth - horizPadPx) / charMetrics.first).toInt().coerceIn(24, 240)
+        val rows = ((constraints.maxHeight - vertPadPx) / charMetrics.second).toInt().coerceIn(8, 120)
+
+        LaunchedEffect(sessionId, cols, rows) {
+            kotlinx.coroutines.delay(150L)
+            onResize(cols, rows)
+        }
+
+        val lines = snapshot.lines
+        val tailKey = lines.size to snapshot.cursorCol
+        var userScrolledUp by remember { mutableStateOf(false) }
+
+        LaunchedEffect(listState) {
+            snapshotFlow {
+                val layout = listState.layoutInfo
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                lastVisible < layout.totalItemsCount - 2
+            }.distinctUntilChanged().collect { userScrolledUp = it }
+        }
+        LaunchedEffect(listState, autoScrollPaused, tailKey) {
+            if (autoScrollPaused || userScrolledUp || listState.isScrollInProgress) return@LaunchedEffect
+            if (lines.isEmpty()) return@LaunchedEffect
+            withFrameNanos { }
+            listState.scrollToItem(lines.lastIndex)
+        }
+        LaunchedEffect(autoScrollPaused) {
+            if (!autoScrollPaused && lines.isNotEmpty()) {
+                userScrolledUp = false
+                listState.scrollToItem(lines.lastIndex)
+            }
+        }
+
+        if (lines.isEmpty()) {
+            EmptyTerminalState(pal = pal, modifier = Modifier.fillMaxSize())
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                items(
+                    count = lines.size,
+                    key = { idx -> idx },
+                    contentType = { "pty-line" }
+                ) { idx ->
+                    val styledLine = lines[idx]
+                    val showCursor = rawMode && idx == snapshot.cursorLineIndex
+                    val annotated = remember(styledLine, showCursor, snapshot.cursorCol, pal) {
+                        buildTerminalAnnotatedLine(styledLine, showCursor, snapshot.cursorCol, pal)
+                    }
+                    Text(
+                        text = annotated,
+                        color = pal.logDefault,
+                        style = logTextStyle,
+                        softWrap = true
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildTerminalAnnotatedLine(
+    line: TerminalStyledLine,
+    showCursor: Boolean,
+    cursorCol: Int,
+    pal: TerminalPalette
+): AnnotatedString = buildAnnotatedString {
+    if (line.spans.isEmpty()) {
+        if (showCursor) {
+            withStyle(SpanStyle(background = pal.accent.copy(alpha = 0.65f), color = pal.onAccent)) {
+                append(" ")
+            }
+        }
+        return@buildAnnotatedString
+    }
+    var colOffset = 0
+    for (span in line.spans) {
+        val style = SpanStyle(
+            color = span.fgArgb?.let { Color(it) } ?: Color.Unspecified,
+            background = span.bgArgb?.let { Color(it) } ?: Color.Unspecified,
+            fontWeight = if (span.bold) FontWeight.Bold else null
+        )
+        val startCol = colOffset
+        val endCol = colOffset + span.text.length
+        if (showCursor && cursorCol in startCol until endCol) {
+            val localIdx = cursorCol - startCol
+            if (localIdx > 0) {
+                withStyle(style) { append(span.text.substring(0, localIdx)) }
+            }
+            withStyle(style.copy(background = pal.accent.copy(alpha = 0.75f), color = pal.onAccent)) {
+                append(span.text[localIdx])
+            }
+            if (localIdx + 1 < span.text.length) {
+                withStyle(style) { append(span.text.substring(localIdx + 1)) }
+            }
+        } else {
+            withStyle(style) { append(span.text) }
+        }
+        colOffset = endCol
+    }
+    if (showCursor && cursorCol >= colOffset) {
+        val pad = (cursorCol - colOffset).coerceAtMost(16)
+        if (pad > 0) append(" ".repeat(pad))
+        withStyle(SpanStyle(background = pal.accent.copy(alpha = 0.75f), color = pal.onAccent)) {
+            append(" ")
+        }
+    }
+}
+
+@Composable
+private fun TerminalKeysBar(
+    ctrlDown: Boolean,
+    altDown: Boolean,
+    onToggleCtrl: () -> Unit,
+    onToggleAlt: () -> Unit,
+    onSpecialKey: (TerminalSpecialKey) -> Unit,
+    onLiteralText: (String) -> Unit,
+    onToggleKeyboard: () -> Unit,
+    pal: TerminalPalette
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(pal.bar)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TerminalKeyChip("ESC", false, pal) { onSpecialKey(TerminalSpecialKey.Esc) }
+        TerminalKeyChip("TAB", false, pal) { onSpecialKey(TerminalSpecialKey.Tab) }
+        TerminalKeyChip("CTRL", ctrlDown, pal, onClick = onToggleCtrl)
+        TerminalKeyChip("ALT", altDown, pal, onClick = onToggleAlt)
+        TerminalKeyChip("^C", false, pal, tint = pal.logError) { onSpecialKey(TerminalSpecialKey.Interrupt) }
+        TerminalKeyChip("↑", false, pal) { onSpecialKey(TerminalSpecialKey.Up) }
+        TerminalKeyChip("↓", false, pal) { onSpecialKey(TerminalSpecialKey.Down) }
+        TerminalKeyChip("←", false, pal) { onSpecialKey(TerminalSpecialKey.Left) }
+        TerminalKeyChip("→", false, pal) { onSpecialKey(TerminalSpecialKey.Right) }
+        TerminalKeyChip("HOME", false, pal) { onSpecialKey(TerminalSpecialKey.Home) }
+        TerminalKeyChip("END", false, pal) { onSpecialKey(TerminalSpecialKey.End) }
+        TerminalKeyChip("PGUP", false, pal) { onSpecialKey(TerminalSpecialKey.PageUp) }
+        TerminalKeyChip("PGDN", false, pal) { onSpecialKey(TerminalSpecialKey.PageDown) }
+        TerminalKeyChip("-", false, pal) { onLiteralText("-") }
+        TerminalKeyChip("/", false, pal) { onLiteralText("/") }
+        TerminalKeyChip("|", false, pal) { onLiteralText("|") }
+        Box(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(McShape.Chip)
+                .background(pal.chipBg)
+                .clickable(onClick = onToggleKeyboard)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.Keyboard,
+                contentDescription = stringResource(R.string.tm_keyboard),
+                tint = pal.ink,
+                modifier = Modifier.size(16.dp)
             )
         }
     }
 }
 
-/** 终端设置里的一行开关：标题 + 一句副说明 + Switch。 */
+@Composable
+private fun TerminalKeyChip(
+    label: String,
+    active: Boolean,
+    pal: TerminalPalette,
+    tint: Color? = null,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(McShape.Chip)
+            .background(if (active) pal.accent else pal.chipBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (active) pal.onAccent else (tint ?: pal.ink),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun RawPtyFooterStrip(
+    onTapFocus: () -> Unit,
+    pal: TerminalPalette
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onTapFocus)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Outlined.Keyboard,
+            contentDescription = null,
+            tint = pal.muted,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            stringResource(R.string.tm_raw_hint),
+            color = pal.muted,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun HistoryCommandBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onHistoryPrev: () -> Unit,
+    onHistoryNext: () -> Unit,
+    canPrev: Boolean,
+    canNext: Boolean,
+    prompt: String,
+    pal: TerminalPalette
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            prompt,
+            color = pal.logCommand,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(CommandFieldHeight)
+                .clip(McShape.ControlCompact)
+                .background(pal.fieldBg)
+                .border(1.dp, pal.line, McShape.ControlCompact),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = pal.ink,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace
+                ),
+                cursorBrush = SolidColor(pal.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp, CommandFieldHeight)
+                .clip(McShape.ControlCompact)
+                .background(pal.chipBg)
+                .clickable(enabled = canPrev, onClick = onHistoryPrev),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.KeyboardArrowUp,
+                contentDescription = null,
+                tint = if (canPrev) pal.ink else pal.muted.copy(alpha = 0.4f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp, CommandFieldHeight)
+                .clip(McShape.ControlCompact)
+                .background(pal.chipBg)
+                .clickable(enabled = canNext, onClick = onHistoryNext),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (canNext) pal.ink else pal.muted.copy(alpha = 0.4f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        val canSend = value.isNotBlank()
+        Box(
+            modifier = Modifier
+                .size(CommandFieldHeight)
+                .clip(McShape.ControlCompact)
+                .background(if (canSend) pal.accent else pal.chipBg)
+                .clickable(enabled = canSend, onClick = onSubmit),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.AutoMirrored.Outlined.Send,
+                contentDescription = stringResource(R.string.tm_send),
+                tint = if (canSend) pal.onAccent else pal.muted,
+                modifier = Modifier.size(McIcon.Item)
+            )
+        }
+    }
+}
+
 @Composable
 private fun TerminalSwitchRow(
     title: String,
@@ -488,19 +994,10 @@ private fun TerminalSwitchRow(
     }
 }
 
-/**
- * 顶部操作栏。
- *
- * 2026-11-13 起标题文字下线（原先放当前会话名），只留右侧动作按钮，下方一条细线与内容分隔。
- * [sessionName] 因此不再显示，保留参数只为不改动调用点 —— 会话归属由下方的会话标签行表达。
- *
- * 操作分两档：高频的「暂停滚动 / 复制」留在外面，低频的「新建 / 清空 / 设置」
- * 收进溢出菜单。改造前 5 个图标平铺，既挤又有两个（清空、新建）误触代价高。
- */
-@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun TerminalTopBar(
-    sessionName: String,
+    rawMode: Boolean,
+    onToggleRawMode: () -> Unit,
     autoScrollPaused: Boolean,
     onTogglePause: () -> Unit,
     onCopy: () -> Unit,
@@ -511,11 +1008,9 @@ private fun TerminalTopBar(
     onMenuOpenChange: (Boolean) -> Unit,
     pal: TerminalPalette
 ) {
-    // 清屏二次确认：清掉的是本次运行的全部控制台历史（不可恢复），值得拦一道。
-    // 放在 TopBar 内部：只有这里的菜单会触发它，状态不需要上提到页面级。
     var confirmClear by remember { mutableStateOf(false) }
     if (confirmClear) {
-        com.mineserve.mobile.ui.ConfirmDialog(
+        ConfirmDialog(
             title = stringResource(R.string.tm_clear_session),
             message = stringResource(R.string.tm_clear_confirm_content),
             onDismiss = { confirmClear = false },
@@ -525,74 +1020,82 @@ private fun TerminalTopBar(
             }
         )
     }
-    Column(
-        Modifier
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 标题栏文字（会话名）已下线，只留右侧动作按钮；无底色、无分隔线
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(30.dp)
+                .clip(McShape.Chip)
+                .background(if (rawMode) pal.accent else pal.chipBg)
+                .clickable(onClick = onToggleRawMode)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Spacer(Modifier.weight(1f))
-            TerminalIconAction(
-                icon = if (autoScrollPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                description = stringResource(
-                    if (autoScrollPaused) R.string.tm_resume_scroll else R.string.tm_pause_scroll
-                ),
-                tint = if (autoScrollPaused) pal.logWarning else pal.muted,
-                onClick = onTogglePause
+            Text(
+                text = stringResource(if (rawMode) R.string.tm_mode_raw else R.string.tm_mode_line),
+                color = if (rawMode) pal.onAccent else pal.ink,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
             )
+        }
+        Spacer(Modifier.weight(1f))
+        TerminalIconAction(
+            icon = if (autoScrollPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+            description = stringResource(
+                if (autoScrollPaused) R.string.tm_resume_scroll else R.string.tm_pause_scroll
+            ),
+            tint = if (autoScrollPaused) pal.logWarning else pal.muted,
+            onClick = onTogglePause
+        )
+        TerminalIconAction(
+            icon = Icons.Outlined.ContentCopy,
+            description = stringResource(R.string.tm_copy_log),
+            tint = pal.muted,
+            onClick = onCopy
+        )
+        Box {
             TerminalIconAction(
-                icon = Icons.Outlined.ContentCopy,
-                description = stringResource(R.string.tm_copy_log),
+                icon = Icons.Outlined.MoreVert,
+                description = stringResource(R.string.tm_settings),
                 tint = pal.muted,
-                onClick = onCopy
+                onClick = { onMenuOpenChange(true) }
             )
-            Box {
-                TerminalIconAction(
-                    icon = Icons.Outlined.MoreVert,
-                    description = stringResource(R.string.tm_settings),
-                    tint = pal.muted,
-                    onClick = { onMenuOpenChange(true) }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenuOpenChange(false) }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.tm_new_session), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Outlined.Add, null, modifier = Modifier.size(McIcon.Item), tint = pal.muted) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onNewSession()
+                    }
                 )
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenuOpenChange(false) }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.tm_new_session), fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Outlined.Add, null, modifier = Modifier.size(McIcon.Item), tint = pal.muted) },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onNewSession()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.tm_clear_session), fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Outlined.Delete, null, modifier = Modifier.size(McIcon.Item), tint = pal.logError) },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            // 清屏不可恢复（会话历史即本次运行的唯一现场），加一道二次确认
-                            confirmClear = true
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.tm_settings), fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(McIcon.Item), tint = pal.muted) },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onOpenSettings()
-                        }
-                    )
-                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.tm_clear_session), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Outlined.Delete, null, modifier = Modifier.size(McIcon.Item), tint = pal.logError) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        confirmClear = true
+                    }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.tm_settings), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(McIcon.Item), tint = pal.muted) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onOpenSettings()
+                    }
+                )
             }
         }
     }
 }
 
-/** 标题栏图标按钮：命中区固定 [McIcon.Touch]，视觉图标 [McIcon.Item]。 */
 @Composable
 private fun TerminalIconAction(
     icon: ImageVector,
@@ -605,7 +1108,6 @@ private fun TerminalIconAction(
     }
 }
 
-/** 会话标签行。胶囊外观与全项目的 [McShape.Chip] 对齐，不再各写各的圆角。 */
 @Composable
 private fun SessionTabs(
     sessions: List<TerminalSession>,
@@ -648,8 +1150,6 @@ private fun SessionTabs(
                         .then(if (session.type == TerminalSessionType.Termux) Modifier.padding(end = 2.dp) else Modifier)
                 )
                 if (session.type == TerminalSessionType.Termux) {
-                    // 关闭按钮单独 32dp 命中区：原先整个会话标签可点关闭，
-                    // 想切会话却关掉会话是这里最常见的一次误操作。
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -670,11 +1170,8 @@ private fun SessionTabs(
     }
 }
 
-// 会话胶囊高度 38dp + 行内 2/10dp 上下留白：点中胶囊任意位置都有 ≥38dp 的命中区，
-// 逼近 [McIcon.Touch] 的 40dp 标准而不至于让标签行吃掉太多终端可视高度。
 private val SessionChipHeight = 38.dp
 
-/** 快捷指令行（仅 Minecraft 控制台）。 */
 @Composable
 private fun QuickCommandRow(onSend: (String) -> Unit, pal: TerminalPalette) {
     Row(
@@ -708,12 +1205,6 @@ private fun QuickCommandRow(onSend: (String) -> Unit, pal: TerminalPalette) {
     }
 }
 
-/**
- * 空状态。
- *
- * 会话刚建、或刚执行完清空时，日志区如果只是纯背景色，看不出是「没有日志」
- * 还是「页面挂了」。这里给一个图标 + 一句说明，明确告诉用户日志何时出现。
- */
 @Composable
 private fun EmptyTerminalState(pal: TerminalPalette, modifier: Modifier = Modifier) {
     Column(
@@ -748,114 +1239,10 @@ private fun EmptyTerminalState(pal: TerminalPalette, modifier: Modifier = Modifi
     }
 }
 
-/**
- * 底部命令行。
- *
- * 用自绘的 BasicTextField 而不是 OutlinedTextField：后者的最小高度固定 56dp，
- * 在「标题栏 + 标签行 + 快捷指令」已经占掉三行之后，输入区再占 56dp 会把
- * 日志区压得很窄。这里固定 44dp（仍满足最小触摸区）。
- */
-@Composable
-private fun CommandBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    onSubmit: () -> Unit,
-    prompt: String,
-    pal: TerminalPalette
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(pal.bar)
-            .imePadding()
-    ) {
-        HorizontalDivider(color = pal.line)
-        Row(
-            modifier = Modifier.padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                prompt,
-                color = pal.logCommand,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(CommandFieldHeight)
-                    .clip(McShape.ControlCompact)
-                    .background(pal.fieldBg)
-                    .border(1.dp, pal.line, McShape.ControlCompact),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = pal.ink,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace
-                    ),
-                    cursorBrush = SolidColor(pal.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSubmit() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                )
-            }
-            val canSend = value.isNotBlank()
-            Box(
-                modifier = Modifier
-                    .size(CommandFieldHeight)
-                    .clip(McShape.ControlCompact)
-                    .background(if (canSend) pal.accent else pal.chipBg)
-                    .clickable(enabled = canSend, onClick = onSubmit),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.Send,
-                    contentDescription = stringResource(R.string.tm_send),
-                    tint = if (canSend) pal.onAccent else pal.muted,
-                    modifier = Modifier.size(McIcon.Item)
-                )
-            }
-        }
-    }
-}
-
 private val CommandFieldHeight = 44.dp
 
-private const val MAX_RENDERED_LINES = 300
-private const val MAX_DISPLAY_LOG_CHARS = 400
-
-/** 日志行样式：所有行共用一份，避免每行各建一个 TextStyle 触发重测。 */
 private val logTextStyle = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontSize = 11.5.sp,
-    // 显式给出 lineHeight：一条日志自动折行时行距由它决定。
-    // 不写会按字体默认值走，多行日志挤成一片，读不出是一句还是两句。
     lineHeight = 16.5.sp
 )
-
-/**
- * 日志语义色。取值全部来自 [TerminalPalette]，浅/深两套各自保证对比度：
- * 浅底上用压暗一档的同色相，深底上用提亮一档的同色相，语义指向保持一致。
- */
-private fun TerminalPalette.colorFor(tone: TerminalLogTone): Color = when (tone) {
-    TerminalLogTone.Command -> logCommand
-    TerminalLogTone.Error -> logError
-    TerminalLogTone.Warning -> logWarning
-    TerminalLogTone.Info -> logInfo
-    TerminalLogTone.Debug -> logDebug
-    TerminalLogTone.Download -> logDownload
-    TerminalLogTone.Success -> logSuccess
-    TerminalLogTone.Default -> logDefault
-}
-
-private fun String.forTerminalDisplay(): String =
-    if (length > MAX_DISPLAY_LOG_CHARS) take(MAX_DISPLAY_LOG_CHARS) + "..." else this

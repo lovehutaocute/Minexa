@@ -27,6 +27,7 @@ import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.data.isProotGuestRuntime
 import com.mineserve.mobile.data.provides
 import com.mineserve.mobile.runtime.TermuxRuntime
+import com.mineserve.mobile.service.McForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -61,42 +62,6 @@ import java.util.Date
 import java.util.jar.JarFile
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
-
-/**
- * MC 版本号降序比较器：按数字段逐级比较，保证 `26.2 > 1.21.11 > 1.21.4 > 1.20.6` 这类
- * 跨编号体系的排序正确（纯字符串比较会把 `1.21.4` 排到 `26.2` 前面）。
- *
- * 正则必须是常量：这个比较器被 `sortedWith` 使用（版本列表），排序要做 O(n log n) 次比较，
- * 每次比较都新建两个 Regex 的话，几百个版本就是上万次正则编译。
- */
-private val VERSION_DIGITS = Regex("\\d+")
-
-/**
- * 一个核心的下载描述：直链 + 官方随接口给出的摘要。
- *
- * 为什么要单独一个类型：以前 `resolveDownloadUrls` 只返回 `List<String>`，
- * 摘要信息在解析阶段就被丢掉了 —— Paper/Velocity 的 `checksums.sha256`、
- * Mojang 的 `downloads.server.sha1`、Leaves/Leaf 的 `sha256`、GitHub 资产的
- * `digest` 全都读到了却没往外传，下载完成后只能靠「文件大于 1KB」当校验。
- * 结果是运营商劫持页、CDN 截断包、反代落地页都能混过下载阶段，
- * 直到用户点启动才报 `Invalid or corrupt jarfile`。
- *
- * 没有摘要的源（Spigot / CraftBukkit / Fabric / BungeeCord / Purpur / PocketMine）
- * 两个字段都留 null，由调用方降级为「大小 + 结构」校验，而不是假装校验过。
- */
-internal data class CoreDownload(
-    val url: String,
-    val sha1: String? = null,
-    val sha256: String? = null
-) {
-    /** 有摘要时的可读标签，用于日志；没有摘要返回 null。 */
-    val digestLabel: String?
-        get() = when {
-            sha256 != null -> "sha256"
-            sha1 != null -> "sha1"
-            else -> null
-        }
-}
 
 /**
  * 把 installer 的退出码 + 输出尾部翻译成用户能照着做的原因。
@@ -163,93 +128,6 @@ internal fun explainInstallerFailure(
     if (reason == null) return base
     val lastLine = tailLastLine()
     return if (lastLine.isNullOrBlank()) "$base：$reason" else "$base：$reason（原始信息：$lastLine）"
-}
-
-/**
- * 把 PaperMC v3 的 `versions` 字段平铺成字符串列表。
- *
- * 同一个 API 在不同项目/不同时间返回过两种结构：
- * - 两层对象：`{"4.0.0":["4.3.2-SNAPSHOT","4.3.1"], "3.0.0":[...]}`（Paper、Velocity 现状）
- * - 扁平数组：`["1.20.4","1.20.2"]`
- *
- * 只认数组会让对象形态直接抛 IllegalArgumentException，整条版本链断掉
- * （历史事故：切到 Velocity 后版本列表永远为空）。两种都兼容，非原始值跳过。
- */
-internal fun parseVersionGroups(versionsEl: JsonElement?): List<String> = when (versionsEl) {
-    is JsonObject -> versionsEl.values.flatMap { sub ->
-        (sub as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-    }
-    is JsonArray -> versionsEl.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-    else -> emptyList()
-}
-
-/**
- * Maven metadata / GitHub release 里的 `<version>` 取值。
- *
- * 提到文件级常量：这两个正则原先分别写在 `.findAll` 与 `.map` 的位置，
- * 版本条目上百个时每次拉版本列表都会编译上百次。
- */
-private val PNX_METADATA_VERSION = Regex("<version>\\s*([^<]+?)\\s*</version>")
-private val PNX_VERSION_PREFIX = Regex("^([0-9]+(?:\\.[0-9]+){1,3})(?:-r\\d+|-PNX)?$")
-
-internal val mcVersionComparator: Comparator<String> = Comparator { left, right ->
-    val leftParts = VERSION_DIGITS.findAll(left).map { it.value.toInt() }.toList()
-    val rightParts = VERSION_DIGITS.findAll(right).map { it.value.toInt() }.toList()
-    leftParts.zip(rightParts).firstOrNull { it.first != it.second }
-        ?.let { (a, b) -> b.compareTo(a) }
-        ?: rightParts.size.compareTo(leftParts.size).takeIf { it != 0 }
-        ?: right.compareTo(left)
-}
-
-/**
- * 由 MC 版本号推导 NeoForge 版本号的「段前缀」，**带尾点**以保证段边界。
- *
- * NeoForge 编号规则：MC `1.21.4` → NeoForge `21.4.x`（去掉开头的 `1.`）；
- * MC `26.2` → NeoForge `26.2.x`（新编号体系不再去前缀）。
- *
- * 返回的串一律带尾点（如 `1.21.1` → `["21.1."]`），供 `startsWith` 锁死段边界。
- *
- * 这里绝不能返回不带尾点的裸前缀：MC `1.21.1` 若生成 `21.1` 并参与 `startsWith`，
- * 会把 `21.11.45` 一起命中（`"21.11.45".startsWith("21.1") == true`），
- * 于是下载 1.21.1 的 NeoForge 时错误地选到 1.21.11 的包。
- */
-internal fun buildNeoForgePrefixes(minecraftVersion: String): List<String> {
-    val mc = minecraftVersion.trim().removePrefix("v").removePrefix("V")
-    // NeoForge 侧编号：MC 1.x.y → x.y；MC 26.x → 26.x
-    val nf = if (mc.startsWith("1.")) mc.removePrefix("1.") else mc
-    return listOf("$nf.")
-}
-
-/**
- * 判断某个 NeoForge 版本号是否属于给定 MC 版本（严格点号段边界）。
- *
- * 两条规则，缺一不可：
- * 1. 段数相同 → 必须完全相等：`21.1 == 21.1` 命中，`21.11` / `21.1.4` 不命中 MC `1.21.1`；
- * 2. 段数更多 → 必须以 `nf + "."` 开头：`21.1.9` 命中 MC `1.21.1`，
- *    而 `21.11.45` 不以 `21.1.` 开头，故不命中。
- */
-internal fun neoForgeVersionMatches(mcVersion: String, neoForgeVersion: String): Boolean {
-    val mc = mcVersion.trim().removePrefix("v").removePrefix("V")
-    val nf = if (mc.startsWith("1.")) mc.removePrefix("1.") else mc
-    val clean = neoForgeVersion.split('-').first().trim()
-    if (clean == nf) return true
-    return clean.startsWith("$nf.")
-}
-
-internal fun selectNeoForgeVersion(minecraftVersion: String, versions: List<String>): String? {
-    return versions.asSequence()
-        .filter { full ->
-            if (full.contains("-beta", ignoreCase = true)) return@filter false
-            neoForgeVersionMatches(minecraftVersion, full)
-        }
-        .maxWithOrNull(Comparator { left, right ->
-            val leftParts = VERSION_DIGITS.findAll(left).map { it.value.toInt() }.toList()
-            val rightParts = VERSION_DIGITS.findAll(right).map { it.value.toInt() }.toList()
-            leftParts.zip(rightParts).firstOrNull { it.first != it.second }
-                ?.let { (a, b) -> a.compareTo(b) }
-                ?: leftParts.size.compareTo(rightParts.size).takeIf { it != 0 }
-                ?: left.compareTo(right)
-        })
 }
 
 /**
@@ -377,10 +255,7 @@ class McServerController(
     private val _startupFailures = MutableSharedFlow<StartupFailure>(extraBufferCapacity = 8)
     val startupFailures = _startupFailures.asSharedFlow()
 
-    private val powerNukkitXRepos = listOf(
-        "PowerNukkitX/PowerNukkitX",
-        "PowerNukkitX/PowerNukkitX-Legacy"
-    )
+    private val versionCatalog = CoreVersionCatalog(repo.context) { termux.emitLog(it) }
 
     init {
         // 源健康度需要落盘才有意义（进程重启后不该又回到「坏源优先」）。
@@ -427,26 +302,6 @@ class McServerController(
         }
         add(url)
     }
-
-    @Volatile
-    private var powerNukkitXVersionCache: Map<String, CoreVersionOption> = emptyMap()
-
-    data class CoreVersionOption(
-        val version: String,
-        val supportedGameVersion: String? = null,
-        val sourceRepository: String? = null,
-        val releaseTag: String? = null,
-        val assetUrl: String? = null,
-        val assetDigest: String? = null,
-        val publishedAt: String = "",
-        /**
-         * 该项来自内置兜底列表（接口不可达/返回空）。
-         *
-         * 以前兜底是静默的：列表看起来和正常一样，用户以为这就是官方全集，
-         * 选到不存在的版本再在下载阶段 404。带上标记后 UI 才有机会说清楚。
-         */
-        val isFallback: Boolean = false
-    )
 
     private suspend fun runInstallerWithRetry(
         jarPath: String,
@@ -1419,380 +1274,22 @@ class McServerController(
         return config.installedCores.firstOrNull { it.name.trim() == name }?.name
     }
 
-    /**
-     * 动态解析下载 URL（在 APP 层用 Java HTTP + JSON 解析）。
-     * 修复点：
-     *  - Paper: 调用 PaperMC v2 API 获取最新 SUCCESS build 号
-     *  - Vanilla: 调用 Mojang version_manifest_v2.json → 版本元数据 JSON → server.jar URL
-     *  - Fabric: 调用 Fabric meta API 获取最新 loader/installer 版本
-     *  - Forge: 调用 Forge maven-metadata.xml 获取推荐版本
-     */
-    private fun resolveDownload(core: ServerCore, version: String): CoreDownload {
-        return when (core) {
-            ServerCore.Paper -> resolvePaperUrl(version)
-            ServerCore.Purpur -> CoreDownload(resolvePurpurUrl(version))
-            ServerCore.Leaves -> resolveLeavesUrl(version)
-            ServerCore.Leaf -> resolveLeafUrl(version)
-            ServerCore.Spigot -> CoreDownload("https://cdn.getbukkit.org/spigot/spigot-$version.jar")
-            ServerCore.CraftBukkit -> CoreDownload("https://cdn.getbukkit.org/craftbukkit/craftbukkit-$version.jar")
-            ServerCore.Fabric -> CoreDownload(resolveFabricUrl(version))
-            ServerCore.Forge -> resolveForgeUrl(version)
-            ServerCore.NeoForge -> resolveNeoForgeUrl(version)
-            ServerCore.Quilt -> resolveQuiltUrl(version)
-            ServerCore.Vanilla -> resolveVanillaUrl(version)
-            ServerCore.Velocity -> resolveVelocityUrl(version)
-            ServerCore.BungeeCord -> CoreDownload(resolveBungeeUrl())
-            ServerCore.PowerNukkitX -> resolvePowerNukkitXUrl(version)
-            ServerCore.PocketMine -> CoreDownload(resolvePocketMineUrl(version))
-            ServerCore.Allay -> resolveAllayUrl(version)
-            // BDS 走 downloadBds（zip + 解压），这里的解析只在兜底路径上用
-            ServerCore.Bds -> CoreDownload(resolveBdsUrl())
-            ServerCore.Unknown -> throw IllegalArgumentException("未知核心类型，无法解析下载地址")
-        }
+    private fun resolveDownloadUrls(core: ServerCore, version: String): List<CoreDownload> =
+        versionCatalog.resolveDownloadUrls(core, version)
+
+    private fun resolvePowerNukkitXDigest(version: String): String? =
+        versionCatalog.resolvePowerNukkitXDigest(version)
+
+    suspend fun fetchVersions(core: ServerCore): List<String> = withContext(Dispatchers.IO) {
+        versionCatalog.fetchVersions(core)
     }
 
-    /**
-     * 官方 BDS 当前 Linux 构建的直链。
-     *
-     * 只作为兜底：正常下载走 [downloadBds]，版本由用户在历史版本列表里选定。
-     * 这里保留是因为 `resolveDownloadUrls` 是所有核心的统一入口，
-     * 未来若有「只要最新版直链」的调用方（例如 MCP 工具）仍能用。
-     */
-    private fun resolveBdsUrl(): String {
-        val build = BdsSupport.parseLatestLinux(fetchText(BdsSupport.DOWNLOAD_LINKS_API))
-            ?: throw IllegalStateException("无法解析官方 BDS 下载索引")
-        return build.url
+    suspend fun fetchBdsVersionOptions(): List<CoreVersionOption> = withContext(Dispatchers.IO) {
+        versionCatalog.fetchBdsVersionOptions()
     }
 
-    /**
-     * 官方地址 + 各镜像地址，全部继承官方的摘要。
-     *
-     * 镜像只是同一份文件的不同传输通道（BMCLAPI 的 maven 镜像、GitHub 反代都
-     * 不做二次打包），所以摘要可以照用。万一某个镜像真的换了文件，校验会失败并
-     * 自动换下一个源 —— 这正是要的行为。
-     */
-    private fun resolveDownloadUrls(core: ServerCore, version: String): List<CoreDownload> {
-        val official = resolveDownload(core, version)
-        val url = official.url
-        val mirrors = when (core) {
-            ServerCore.Vanilla -> listOf("https://bmclapi2.bangbang93.com/version/$version/server")
-            ServerCore.Forge -> {
-                val coordinate = url.substringAfter("/forge/").substringBefore("/")
-                val forgeVersion = coordinate.removePrefix("$version-")
-                listOf("https://bmclapi2.bangbang93.com/forge/download?mcversion=$version&version=$forgeVersion&category=installer&format=jar")
-            }
-            ServerCore.Fabric -> listOf(url.replace("https://meta.fabricmc.net/", "https://bmclapi2.bangbang93.com/fabric-meta/"))
-            // NeoForge 官方 maven（maven.neoforged.net）在国内常被 DNS 污染而不可达，
-            // 用 BMCLAPI 的 maven 镜像兜底同一份 installer jar。
-            ServerCore.NeoForge -> {
-                val ver = url.substringAfter("/neoforge/").substringBefore("/")
-                listOf("https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/$ver/neoforge-$ver-installer.jar")
-            }
-            // PocketMine（.phar）与 Allay（.jar）的下载地址都落在 GitHub Release 资产上，
-            // 套一层反代提高可达性。
-            ServerCore.PocketMine, ServerCore.Allay -> githubMirrors(url)
-            else -> emptyList()
-        }
-        val ordered = if (core == ServerCore.PowerNukkitX) {
-            if (url.contains("maven.org") || url.contains("maven.aliyun.com") || url.contains("huaweicloud.com")) {
-                listOf(
-                    url,
-                    url.replace("https://repo1.maven.org/maven2", "https://maven.aliyun.com/repository/central"),
-                    url.replace("https://repo1.maven.org/maven2", "https://repo.huaweicloud.com/repository/maven")
-                ).distinct()
-            } else {
-                githubMirrors(url)
-            }
-        } else (mirrors + url).distinct()
-        // 上次（近期）失败过的源往后放，其余保持原有优先级 —— 排序是稳定的。
-        return DownloadSourceHealth.rank(ordered).map { CoreDownload(it, official.sha1, official.sha256) }
-    }
-
-    /**
-     * 给 GitHub 直链套上**实测可用**的反代前缀，直连放最后兜底。
-     *
-     * 只保留 4 个 2026-10 实测可用的源：`ghfast.top`、`gh-proxy.com`、`cdn.gh-proxy.com`、
-     * `ghproxy.net`。旧的 `mirror.ghproxy.com` / `github.moeyy.xyz` 已失效，套上去只会白跑。
-     */
-    private fun githubMirrors(url: String): List<String> = listOf(
-        "https://ghfast.top/$url",
-        "https://gh-proxy.com/$url",
-        "https://cdn.gh-proxy.com/$url",
-        "https://ghproxy.net/$url",
-        url
-    ).distinct()
-
-    // ── PaperMC v3 API（fill.papermc.io）：动态获取最新 STABLE build 号 ───
-
-    private fun resolvePaperUrl(version: String): CoreDownload {
-        // v3 API：返回 builds 数组，每个 build 有 channel（STABLE/ALPHA/BETA/RECOMMENDED）和 downloads.server:default.url
-        val buildsUrl = "https://fill.papermc.io/v3/projects/paper/versions/$version/builds"
-        val builds = fetchJsonElement(buildsUrl).jsonArray
-        if (builds.isEmpty()) {
-            throw RuntimeException("PaperMC v3: no builds for version $version")
-        }
-
-        // 优先级：STABLE > RECOMMENDED > BETA > ALPHA
-        // 在同一 channel 中选 id 最大的（最新）
-        val channelPriority = mapOf("STABLE" to 4, "RECOMMENDED" to 3, "BETA" to 2, "ALPHA" to 1)
-        var bestEntry: JsonObject? = null
-        var bestPriority = 0
-        var bestId = -1
-
-        for (entry in builds) {
-            val obj = entry.jsonObject
-            val channel = obj["channel"]?.jsonPrimitive?.content ?: continue
-            val id = obj["id"]?.jsonPrimitive?.content?.toIntOrNull() ?: continue
-            val priority = channelPriority[channel] ?: 0
-            if (priority > bestPriority || (priority == bestPriority && id > bestId)) {
-                // 确保有 server:default 下载
-                val hasServer = obj["downloads"]?.jsonObject
-                    ?.get("server:default")?.jsonObject != null
-                if (hasServer) {
-                    bestPriority = priority
-                    bestId = id
-                    bestEntry = obj
-                }
-            }
-        }
-
-        if (bestEntry == null) {
-            // 兜底：取数组第一个
-            bestEntry = builds.first().jsonObject
-        }
-
-        val downloadUrl = bestEntry!!["downloads"]?.jsonObject
-            ?.get("server:default")?.jsonObject
-            ?.get("url")?.jsonPrimitive?.content
-            ?: throw RuntimeException("PaperMC v3: no server download URL for version $version")
-        // v3 在同一个对象里就给了 sha256（`checksums.sha256`）。以前读到这里只取 url，
-        // 把摘要扔了 —— 这正是「下载了坏包要等启动才报」的来源。
-        val sha256 = bestEntry["downloads"]?.jsonObject
-            ?.get("server:default")?.jsonObject
-            ?.get("checksums")?.jsonObject
-            ?.get("sha256")?.jsonPrimitive?.content
-            ?.takeIf { it.length == 64 }
-
-        val buildId = bestEntry["id"]?.jsonPrimitive?.content ?: "?"
-        val channel = bestEntry["channel"]?.jsonPrimitive?.content ?: "?"
-        Log.i(TAG, "PaperMC v3: selected build $buildId (channel=$channel) for $version")
-        return CoreDownload(downloadUrl, sha256 = sha256)
-    }
-
-    // ── Mojang Vanilla：version_manifest_v2.json → 版本 JSON → server.jar URL ─
-
-    private fun resolveVanillaUrl(version: String): CoreDownload {
-        // 1. 获取版本清单
-        val manifest = fetchJson("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
-        val versions = manifest["versions"]?.jsonArray
-            ?: throw RuntimeException("Mojang: no versions in manifest")
-
-        // 2. 找到目标版本
-        var versionMetaUrl: String? = null
-        for (v in versions) {
-            val obj = v.jsonObject
-            if (obj["id"]?.jsonPrimitive?.content == version) {
-                versionMetaUrl = obj["url"]?.jsonPrimitive?.content
-                break
-            }
-        }
-        if (versionMetaUrl == null) {
-            throw RuntimeException("Mojang: version $version not found in manifest")
-        }
-
-        // 3. 获取版本元数据，提取 server.jar 下载 URL（顺带 sha1，Mojang 一直提供）
-        val versionMeta = fetchJson(versionMetaUrl)
-        val serverObj = versionMeta["downloads"]?.jsonObject?.get("server")?.jsonObject
-        val serverUrl = serverObj?.get("url")?.jsonPrimitive?.content
-            ?: throw RuntimeException("Mojang: no server.jar URL for version $version")
-        val sha1 = serverObj?.get("sha1")?.jsonPrimitive?.content?.takeIf { it.length == 40 }
-        return CoreDownload(serverUrl, sha1 = sha1)
-    }
-
-    // ── Fabric：动态获取最新 loader + installer 版本 ────────────────
-
-    private fun resolveFabricUrl(version: String): String {
-        // Fabric loader API 返回 JSON 数组，需用 fetchJsonElement
-        val loaderResp = fetchJsonElement("https://meta.fabricmc.net/v2/versions/loader")
-        val loaders = loaderResp.jsonArray
-        val loaderVer = loaders.firstOrNull()
-            ?.jsonObject?.get("version")?.jsonPrimitive?.content
-            ?: "0.16.5"
-
-        // 获取最新 installer 版本
-        val installerResp = fetchJsonElement("https://meta.fabricmc.net/v2/versions/installer")
-        val installers = installerResp.jsonArray
-        val installerVer = installers.firstOrNull()
-            ?.jsonObject?.get("version")?.jsonPrimitive?.content
-            ?: "0.11.2"
-
-        return "https://meta.fabricmc.net/v2/versions/loader/$version/$loaderVer/$installerVer/server/jar"
-    }
-
-    // ── Forge：从 maven-metadata.xml 获取推荐版本号 ──────────────────
-
-    private fun resolveForgeUrl(version: String): CoreDownload {
-        // Forge 没有标准 JSON API，用 maven-metadata.xml 解析
-        // 简化：使用 Forge 官方 promotions API 获取推荐版本
-        val promotionsUrl = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
-        val resp = fetchJson(promotionsUrl)
-        val promos = resp["promos"]?.jsonObject
-            ?: throw RuntimeException("Forge: no promotions found")
-
-        // 查找 "{version}-recommended" 或 "{version}-latest"
-        val recommendedKey = "$version-recommended"
-        val latestKey = "$version-latest"
-        val forgeVer = promos[recommendedKey]?.jsonPrimitive?.content
-            ?: promos[latestKey]?.jsonPrimitive?.content
-            ?: throw RuntimeException("Forge: no build for MC $version")
-
-        val url = "https://maven.minecraftforge.net/net/minecraftforge/forge/$version-$forgeVer/forge-$version-$forgeVer-installer.jar"
-        return CoreDownload(url, sha1 = fetchMavenSha1(url))
-    }
-
-    // ── Purpur：官方 API 直链（latest build 302 重定向到实际 jar） ──
-
-    private fun resolvePurpurUrl(version: String): String {
-        return "https://api.purpurmc.org/v2/purpur/$version/latest/download"
-    }
-
-    private fun resolveLeavesUrl(version: String): CoreDownload {
-        val build = fetchJson("https://api.leavesmc.org/v2/projects/leaves/versions/$version/builds/latest")
-        val buildNumber = build["build"]?.jsonPrimitive?.content
-            ?: throw RuntimeException("Leaves: no build for $version")
-        val application = build["downloads"]?.jsonObject?.get("application")?.jsonObject
-        val name = application?.get("name")?.jsonPrimitive?.content
-            ?: throw RuntimeException("Leaves: no application download for $version")
-        val sha256 = application?.get("sha256")?.jsonPrimitive?.content?.takeIf { it.length == 64 }
-        return CoreDownload(
-            "https://api.leavesmc.org/v2/projects/leaves/versions/$version/builds/$buildNumber/downloads/$name",
-            sha256 = sha256
-        )
-    }
-
-    private fun resolveLeafUrl(version: String): CoreDownload {
-        val versions = fetchJson("https://api.leafmc.one/v2/projects/leaf/versions/$version")
-        val build = versions["builds"]?.jsonArray
-            ?.mapNotNull { it.jsonPrimitive.content.toIntOrNull() }
-            ?.maxOrNull()
-            ?: throw RuntimeException("Leaf: no build for $version")
-        val buildJson = fetchJson("https://api.leafmc.one/v2/projects/leaf/versions/$version/builds/$build")
-        val primary = buildJson["downloads"]?.jsonObject?.get("primary")?.jsonObject
-        val name = primary?.get("name")?.jsonPrimitive?.content
-            ?: throw RuntimeException("Leaf: no primary download for $version")
-        val sha256 = primary?.get("sha256")?.jsonPrimitive?.content?.takeIf { it.length == 64 }
-        return CoreDownload(
-            "https://api.leafmc.one/v2/projects/leaf/versions/$version/builds/$build/downloads/$name",
-            sha256 = sha256
-        )
-    }
-
-    // ── Velocity：PaperMC v3 API（取最优 build 的 server:default 下载） ──
-
-    /**
-     * 解析细节（数组 vs 对象、`server:default` vs `application`、倒序返回）见
-     * [parseVelocityBuilds]；那是纯函数，有单测钉住接口形状。
-     */
-    private fun resolveVelocityUrl(version: String): CoreDownload {
-        val buildsUrl = "https://fill.papermc.io/v3/projects/velocity/versions/$version/builds"
-        val best = selectVelocityBuild(fetchJsonElement(buildsUrl))
-            ?: throw RuntimeException("Velocity: no downloadable build for version $version")
-        Log.i(TAG, "Velocity: selected build ${best.id} (channel=${best.channel}) for $version")
-        return best.download
-    }
-
-    // ── BungeeCord：md-5 Jenkins 直链（无版本概念，取最新构建） ──
-
-    private fun resolveBungeeUrl(): String {
-        return "https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/artifact/bootstrap/target/BungeeCord.jar"
-    }
-
-    // ── PocketMine-MP：pmmp update 通道 JSON → download_url（.phar） ──
-
-    private fun resolvePocketMineUrl(version: String): String {
-        val body = fetchGithubJsonElement(
-            "https://raw.githubusercontent.com/pmmp/update.pmmp.io/master/channels/$version.json"
-        )
-        val url = (body as? JsonObject)?.get("download_url")?.jsonPrimitive?.content
-            ?: throw RuntimeException("PocketMine-MP $version: 通道信息中没有 download_url")
-        return url
-    }
-
-    // ── Allay：GitHub Release 资产（优先 allay* 命名，带 sha256 校验值） ──
-
-    private fun resolveAllayUrl(version: String): CoreDownload {
-        val release = fetchGithubJsonElement(
-            "https://api.github.com/repos/AllayMC/Allay/releases/tags/$version"
-        ).jsonObject
-        val assets = release["assets"]?.jsonArray.orEmpty().map { it.jsonObject }
-        if (assets.isEmpty()) throw RuntimeException("Allay $version: release has no assets")
-        val asset = assets.firstOrNull {
-            it["name"]?.jsonPrimitive?.content?.startsWith("allay", ignoreCase = true) == true
-        } ?: assets.first()
-        val url = asset["browser_download_url"]?.jsonPrimitive?.content
-            ?: throw RuntimeException("Allay $version: asset has no download url")
-        // GitHub 2025 起在 asset 上直接给 `digest: "sha256:<hex>"`，格式是固定的，
-        // 剥掉前缀即可；老接口没有该字段时保持 null，走大小兜底。
-        val sha256 = asset["digest"]?.jsonPrimitive?.content
-            ?.removePrefix("sha256:")
-            ?.takeIf { it.length == 64 }
-        return CoreDownload(url, sha256 = sha256)
-    }
-
-    private fun resolvePowerNukkitXUrl(version: String): CoreDownload {
-        powerNukkitXVersionCache[version.trim().removePrefix("v").removePrefix("V").lowercase(Locale.ROOT)]
-            ?.assetUrl
-            ?.takeIf { it.isNotBlank() }
-            ?.let { return CoreDownload(it) }
-        val normalized = version.trim().removePrefix("v").removePrefix("V")
-        if (normalized.contains("-r") || normalized.endsWith("-PNX", ignoreCase = true)) {
-            return CoreDownload(
-                "https://repo1.maven.org/maven2/cn/powernukkitx/powernukkitx/$normalized/powernukkitx-$normalized-shaded.jar"
-            )
-        }
-        val release = findPowerNukkitXRelease(version)
-        val url = powerNukkitXAsset(release)
-            ?.get("browser_download_url")?.jsonPrimitive?.content
-            ?: throw RuntimeException("PowerNukkitX $version: release has no powernukkitx.jar asset")
-        return CoreDownload(url)
-    }
-
-    // ── NeoForge：maven-metadata 按所选 MC 版本匹配 NeoForge 版本 installer ──
-
-    private fun resolveNeoForgeUrl(version: String): CoreDownload {
-        val xml = fetchNeoForgeMavenMetadata()
-        val versions = Regex("<version>([^<]+)</version>").findAll(xml).map { it.groupValues[1] }.toList()
-        // 不再回退到 <release>：当所选 MC 版本没有对应 NeoForge 构建时，
-        // 旧逻辑会静默下载到完全不相干的「最新版」（如 MC 1.20.1 → NeoForge 26.2.0.86），
-        // 用户拿到的是一个装不上的 jar。现在直接报错，让用户看到真实原因。
-        val ver = selectNeoForgeVersion(version, versions)
-            ?: throw RuntimeException("NeoForge: 没有适配 MC $version 的构建，请改用其他 MC 版本")
-        val url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/$ver/neoforge-$ver-installer.jar"
-        return CoreDownload(url, sha1 = fetchMavenSha1(url))
-    }
-
-    /**
-     * 读取 NeoForge 的 maven-metadata.xml。
-     *
-     * 官方 `maven.neoforged.net` 在部分国内网络下会被 DNS 污染而完全不可达（实测三次连接
-     * 全部 20s 超时、零字节），所以 **BMCLAPI 镜像优先**，官方源退成兜底 ——
-     * 反过来（官方优先）会让每次加载版本列表都先白等一个 15s 连接超时。
-     */
-    private fun fetchNeoForgeMavenMetadata(): String {
-        val candidates = listOf(
-            "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml",
-            "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
-        )
-        var last: Exception? = null
-        for (url in candidates) {
-            try {
-                return fetchText(url)
-            } catch (e: Exception) {
-                last = e
-                Log.w(TAG, "NeoForge 元数据源失败，尝试下一个: $url (${e.message})")
-            }
-        }
-        throw last ?: RuntimeException("NeoForge: maven 元数据不可用")
+    suspend fun fetchVersionOptions(core: ServerCore): List<CoreVersionOption> = withContext(Dispatchers.IO) {
+        versionCatalog.fetchVersionOptions(core)
     }
 
     private fun updatePowerNukkitXProperties(current: String, port: Int): String {
@@ -1830,379 +1327,6 @@ class McServerController(
         return config.copy(localPort = fromFile)
     }
 
-    // ── Quilt：meta API 取 installer 版本（quilt-installer 独立版本号，与 loader 不同） ──
-
-    private fun resolveQuiltUrl(version: String): CoreDownload {
-        val resp = fetchJson("https://meta.quiltmc.org/v3/versions/installer")
-        val installerVer = resp.jsonArray.firstOrNull()?.jsonObject
-            ?.get("version")?.jsonPrimitive?.content
-            ?: throw RuntimeException("Quilt: no installer version")
-        val url = "https://maven.quiltmc.org/repository/release/org/quiltmc/quilt-installer/$installerVer/quilt-installer-$installerVer.jar"
-        return CoreDownload(url, sha1 = fetchMavenSha1(url))
-    }
-
-    /**
-     * 取 Maven 仓库旁挂的 `.sha1`（与 jar 同路径加后缀）。
-     *
-     * 为什么单独实现而不复用 [fetchText]：`fetchText` 是 15s + 3 次重试，
-     * 用在「顺便取个校验值」上会让每次下载多等最多 45 秒 —— 而取不到摘要
-     * 只是失去一层保护，不该拖慢主流程。这里给 4 秒、不重试、失败返回 null。
-     */
-    private fun fetchMavenSha1(url: String, timeoutMs: Int = 4_000): String? = runCatching {
-        val conn = URL("$url.sha1").openConnection() as HttpURLConnection
-        conn.connectTimeout = timeoutMs
-        conn.readTimeout = timeoutMs
-        conn.setRequestProperty("User-Agent", "Minexa/1.0")
-        try {
-            if (conn.responseCode !in 200..299) return@runCatching null
-            // 内容可能是 "abc123..."、也可能是 "abc123...  neoforge-1.21.1-installer.jar"
-            conn.inputStream.bufferedReader().use { it.readText() }
-                .trim()
-                .split(Regex("\\s+"))
-                .firstOrNull()
-                ?.lowercase(Locale.ROOT)
-                ?.takeIf { it.length == 40 && it.all { c -> c in "0123456789abcdef" } }
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()
-
-    /** 读取原始文本（用于 XML 等非 JSON 接口） */
-    private fun fetchText(urlStr: String): String {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 15_000
-            conn.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
-            val code = conn.responseCode
-            if (code !in 200..299) throw RuntimeException("HTTP $code")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    // ── JSON HTTP 工具 ──────────────────────────────────────────────
-
-    private fun fetchJson(urlStr: String): JsonObject = fetchJsonElement(urlStr).jsonObject
-
-    /**
-     * 获取指定核心的可用版本列表（供 DownloadScreen 选择）。
-     * Paper: 从 PaperMC API 获取该核心支持的版本
-     * Vanilla: 从 Mojang manifest 获取所有版本
-     * Fabric: 返回主流预设版本（Fabric loader 不依赖具体 MC 版本列表 API）
-     * Forge: 从 Forge maven-metadata.xml 获取
-     */
-    suspend fun fetchVersions(core: ServerCore): List<String> = withContext(Dispatchers.IO) {
-        fetchVersionOptions(core).map { it.version }
-    }
-
-    /**
-     * BDS 的可选版本列表（全部历史版本）。
-     *
-     * 单独一个函数是因为它有两个额外消费者：下载页的版本抽屉、「服务器管理 → BDS
-     * 核心版本」里的历史版本弹窗。两者都要「版本 + 是否带摘要」，而不是只要一个字符串。
-     */
-    suspend fun fetchBdsVersionOptions(): List<CoreVersionOption> = withContext(Dispatchers.IO) {
-        val catalog = BdsVersionCatalogLoader.load(repo.context).getOrElse { e ->
-            throw RuntimeException("无法获取 BDS 版本清单：${e.message ?: "网络不可用"}", e)
-        }
-        catalog.entries
-            .filter { it.installable }
-            .map { entry ->
-                CoreVersionOption(
-                    version = entry.version,
-                    // 预览版在下拉里必须能区分出来：版本号长得很像，装错了会连不上正式服
-                    supportedGameVersion = if (entry.channel == com.mineserve.mobile.data.BdsChannel.Preview) "Preview" else null,
-                    assetUrl = entry.url,
-                    assetDigest = entry.sha256
-                )
-            }
-    }
-
-    /**
-     * 一次版本列表加载的「是否回退到内置列表」记录器。
-     *
-     * 以前这是个成员变量 + 一把互斥锁：版本列表不止一个入口（下载页、MCP 工具
-     * `fetchVersions`），两次请求不同核心会交错执行，A 的「兜底」标记会被 B 的
-     * `false` 冲掉（提示不显示），或者把 B 的正常列表标成兜底（误报）。
-     *
-     * 但这件事本来就是**单次调用内**的状态，用锁把两次网络请求串起来代价太大
-     * （查一次 Paper 要等前面那次 BDS 查完）。改成随调用创建的记录器之后，
-     * 既没有共享状态、也不需要锁。
-     */
-    private class FallbackTracker(var hit: Boolean = false)
-
-    /** 内置兜底版本列表：接口不可达 / 返回空时使用，并在 [tracker] 上记一笔。 */
-    private fun builtinFallbackVersions(tracker: FallbackTracker): List<String> {
-        tracker.hit = true
-        return DEFAULT_MC_VERSIONS
-    }
-
-    suspend fun fetchVersionOptions(core: ServerCore): List<CoreVersionOption> = withContext(Dispatchers.IO) {
-        val fallback = FallbackTracker()
-        val options = when (core) {
-            ServerCore.Paper -> fetchPaperVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Purpur -> fetchPurpurVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Leaves -> fetchLeavesVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Leaf -> fetchLeafVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Spigot, ServerCore.CraftBukkit -> DEFAULT_MC_VERSIONS.map(::CoreVersionOption)
-            ServerCore.Vanilla -> fetchVanillaVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Fabric -> fetchFabricVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Forge -> fetchForgeVersions(fallback).map(::CoreVersionOption)
-            ServerCore.NeoForge -> fetchNeoForgeVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Quilt -> fetchQuiltVersions(fallback).map(::CoreVersionOption)
-            ServerCore.Velocity -> fetchVelocityVersions(fallback).map(::CoreVersionOption)
-            ServerCore.BungeeCord -> fetchBungeeVersions().map(::CoreVersionOption)
-            ServerCore.PowerNukkitX -> fetchPowerNukkitXVersionOptions()
-            ServerCore.PocketMine -> fetchPocketMineVersions()
-            ServerCore.Allay -> fetchAllayVersionOptions()
-            // BDS：列出**全部可选版本**（内置历史存档清单 + 官方接口 + 带摘要的远端清单），
-            // 用户在下拉里选哪个就下哪个。之前这里只返回「官方当前最新」一项，
-            // 想装旧版本只能自己找包、自己解压。
-            ServerCore.Bds -> fetchBdsVersionOptions()
-            ServerCore.Unknown -> emptyList()
-        }
-        if (!fallback.hit) {
-            options
-        } else {
-            termux.emitLog("[version] ${core.displayName} 版本列表接口不可用，已回退到内置列表")
-            options.map { it.copy(isFallback = true) }
-        }
-    }
-
-    private fun fetchPurpurVersions(fallback: FallbackTracker): List<String> {
-        // Purpur API：{versions: [...]}
-        val resp = fetchJson("https://api.purpurmc.org/v2/purpur")
-        return resp["versions"]?.jsonArray
-            ?.map { it.jsonPrimitive.content }
-            ?.filter { !it.contains("rc") && !it.contains("pre") }
-            // 必须语义排序：纯字符串 sortedDescending 会把 1.21.4 排在 1.21.10 前面，
-            // 下拉列表顶部因此显示的未必是真正的最新版。
-            ?.sortedWith(mcVersionComparator) ?: builtinFallbackVersions(fallback)
-    }
-
-    private fun fetchLeavesVersions(fallback: FallbackTracker): List<String> =
-        fetchProjectVersions("https://api.leavesmc.org/v2/projects/leaves", fallback)
-
-    private fun fetchLeafVersions(fallback: FallbackTracker): List<String> =
-        fetchProjectVersions("https://api.leafmc.one/v2/projects/leaf", fallback)
-
-    private fun fetchProjectVersions(url: String, fallback: FallbackTracker): List<String> = runCatching {
-        fetchJson(url)["versions"]?.jsonArray
-            ?.map { it.jsonPrimitive.content }
-            ?.filter { it.isNotBlank() }
-            // 先语义排序再截断：先 take 会在 API 返回顺序有偏差时丢掉最新的版本。
-            ?.sortedWith(mcVersionComparator)
-            ?.take(30)
-            ?.takeIf { it.isNotEmpty() }
-    }.getOrNull() ?: builtinFallbackVersions(fallback)
-
-    /**
-     * Velocity：PaperMC v3 的 `versions` 结构与 Paper 相同，是**两层对象**
-     * `{"4.0.0":["4.3.2-SNAPSHOT","4.3.1"], "3.0.0":[...]}`，不是扁平数组。
-     *
-     * 旧实现直接 `resp["versions"]?.jsonArray`，对 JsonObject 取 jsonArray 会抛
-     * IllegalArgumentException，整条版本链断掉 —— 表现为切到 Velocity 后版本列表
-     * 一直是空的并弹「版本获取失败」。这里按类型分支，两种结构都能读。
-     */
-    private fun fetchVelocityVersions(fallback: FallbackTracker): List<String> {
-        val resp = fetchJson("https://fill.papermc.io/v3/projects/velocity")
-        val all = parseVersionGroups(resp["versions"])
-        // 快照版本（4.3.2-SNAPSHOT）不是可下载的发布版，留在列表里只会选到 404
-        val stable = all.filter { it.isNotBlank() && !it.contains("SNAPSHOT", ignoreCase = true) }
-        return stable.sortedWith(mcVersionComparator).ifEmpty { builtinFallbackVersions(fallback) }
-    }
-
-    private fun fetchBungeeVersions(): List<String> = listOf("latest")
-
-    /**
-     * PocketMine-MP：pmmp update 通道目录（5 / 5.44 / 5.25.0），仅保留 5.x 稳定版本，按版本号降序。
-     * 过滤掉高于 [PMMP_MAX_COMPAT_VERSION] 的通道：Android PHP 运行时内置的
-     * pmmp/ext-encoding 为 0.4.x，PocketMine 5.34.0 起要求 ~1.0.0（2025-09 起），
-     * 新版本核心会因扩展版本不满足而拒绝启动。
-     */
-    private fun fetchPocketMineVersions(): List<CoreVersionOption> = runCatching {
-        val pattern = Regex("^5(\\.\\d+)*$")
-        fetchGithubJsonElement("https://api.github.com/repos/pmmp/update.pmmp.io/contents/channels")
-            .jsonArray
-            .mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
-            .filter { it.endsWith(".json") }
-            .map { it.removeSuffix(".json") }
-            .filter { pattern.matches(it) }
-            .filter { versionAtMost(it, PMMP_MAX_COMPAT_VERSION) }
-            .sortedWith(
-                Comparator { a, b ->
-                    val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
-                    val pb = b.split(".").map { it.toIntOrNull() ?: 0 }
-                    for (i in 0 until maxOf(pa.size, pb.size)) {
-                        val va = pa.getOrElse(i) { 0 }
-                        val vb = pb.getOrElse(i) { 0 }
-                        if (va != vb) return@Comparator vb - va
-                    }
-                    0
-                }
-            )
-            .map(::CoreVersionOption)
-    }.getOrElse {
-        termux.emitLog("[download] PocketMine-MP 版本源失败: ${it.message ?: "unknown"}")
-        listOf(CoreVersionOption(PMMP_MAX_COMPAT_VERSION, "当前 PHP 运行时兼容的最新版本", isFallback = true))
-    }
-
-    /** 版本号逐段数值比较：a 是否 ≤ b（如 "5.33.1" ≤ "5.33.1"，"5.9" ≤ "5.33"） */
-    private fun versionAtMost(a: String, b: String): Boolean {
-        val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
-        val pb = b.split(".").map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(pa.size, pb.size)) {
-            val va = pa.getOrElse(i) { 0 }
-            val vb = pb.getOrElse(i) { 0 }
-            if (va != vb) return va < vb
-        }
-        return true
-    }
-
-    /** Allay：GitHub Releases 标签列表（排除 draft/prerelease），按发布时间降序 */
-    private fun fetchAllayVersionOptions(): List<CoreVersionOption> = runCatching {
-        fetchGithubJsonElement("https://api.github.com/repos/AllayMC/Allay/releases?per_page=30")
-            .jsonArray
-            .map { it.jsonObject }
-            .filter {
-                !(it["draft"]?.jsonPrimitive?.boolean ?: false) &&
-                    !(it["prerelease"]?.jsonPrimitive?.boolean ?: false)
-            }
-            .sortedByDescending { it["published_at"]?.jsonPrimitive?.content.orEmpty() }
-            .mapNotNull { release ->
-                val tag = release["tag_name"]?.jsonPrimitive?.content?.trim()?.removePrefix("v")
-                    ?: return@mapNotNull null
-                CoreVersionOption(tag, publishedAt = release["published_at"]?.jsonPrimitive?.content.orEmpty())
-            }
-    }.getOrElse {
-        termux.emitLog("[download] Allay 版本源失败: ${it.message ?: "unknown"}")
-        // 兜底项必须带 isFallback：否则列表看起来和官方全集一样，
-        // 用户选到一个不存在的版本，只会在下载阶段吃 404。
-        listOf(CoreVersionOption("latest", "官方最新版", isFallback = true))
-    }
-
-    private fun fetchPowerNukkitXVersionOptions(): List<CoreVersionOption> {
-        val releaseObjects = powerNukkitXRepos.flatMap { repoName ->
-            runCatching {
-                fetchGithubJsonElement("https://api.github.com/repos/$repoName/releases?per_page=100")
-                    .jsonArray.map { it.jsonObject }
-            }.getOrElse { e ->
-                termux.emitLog("[download] PowerNukkitX 版本源失败: $repoName (${e.message ?: "unknown"})")
-                emptyList()
-            }
-        }
-        val releaseOptions = releaseObjects
-            .filter {
-                !(it["draft"]?.jsonPrimitive?.boolean ?: false) &&
-                    !(it["prerelease"]?.jsonPrimitive?.boolean ?: false)
-            }
-            .mapNotNull { release ->
-                val rawTag = release["tag_name"]?.jsonPrimitive?.content?.trim() ?: return@mapNotNull null
-                val tag = rawTag.removePrefix("v").removePrefix("V").trim()
-                val assets = release["assets"]?.jsonArray.orEmpty().map { it.jsonObject }
-                val asset = assets.firstOrNull { it["name"]?.jsonPrimitive?.content.equals("powernukkitx.jar", true) }
-                    ?: assets.firstOrNull { it["name"]?.jsonPrimitive?.content?.endsWith(".jar", true) == true }
-                val body = release["body"]?.jsonPrimitive?.content.orEmpty()
-                val name = release["name"]?.jsonPrimitive?.content.orEmpty()
-                val assetNames = assets.mapNotNull { it["name"]?.jsonPrimitive?.content }
-                CoreVersionOption(
-                    tag,
-                    parsePowerNukkitXGameVersion("$name\n$body", assetNames),
-                    sourceRepository = release["html_url"]?.jsonPrimitive?.content
-                        ?.removePrefix("https://github.com/")?.substringBefore("/releases"),
-                    releaseTag = rawTag,
-                    assetUrl = asset?.get("browser_download_url")?.jsonPrimitive?.content,
-                    assetDigest = asset?.get("digest")?.jsonPrimitive?.content?.removePrefix("sha256:"),
-                    publishedAt = release["published_at"]?.jsonPrimitive?.content.orEmpty()
-                )
-            }
-        // PowerNukkitX-Legacy has no GitHub Releases; its historical cores are published to Maven Central.
-        val legacyMavenOptions = fetchPowerNukkitXLegacyMavenOptions()
-        val options = (releaseOptions + legacyMavenOptions)
-            .distinctBy { it.version.lowercase(Locale.ROOT) }
-            .sortedWith(compareByDescending<CoreVersionOption> { it.publishedAt }.thenBy { it.version })
-        if (options.isNotEmpty()) {
-            powerNukkitXVersionCache = options.associateBy { it.version.lowercase(Locale.ROOT) }
-            return options
-        }
-        powerNukkitXVersionCache = emptyMap()
-        termux.emitLog("[download] PowerNukkitX 核心版本信息获取失败，使用 latest 兜底")
-        return listOf(CoreVersionOption("latest", "官方未标注"))
-    }
-
-    private fun fetchPowerNukkitXLegacyMavenOptions(): List<CoreVersionOption> {
-        val metadataUrls = listOf(
-            "https://repo1.maven.org/maven2/cn/powernukkitx/powernukkitx/maven-metadata.xml",
-            "https://maven.aliyun.com/repository/central/cn/powernukkitx/powernukkitx/maven-metadata.xml",
-            "https://repo.huaweicloud.com/repository/maven/cn/powernukkitx/powernukkitx/maven-metadata.xml"
-        )
-        val xml = metadataUrls.asSequence().mapNotNull { url -> runCatching { fetchText(url) }.getOrNull() }.firstOrNull()
-            ?: return emptyList()
-        return PNX_METADATA_VERSION
-            .findAll(xml)
-            .map { it.groupValues[1].trim() }
-            .filter { it.isNotBlank() }
-            .map { version ->
-                CoreVersionOption(
-                    version = version,
-                    supportedGameVersion = PNX_VERSION_PREFIX.find(version)?.groupValues?.get(1),
-                    sourceRepository = "PowerNukkitX/PowerNukkitX-Legacy",
-                    releaseTag = version,
-                    assetUrl = "https://repo1.maven.org/maven2/cn/powernukkitx/powernukkitx/$version/powernukkitx-$version-shaded.jar"
-                )
-            }
-            .toList()
-            .also { termux.emitLog("[download] PowerNukkitX-Legacy Maven 版本: ${it.size} 个") }
-    }
-
-    private fun parsePowerNukkitXGameVersion(body: String, assetNames: List<String> = emptyList()): String? {
-        val patterns = listOf(
-            Regex("(?i)(?:support(?:s|ed)?|compatible with)\\s*(?:bedrock|minecraft)?\\s*(?:version|v)?\\s*[:：-]?\\s*([0-9]+(?:\\.[0-9]+)+)"),
-            Regex("(?i)update\\s+to\\s+(?:bedrock\\s+)?([0-9]+(?:\\.[0-9]+)+)"),
-            Regex("(?i)(?:bedrock|minecraft)\\s*(?:version|v)?\\s*[|:：-]?\\s*([0-9]+(?:\\.[0-9]+)+)")
-        )
-        val text = if (assetNames.isEmpty()) body else body + "\n" + assetNames.joinToString("\n")
-        return patterns.firstNotNullOfOrNull { pattern -> pattern.find(text)?.groupValues?.get(1) }
-    }
-
-    private fun resolvePowerNukkitXDigest(version: String): String? {
-        val cached = powerNukkitXVersionCache[version.trim().removePrefix("v").removePrefix("V").lowercase(Locale.ROOT)]
-        if (cached != null) return cached.assetDigest?.takeIf { it.isNotBlank() }
-        return powerNukkitXAsset(findPowerNukkitXRelease(version))
-            ?.get("digest")?.jsonPrimitive?.content
-            ?.removePrefix("sha256:")
-    }
-
-    private fun findPowerNukkitXRelease(version: String): JsonObject {
-        var last: Exception? = null
-        for (repoName in powerNukkitXRepos) {
-            try {
-                val normalized = version.trim().removePrefix("v").removePrefix("V")
-                val endpoint = if (normalized == "latest") {
-                    "https://api.github.com/repos/$repoName/releases/latest"
-                } else {
-                    val tag = java.net.URLEncoder.encode(normalized, "UTF-8")
-                    "https://api.github.com/repos/$repoName/releases/tags/$tag"
-                }
-                val release = runCatching { fetchGithubJson(endpoint) }.getOrNull()
-                    ?: if (normalized == "latest") null else {
-                        val tag = java.net.URLEncoder.encode("v$normalized", "UTF-8")
-                        runCatching { fetchGithubJson("https://api.github.com/repos/$repoName/releases/tags/$tag") }.getOrNull()
-                    }
-                if (release != null && powerNukkitXAsset(release) != null) return release
-            } catch (e: Exception) {
-                last = e
-                termux.emitLog("[download] PowerNukkitX 仓库回退: $repoName")
-            }
-        }
-        throw last ?: RuntimeException("PowerNukkitX release unavailable")
-    }
-
-    private fun powerNukkitXAsset(release: JsonObject): JsonObject? = release["assets"]?.jsonArray
-        ?.map { it.jsonObject }
-        ?.firstOrNull { it["name"]?.jsonPrimitive?.content.equals("powernukkitx.jar", true) }
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -2216,153 +1340,6 @@ class McServerController(
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
-
-    private fun fetchGithubJson(url: String): JsonObject = fetchGithubJsonElement(url).jsonObject
-
-    private fun fetchGithubJsonElement(url: String): JsonElement {
-        // 直连优先（api.github.com 通常可直连且延迟最低；raw.githubusercontent.com 在国内可能不可达）。
-        // 随后是实测可用的反代：cdn.gh-proxy.com 同时能代理 api.github.com 与 raw 内容；
-        // ghfast.top / gh-proxy.com / ghproxy.net 只能代理 raw/release，对 api 请求会返回 403。
-        val candidates = listOf(
-            url,
-            "https://cdn.gh-proxy.com/$url",
-            "https://ghfast.top/$url",
-            "https://gh-proxy.com/$url",
-            "https://ghproxy.net/$url"
-        ).distinct()
-        var last: Exception? = null
-        for (candidate in candidates) {
-            try {
-                return fetchJsonElement(candidate)
-            } catch (e: Exception) {
-                last = e
-                termux.emitLog("[download] GitHub 版本源失败，尝试下一个镜像: $candidate")
-            }
-        }
-        throw last ?: RuntimeException("GitHub API unavailable")
-    }
-
-    /**
-     * NeoForge：从 maven-metadata.xml 反推可用的 MC 版本列表。
-     *
-     * NeoForge 的版本号形如 `26.2.0.86` → 对应 MC `26.2`；`21.4.157` → 对应 MC `1.21.4`。
-     * 解析规则：取前三段（若只有三段则取前两段）作为 MC 版本号。
-     * 过滤掉 `-beta` 预发布版本，避免把测试版混进正式列表。
-     *
-     * 例如 `26.2.0.86` → `26.2.0`（去掉末段补丁号），`21.4.157` → `21.4` → 补回 `1.` 前缀 → `1.21.4`。
-     */
-    private fun fetchNeoForgeVersions(fallback: FallbackTracker): List<String> = runCatching {
-        val xml = fetchNeoForgeMavenMetadata()
-        val all = Regex("<version>([^<]+)</version>").findAll(xml).map { it.groupValues[1] }.toList()
-        val mcVersions = LinkedHashSet<String>()
-        for (full in all) {
-            // 跳过 beta / rc 等预发布版本，官方列表只展示稳定版
-            if (full.contains("-beta", ignoreCase = true) || full.contains("-rc", ignoreCase = true)) continue
-            val clean = full.split('-').first()
-            val parts = clean.split('.')
-            if (parts.size < 2) continue
-            val mc = if (parts.size >= 4) {
-                // 26.2.0.86 → 26.2.0 → 去掉末段（NeoForge 补丁号）后即 MC 版本
-                parts.subList(0, 3).joinToString(".")
-            } else {
-                // 21.4.157 → 21.4
-                parts.subList(0, 2).joinToString(".")
-            }
-            mcVersions.add(mc)
-        }
-        if (mcVersions.isEmpty()) return@runCatching builtinFallbackVersions(fallback)
-        // 补回 MC 的 `1.` 前缀：NeoForge 的 21.4 对应 MC 1.21.4；26.x 属于新的版本编号体系，保持原样。
-        mcVersions.map { mc ->
-            if (mc.startsWith("21.") || mc.startsWith("20.") ||
-                mc.startsWith("19.") || mc.startsWith("18.") ||
-                mc.startsWith("17.") || mc.startsWith("16.")
-            ) "1.$mc" else mc
-        }.sortedWith(mcVersionComparator)
-    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: builtinFallbackVersions(fallback)
-
-    /**
-     * Quilt：从 meta API 获取官方支持的 MC 版本列表。
-     *
-     * Quilt 的 `/v3/versions/game` 返回按新→旧排序的 MC 版本数组，语义与 Fabric 一致。
-     */
-    private fun fetchQuiltVersions(fallback: FallbackTracker): List<String> = runCatching {
-        val resp = fetchJsonElement("https://meta.quiltmc.org/v3/versions/game")
-        val versions = resp.jsonArray
-            // 该数组同时包含 snapshot / pre 版本（436 条里大部分是快照），
-            // 必须用 stable 标志过滤，否则列表顶部全是 26.3-pre-2 这类版本。
-            .filter { it.jsonObject["stable"]?.jsonPrimitive?.content == "true" }
-            .mapNotNull { it.jsonObject["version"]?.jsonPrimitive?.content }
-            .filter { it.isNotBlank() }
-        if (versions.isEmpty()) return@runCatching builtinFallbackVersions(fallback)
-        // 按语义排序后再截断，保证 60 条里包含的是真正最新的版本。
-        versions.sortedWith(mcVersionComparator).take(60)
-    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: builtinFallbackVersions(fallback)
-
-    private fun fetchPaperVersions(fallback: FallbackTracker): List<String> {
-        // PaperMC v3 API：返回 {versions: {major: [subversions]}}，需平铺。
-        // 结构若改回扁平数组，parseVersionGroups 同样能读，不至于整条版本链断掉。
-        val resp = fetchJson("https://fill.papermc.io/v3/projects/paper")
-        return parseVersionGroups(resp["versions"])
-            // 过滤掉 rc/pre 等非正式版
-            .filter { it.isNotBlank() && !it.contains("rc") && !it.contains("pre") }
-            .sortedWith(mcVersionComparator)
-            .ifEmpty { builtinFallbackVersions(fallback) }
-    }
-
-    private fun fetchVanillaVersions(fallback: FallbackTracker): List<String> {
-        val manifest = fetchJson("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
-        val versions = manifest["versions"]?.jsonArray
-            ?: return builtinFallbackVersions(fallback)
-        // manifest 本身按新→旧排列，但过滤掉快照/pre/rc 后必须重新语义排序再截断，
-        // 否则「只取前 30 个」会把 1.21.x 系列里的新版本切掉。
-        // snapshot 也要过滤：26.x 起快照版本号是 `26.4-snapshot-6`，不带 pre/rc 字样，
-        // 漏掉会让列表顶部出现快照版，选中后下载地址是 404。
-        return versions.map { it.jsonObject["id"]?.jsonPrimitive?.content ?: "" }
-            .filter {
-                it.isNotEmpty() &&
-                    !it.contains("experimental") &&
-                    !it.contains("snapshot", ignoreCase = true) &&
-                    !it.contains("pre") &&
-                    !it.contains("rc")
-            }
-            .filter { it.count { c -> c == '.' } >= 1 }
-            .sortedWith(mcVersionComparator)
-            .take(60)
-    }
-
-    /**
-     * Fabric：从 meta API 获取官方支持的 MC 版本列表。
-     *
-     * `https://meta.fabricmc.net/v2/versions/game` 返回 `[{version, stable}, ...]`，
-     * 按新→旧排序。只保留 `stable == true` 的正式版，避免把快照混进列表。
-     */
-    private fun fetchFabricVersions(fallback: FallbackTracker): List<String> = runCatching {
-        val resp = fetchJsonElement("https://meta.fabricmc.net/v2/versions/game")
-        val versions = resp.jsonArray
-            .filter { it.jsonObject["stable"]?.jsonPrimitive?.boolean ?: false }
-            .mapNotNull { it.jsonObject["version"]?.jsonPrimitive?.content }
-            .filter { it.isNotBlank() }
-        if (versions.isEmpty()) return@runCatching builtinFallbackVersions(fallback)
-        // 按语义排序后再截断，保证 60 条里包含的是真正最新的版本。
-        versions.sortedWith(mcVersionComparator).take(60)
-    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: builtinFallbackVersions(fallback)
-
-    /**
-     * Forge：从 promotions_slim.json 提取所有可用的 MC 版本。
-     *
-     * 该接口返回 `{promos: {"1.21.4-recommended": "65.1.0", "1.21.4-latest": "65.1.3", ...}}`，
-     * 键去掉 `-recommended` / `-latest` 后缀即为 MC 版本。共 76 个版本。
-     */
-    private fun fetchForgeVersions(fallback: FallbackTracker): List<String> = runCatching {
-        val resp = fetchJson("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")
-        val promos = resp["promos"]?.jsonObject ?: return@runCatching builtinFallbackVersions(fallback)
-        val mcVersions = promos.keys
-            .map { it.substringBeforeLast('-') }
-            .filter { it.isNotBlank() && it.count { c -> c == '.' } >= 1 }
-            .toSet()
-        if (mcVersions.isEmpty()) return@runCatching builtinFallbackVersions(fallback)
-        mcVersions.sortedWith(mcVersionComparator)
-    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: builtinFallbackVersions(fallback)
 
     /**
      * 下载服务端核心到指定路径（独立方法，供 DownloadScreen 调用）。
@@ -2570,39 +1547,6 @@ class McServerController(
         }
     }.getOrNull()
 
-    private fun fetchJsonElement(urlStr: String): JsonElement {
-        var lastError: Exception? = null
-        // 重试 3 次，每次增加超时时间
-        repeat(3) { attempt ->
-            val conn = URL(urlStr).openConnection() as HttpURLConnection
-            try {
-                conn.connectTimeout = 15_000 + attempt * 10_000
-                conn.readTimeout = 30_000 + attempt * 10_000
-                conn.setRequestProperty("User-Agent", "Minexa/1.0")
-                conn.setRequestProperty("Accept", "application/json")
-                conn.instanceFollowRedirects = true
-
-                val code = conn.responseCode
-                if (code != 200) {
-                    val errBody = try { conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(200) } catch (_: Exception) { null }
-                    Log.w(TAG, "fetchJsonElement attempt ${attempt + 1}: HTTP $code for $urlStr, body=$errBody")
-                    throw RuntimeException("HTTP $code: ${conn.responseMessage}")
-                }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                return json.parseToJsonElement(body)
-            } catch (e: Exception) {
-                Log.w(TAG, "fetchJsonElement attempt ${attempt + 1} failed: ${e.message}")
-                lastError = e
-                if (attempt < 2) {
-                    try { Thread.sleep(1500L * (attempt + 1)) } catch (_: InterruptedException) {}
-                }
-            } finally {
-                conn.disconnect()
-            }
-        }
-        throw lastError ?: RuntimeException("fetchJsonElement failed: $urlStr")
-    }
-
     /**
      * 启动 MC 服务
      * - 从 config.activeCoreName 找到对应的已安装核心
@@ -2614,6 +1558,8 @@ class McServerController(
      *        避免把「用户此前某次停止」的历史标记当成取消依据。
      */
     suspend fun start(config: McConfig, userInitiated: Boolean = true) = withContext(Dispatchers.IO) {
+        StandbyPingManager.stopAll()
+        repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
         // 记录本次启动的代际：准备阶段（可能数分钟）里用户若点了停止，
         // 代际会失效，launchMc 在真正 spawn 之前就会放弃，而不是照旧把服务端拉起来。
         val startGeneration = if (userInitiated) termux.beginStartRequest() else 0L
@@ -3620,6 +2566,7 @@ class McServerController(
         repo.updateServerState {
             it.copy(isRunning = false, runningSinceMs = 0L, startupPhase = StartupPhase.Idle)
         }
+        syncStandbyAfterStop()
     }
 
     /**
@@ -3640,6 +2587,7 @@ class McServerController(
             repo.updateServerState {
                 it.copy(isRunning = false, runningSinceMs = 0L, startupPhase = StartupPhase.Idle)
             }
+            syncStandbyAfterStop()
         }
         stopped
     }
@@ -3653,6 +2601,14 @@ class McServerController(
         termux.forceStopMc()
         repo.updateServerState {
             it.copy(isRunning = false, runningSinceMs = 0L, startupPhase = StartupPhase.Idle)
+        }
+        syncStandbyAfterStop()
+    }
+
+    private suspend fun syncStandbyAfterStop() {
+        val enabled = runCatching { repo.configFlow.first().standbyAutoWakeEnabled }.getOrDefault(false)
+        if (enabled) {
+            runCatching { McForegroundService.syncStandby(repo.context) }
         }
     }
 
@@ -3681,12 +2637,6 @@ class McServerController(
 
         /** 进程存活超过 5 分钟即视为启动成功，下次崩溃重启从最短间隔重新开始。 */
         private const val RESTART_BACKOFF_RESET_MS = 5 * 60_000L
-
-        /**
-         * 该 PHP 构建内置 pmmp/ext-encoding 0.4.x，PocketMine 5.34.0 起要求 ~1.0.0，
-         * 因此可兼容的最高 PocketMine 版本为 5.33.1（实测其 composer 要求）。
-         */
-        private const val PMMP_MAX_COMPAT_VERSION = "5.33.1"
 
         /**
          * installer 单次执行的硬超时。
@@ -3754,27 +2704,6 @@ class McServerController(
             }
             return candidate
         }
-
-        /**
-         * 默认 MC 版本列表（当 API 获取失败时回退使用）。
-         *
-         * ⚠️ 这是**网络失败时的兜底**，必须跟上真实版本进度：
-         * 用户报「偶尔最高只显示到 1.21.4」，正是因为旧列表最高只到 1.21.4，
-         * 一旦某个 API 超时/被墙走到这条回退，列表就被截断在 1.21.4。
-         * 新增正式版时同步维护这里。
-         */
-        private val DEFAULT_MC_VERSIONS = listOf(
-            // 26.x 是 2026 年起的年份式版本号（Paper / Mojang manifest 都已切到这套），
-            // 兜底列表必须跟着走，否则 API 一挂用户就只能选到 1.21.x。
-            "26.3", "26.2", "26.1",
-            "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6",
-            "1.21.5", "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21",
-            "1.20.6", "1.20.5", "1.20.4", "1.20.3", "1.20.2", "1.20.1", "1.20",
-            "1.19.4", "1.19.3", "1.19.2", "1.19.1", "1.19",
-            "1.18.2", "1.18.1", "1.18",
-            "1.17.1", "1.17",
-            "1.16.5", "1.16.4", "1.16.3", "1.16.2", "1.16.1", "1.16"
-        )
 
         private const val DIR_NAME_RANDOM_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 

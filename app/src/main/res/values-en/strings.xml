@@ -811,6 +811,8 @@
     <string name="hero_stopped">Server not running</string>
     <string name="hero_tps">TPS</string>
     <string name="hero_online">Online</string>
+    <string name="hero_online_tap">Manage</string>
+    <string name="hero_online_manage_cd">Tap to open player management</string>
     <string name="hero_memory">Memory</string>
     <string name="hero_uptime">Uptime</string>
     <string name="hero_cpu">CPU usage</string>
@@ -1426,7 +1428,7 @@
     <string name="set_language_change">Change</string>
     <string name="set_language_system">Follow system language</string>
 
-    <string name="tab_server_management">Server Management</string>
+    <string name="tab_server_management">Server</string>
     <string name="tab_terminal">Terminal</string>
     <string name="import_server_done">Server imported: %1$s</string>
     <string name="import_server_core">Detected core: %1$s</string>
@@ -1855,6 +1857,8 @@
     <string name="sm_not_running">Server stopped</string>
     <string name="sm_entry_plugins">Mods &amp; plugins</string>
     <string name="sm_entry_plugins_desc">Install, update and manage server plugins or mods</string>
+    <string name="sm_entry_players">Player management</string>
+    <string name="sm_entry_players_desc">View online players, manage OPs, whitelist and bans</string>
     <string name="sm_entry_worlds">World management</string>
     <string name="sm_entry_worlds_desc">Switch, import, export and reset world saves</string>
     <string name="sm_entry_props">Server configuration</string>
@@ -1863,6 +1867,8 @@
     <string name="sm_entry_icon_desc">Replace server-icon.png for Java Edition</string>
     <string name="sm_entry_info">Edit server info</string>
     <string name="sm_entry_info_desc">Edit the display name and version of this server</string>
+    <string name="dash_core_switch">Switch</string>
+    <string name="dash_plugins_badge">%1$d</string>
     <string name="sm_bedrock_icon_note">PowerNukkitX does not support Java Edition server icons yet.</string>
     <string name="sm_dlg_title">Edit server info</string>
     <string name="sm_dlg_name">Display name</string>
@@ -2652,4 +2658,31 @@
 
     <string name="theme_default">Default colors</string>
     <string name="theme_default_desc">No theme pack — back to the app built-in palette.</string>
+    <string name="tm_mode_raw">Raw PTY</string>
+    <string name="tm_mode_line">Line</string>
+    <string name="tm_raw_hint">Tap terminal to type · Supports Tab completion &amp; Ctrl combos</string>
+    <string name="tm_keyboard">Keyboard</string>
+    <string name="wl_chunk_optimize">Prune chunks</string>
+    <string name="wl_chunk_title">Chunk Optimizer · %1$s</string>
+    <string name="wl_chunk_desc">Scan Anvil region files (.mca) and remove low-inhabited chunks to reclaim storage space.</string>
+    <string name="wl_chunk_threshold">Inhabited threshold</string>
+    <string name="wl_chunk_preset_0">Uninhabited (0s)</string>
+    <string name="wl_chunk_preset_10s">&lt; 10s (200t)</string>
+    <string name="wl_chunk_preset_1m">&lt; 1m (1200t)</string>
+    <string name="wl_chunk_preset_5m">&lt; 5m (6000t)</string>
+    <string name="wl_chunk_backup_before">Backup world before pruning</string>
+    <string name="wl_chunk_scan_btn">Scan preview</string>
+    <string name="wl_chunk_run_btn">Prune now</string>
+    <string name="wl_chunk_scanning">Scanning region files…</string>
+    <string name="wl_chunk_backing_up">Backing up world…</string>
+    <string name="wl_chunk_pruning">Compacting region files…</string>
+    <string name="wl_chunk_stop_first">Stop the server before pruning chunks</string>
+    <string name="wl_chunk_failed">Chunk optimization failed</string>
+    <string name="wl_chunk_preview_summary">Scanned %1$d regions (%2$d chunks): %3$d prunable chunks, %4$d empty regions, ~%5$s reclaimable.</string>
+    <string name="wl_chunk_done_msg">Pruned %1$d chunks, reclaimed %2$s</string>
+    <string name="auto_standby_title">Low-power standby auto-wake</string>
+    <string name="auto_standby_hint">Keep a lightweight listener on the server port after shutdown; wakes the server automatically when players ping or join.</string>
+    <string name="auto_standby_listening">Standby active on port %1$d</string>
+    <string name="notif_title_standby">Minexa Standby Listening</string>
+    <string name="notif_text_standby">Listening on port %1$d · Auto-wakes on player ping</string>
 </resources>

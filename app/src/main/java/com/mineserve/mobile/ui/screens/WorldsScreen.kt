@@ -26,15 +26,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
 import com.mineserve.mobile.server.BdsWorldGen
+import com.mineserve.mobile.server.ChunkOptimizer
 import com.mineserve.mobile.server.JavaWorldGen
 import com.mineserve.mobile.server.WorldGenLedger
 import com.mineserve.mobile.server.WorldManager
@@ -69,8 +74,10 @@ import com.mineserve.mobile.server.Worlds
 import com.mineserve.mobile.ui.BackBar
 import com.mineserve.mobile.ui.LoadingHint
 import com.mineserve.mobile.ui.McCard
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
+import com.mineserve.mobile.ui.vm.ChunkOptimizeUiState
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.McIcon
@@ -112,6 +119,8 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
     var showCreate by remember { mutableStateOf(false) }
     var pendingRename by remember { mutableStateOf<Worlds.WorldInfo?>(null) }
     var pendingDimReset by remember { mutableStateOf<String?>(null) }
+    var pendingChunkOptimize by remember { mutableStateOf<Worlds.WorldInfo?>(null) }
+    val chunkOptimizeState by vm.chunkOptimizeState.collectAsState()
 
     // 键必须是 isBootstrapped：loadWorlds() 在未部署时直接 return，用 Unit 作键的话
     // 之后 isBootstrapped 变 true 也不会重跑，世界列表会一直空着。
@@ -223,7 +232,11 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
                                     exportLauncher.launch("${context.getString(R.string.wl_export_prefix)}_${world.name}.zip")
                                 },
                                 onReset = { pendingReset = world },
-                                onRename = { pendingRename = world }
+                                onRename = { pendingRename = world },
+                                onOptimizeChunks = {
+                                    vm.clearChunkOptimizeState()
+                                    pendingChunkOptimize = world
+                                }
                                 )
                             }
                         }
@@ -299,6 +312,23 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
             },
             dismissButton = {
                 TextButton(onClick = { pendingDimReset = null }) { Text(stringResource(R.string.s402)) }
+            }
+        )
+    }
+
+    pendingChunkOptimize?.let { world ->
+        ChunkOptimizeDialog(
+            worldName = world.name,
+            state = chunkOptimizeState,
+            onDismiss = {
+                if (!chunkOptimizeState.busy) {
+                    vm.clearChunkOptimizeState()
+                    pendingChunkOptimize = null
+                }
+            },
+            onScan = { threshold -> vm.previewChunkOptimize(world.name, threshold) },
+            onExecute = { threshold, backupFirst ->
+                vm.executeChunkOptimize(world.name, threshold, backupFirst)
             }
         )
     }
@@ -721,7 +751,8 @@ private fun WorldRow(
     onActivate: () -> Unit,
     onExport: () -> Unit,
     onReset: () -> Unit,
-    onRename: () -> Unit
+    onRename: () -> Unit,
+    onOptimizeChunks: () -> Unit
 ) {
     val kindLabel = when (world.kind) {
         Worlds.Kind.Java -> "Java"
@@ -782,6 +813,7 @@ private fun WorldRow(
             // 重命名要同步 level.dat 的 LevelName，目前只对 Java 世界实现（基岩版需要小端 NBT）
             if (java) {
                 SmallAction(icon = Icons.Outlined.DriveFileRenameOutline, label = stringResource(R.string.wl_rename), onClick = onRename)
+                SmallAction(icon = Icons.Outlined.CleaningServices, label = stringResource(R.string.wl_chunk_optimize), onClick = onOptimizeChunks)
             }
             SmallAction(icon = Icons.Outlined.DeleteOutline, label = stringResource(R.string.wl_reset), tint = Coral, onClick = onReset)
         }
@@ -831,3 +863,104 @@ private fun queryDisplayName(context: Context, uri: Uri): String? = try {
 private fun stripZipExt(context: Context, name: String): String =
     name.removeSuffix(".zip").removeSuffix(".ZIP")
         .ifBlank { context.getString(R.string.wl_import_default_name) }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChunkOptimizeDialog(
+    worldName: String,
+    state: ChunkOptimizeUiState,
+    onDismiss: () -> Unit,
+    onScan: (Long) -> Unit,
+    onExecute: (Long, Boolean) -> Unit
+) {
+    var selectedTicks by remember { mutableLongStateOf(ChunkOptimizer.PrunePreset.UNDER_10_SEC.ticks) }
+    var backupFirst by remember { mutableStateOf(true) }
+    val presets = listOf(
+        ChunkOptimizer.PrunePreset.UNINHABITED.ticks to stringResource(R.string.wl_chunk_preset_0),
+        ChunkOptimizer.PrunePreset.UNDER_10_SEC.ticks to stringResource(R.string.wl_chunk_preset_10s),
+        ChunkOptimizer.PrunePreset.UNDER_1_MIN.ticks to stringResource(R.string.wl_chunk_preset_1m),
+        ChunkOptimizer.PrunePreset.UNDER_5_MIN.ticks to stringResource(R.string.wl_chunk_preset_5m)
+    )
+
+    AppDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.wl_chunk_title, worldName)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.wl_chunk_desc), fontSize = 12.sp, color = Muted)
+                Text(stringResource(R.string.wl_chunk_threshold), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    presets.forEach { (ticks, label) ->
+                        FilterChip(
+                            selected = selectedTicks == ticks,
+                            enabled = !state.busy,
+                            onClick = { selectedTicks = ticks },
+                            label = { Text(label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        stringResource(R.string.wl_chunk_backup_before),
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    McSwitch(
+                        checked = backupFirst,
+                        onCheckedChange = { if (!state.busy) backupFirst = it }
+                    )
+                }
+                if (state.busy) {
+                    LinearProgressIndicator(
+                        progress = { (state.progressPercent.coerceIn(0, 100)) / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (state.progressText.isNotBlank()) {
+                        Text(state.progressText, fontSize = 11.sp, color = Muted, maxLines = 1)
+                    }
+                }
+                val activeResult = state.completed ?: state.preview
+                if (activeResult != null) {
+                    val savedMb = String.format(java.util.Locale.US, "%.2f MB", activeResult.savedBytes / (1024.0 * 1024.0))
+                    Text(
+                        stringResource(
+                            R.string.wl_chunk_preview_summary,
+                            activeResult.scannedRegions,
+                            activeResult.scannedChunks,
+                            activeResult.prunedChunks,
+                            activeResult.deletedRegions,
+                            savedMb
+                        ),
+                        fontSize = 12.sp,
+                        color = Indigo,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    enabled = !state.busy,
+                    onClick = { onScan(selectedTicks) }
+                ) {
+                    Text(stringResource(R.string.wl_chunk_scan_btn), fontSize = 12.sp)
+                }
+                Button(
+                    enabled = !state.busy,
+                    onClick = { onExecute(selectedTicks, backupFirst) }
+                ) {
+                    Text(stringResource(R.string.wl_chunk_run_btn), fontSize = 12.sp)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !state.busy, onClick = onDismiss) {
+                Text(stringResource(R.string.s402))
+            }
+        }
+    )
+}

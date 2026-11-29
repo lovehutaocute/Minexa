@@ -25,9 +25,13 @@ import com.mineserve.mobile.data.ServerStorage
 import com.mineserve.mobile.data.StepState
 import com.mineserve.mobile.data.StepStatus
 import com.mineserve.mobile.server.SessionLogReader
+import com.mineserve.mobile.ui.terminal.TerminalBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -276,6 +280,97 @@ class TermuxRuntime(context: Context) {
 
     val consoleFlow: SharedFlow<String> get() = executor.consoleFlow
 
+    /** Minecraft 控制台的交互式 VT100 屏幕缓冲（供新版终端页渲染彩色与光标）。 */
+    val mcTerminalBuffer = TerminalBuffer(initialCols = 80, initialRows = 24)
+    private val _mcTerminalVersion = MutableStateFlow(0L)
+    val mcTerminalVersion: StateFlow<Long> = _mcTerminalVersion.asStateFlow()
+    @Volatile private var mcTerminalCols = 80
+    @Volatile private var mcTerminalRows = 24
+
+    fun sendMcRawBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        val proc = mcProcess
+        if (proc is PtyProcess) {
+            return runCatching {
+                proc.writeRaw(bytes)
+                true
+            }.getOrDefault(false)
+        }
+        return runCatching {
+            mcStdin?.let { out ->
+                synchronized(out) {
+                    out.write(bytes)
+                    out.flush()
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    fun resizeMcTerminal(cols: Int, rows: Int) {
+        val c = cols.coerceAtLeast(20)
+        val r = rows.coerceAtLeast(6)
+        mcTerminalCols = c
+        mcTerminalRows = r
+        mcTerminalBuffer.resize(c, r)
+        (mcProcess as? PtyProcess)?.resize(c, r)
+        _mcTerminalVersion.value = mcTerminalBuffer.version
+    }
+
+    fun clearMcTerminal() {
+        mcTerminalBuffer.clear()
+        _mcTerminalVersion.value = mcTerminalBuffer.version
+    }
+
+    /** 为 Termux 标签页拉起持久交互式 PTY Shell（bash -i，失败回退 /system/bin/sh -i）。 */
+    fun startInteractiveShell(
+        cols: Int,
+        rows: Int,
+        onRawBytes: (ByteArray, Int) -> Unit,
+        onExit: (Int) -> Unit
+    ): PtyProcess? {
+        if (!PtyNative.isAvailable()) return null
+        val prefix = installer.rootDir.absolutePath
+        val homeDir = File(installer.rootDir, "home").apply { mkdirs() }
+        val bash = File(installer.rootDir, "bin/bash")
+        val bashRc = File(homeDir, ".bashrc")
+        val shellCmd = if (bash.isFile && bash.canExecute()) {
+            listOf(
+                bash.absolutePath,
+                "--noprofile",
+                "--rcfile",
+                if (bashRc.isFile) bashRc.absolutePath else "/dev/null",
+                "-i"
+            )
+        } else {
+            listOf("/system/bin/sh", "-i")
+        }
+        val env = LinkedHashMap(executor.termuxEnv())
+        env["PS1"] = "\\[\\e[32m\\]minexa\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ "
+        val proc = runCatching {
+            PtyProcess.start(shellCmd, env, homeDir, cols.coerceAtLeast(20), rows.coerceAtLeast(6))
+        }.getOrNull() ?: return null
+
+        Thread({
+            val buf = ByteArray(4096)
+            val input = proc.inputStream
+            runCatching {
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    onRawBytes(buf, read)
+                }
+            }
+        }, "termux-pty-reader").start()
+
+        Thread({
+            val code = runCatching { proc.waitFor() }.getOrElse { 1 }
+            proc.closeMaster()
+            onExit(code)
+        }, "termux-pty-watch").start()
+        return proc
+    }
+
     /**
      * 应用侧日志文件（`home/logs/mineserve.log`）。
      *
@@ -496,6 +591,8 @@ class TermuxRuntime(context: Context) {
     /** 向 consoleFlow 推送一条日志，并异步落盘到 mineserve.log */
     fun emitLog(line: String) {
         executor.emit(line)
+        mcTerminalBuffer.feedText(line + "\r\n")
+        _mcTerminalVersion.value = mcTerminalBuffer.version
         // 落盘是「尽力而为」：任何异常都不能影响主流程
         runCatching { persistAppLog(line) }
         // 同时写进「本次启动」的会话捕获文件。只在 consoleFlow / mineserve.log 里留痕是不够的：
@@ -2436,24 +2533,46 @@ class TermuxRuntime(context: Context) {
             ?: return CommandExecutor.ExecResult(127, "无法解析 Pojav JRE 目录")
         val jvmLib = File(jvmHome, "lib")
         val jvmTmp = serverTmpDirFor(serverDir).apply { mkdirs() }
-        val quote = fun(value: String) = "'" + value.replace("'", "'\\''") + "'"
-        val argStr = args.joinToString(" ") { quote(it) }
-        val command = "exec ${quote(javaBin.absolutePath)} " +
-            "-Djava.io.tmpdir=${quote(jvmTmp.absolutePath)} $argStr"
-        val pb = ProcessBuilder("/system/bin/sh", "-c", command).apply {
-            redirectErrorStream(true)
-            redirectInput(File("/dev/null"))
-            directory(serverDir)
-            environment().apply {
-                put("PATH", "${javaBin.parent}:/system/bin:/system/xbin")
-                put("LD_LIBRARY_PATH", listOf(
-                    jvmLib.absolutePath,
-                    File(jvmLib, "server").absolutePath,
-                    "/system/lib64"
-                ).joinToString(":"))
-                put("JAVA_HOME", jvmHome.absolutePath)
-                put("TMPDIR", jvmTmp.absolutePath)
-                put("HOME", serverDir.absolutePath)
+        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
+        val pb = if (launcherBin != null) {
+            val spec = FclLaunchSpecBuilder.build(
+                launcherBinary = launcherBin,
+                jvmHome = jvmHome,
+                nativeLibDir = bundledLibDir!!,
+                serverDir = serverDir,
+                tmpDir = jvmTmp,
+                jvmArgs = args,
+                baseEnv = System.getenv(),
+                timeZoneId = systemTimeZoneId()
+            )
+            emitLog("[install] 使用 liblaunch.so 启动 Pojav JRE")
+            ProcessBuilder(spec.argv).apply {
+                redirectErrorStream(true)
+                redirectInput(File("/dev/null"))
+                directory(serverDir)
+                environment().clear()
+                environment().putAll(spec.env)
+            }
+        } else {
+            val quote = fun(value: String) = "'" + value.replace("'", "'\\''") + "'"
+            val argStr = args.joinToString(" ") { quote(it) }
+            val command = "exec ${quote(javaBin.absolutePath)} " +
+                "-Djava.io.tmpdir=${quote(jvmTmp.absolutePath)} $argStr"
+            ProcessBuilder("/system/bin/sh", "-c", command).apply {
+                redirectErrorStream(true)
+                redirectInput(File("/dev/null"))
+                directory(serverDir)
+                environment().apply {
+                    put("PATH", "${javaBin.parent}:/system/bin:/system/xbin")
+                    put("LD_LIBRARY_PATH", listOf(
+                        jvmLib.absolutePath,
+                        File(jvmLib, "server").absolutePath,
+                        "/system/lib64"
+                    ).joinToString(":"))
+                    put("JAVA_HOME", jvmHome.absolutePath)
+                    put("TMPDIR", jvmTmp.absolutePath)
+                    put("HOME", serverDir.absolutePath)
+                }
             }
         }
         val process = try {
@@ -4792,6 +4911,40 @@ class TermuxRuntime(context: Context) {
      * @param javaVersion 来宾里要使用的 Java 版本
      * @param javaVendor 来源；Termux+Java8 与 Proot 都走来宾链路
      */
+    private fun launchManagedServerProcess(
+        label: String,
+        command: List<String>,
+        env: Map<String, String>,
+        serverDir: File,
+        logFile: File,
+        pidProbePrefix: String? = null,
+        watchBdsQuitGuard: Boolean = false,
+        captureNativeAbort: Boolean = false,
+        onExit: (Int) -> Unit
+    ): Process = ServerProcessRunner.startAndMonitor(
+        ServerProcessRunner.LaunchRequest(
+            label = label,
+            command = command,
+            env = env,
+            workingDir = serverDir,
+            logFile = logFile,
+            pidProbePrefix = pidProbePrefix,
+            cols = mcTerminalCols,
+            rows = mcTerminalRows,
+            watchBdsQuitGuard = watchBdsQuitGuard,
+            sessionLogLock = sessionLogLock,
+            trackProcess = ::trackMcProcess,
+            clearIfCurrent = ::clearMcProcessIfCurrent,
+            onRawBytes = { bytes, len ->
+                mcTerminalBuffer.feedBytes(bytes, len)
+                _mcTerminalVersion.value = mcTerminalBuffer.version
+            },
+            onLine = { line -> executor.emit(line) },
+            onAbortCheck = if (captureNativeAbort) ::captureNativeAbortIfNeeded else null,
+            onExit = onExit
+        )
+    )
+
     private fun startMcInProot(
         javaVersion: JavaVersion,
         javaVendor: JavaVendor,
@@ -4912,16 +5065,6 @@ class TermuxRuntime(context: Context) {
             ),
             timeZoneId = systemTimeZoneId(),
         )
-        val process = ProcessBuilder(
-            "/system/bin/sh", "-c",
-            ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { shellQuote(it) }
-        ).apply {
-            redirectErrorStream(true)
-            directory(serverDir)
-            environment().putAll(executor.termuxEnv())
-            environment()["PROOT_TMP_DIR"] = prootTmp.absolutePath
-            environment()["TMPDIR"] = prootTmp.absolutePath
-        }.start()
         emitLog("[startMc] ${profile.displayName} PRoot 临时目录: ${prootTmp.absolutePath}")
         Log.i(TAG, "startMc ${profile.displayName} command: $command")
         assertLaunchCommandComplete(command, "startMcInProot")
@@ -4933,43 +5076,26 @@ class TermuxRuntime(context: Context) {
         }
         emitLog("[startMc] java 路径: ${profile.displayName} → $javaBin")
         emitLog("[startMc] 正在启动 ${profile.displayName} 服务端...")
-        trackMcProcess(process, serverDir)
-        Thread({
-            // writer 必须声明在 try 之外：原先把声明放在 try 里，catch 分支拿不到它，
-            // readLine() 一抛 IOException（进程被强杀）就漏掉一个 FileOutputStream 与一条管道，
-            // 反复崩溃重启会把 FD 耗光。
-            var writer: java.io.BufferedWriter? = null
-            try {
-                writer = java.io.BufferedWriter(java.io.OutputStreamWriter(
-                    java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
-                val reader = process.inputStream.bufferedReader()
-                var line = reader.readLine()
-                var lineCount = 0
-                var lastFlushAt = System.currentTimeMillis()
-                while (line != null) {
-                    executor.emit(line)
-                    writer.appendLine(line)
-                    if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        writer.flush(); lineCount = 0; lastFlushAt = System.currentTimeMillis()
-                    }
-                    line = reader.readLine()
-                }
-                writer.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "${profile.distro.displayName} stdout reader error: ${e.message}")
-            } finally {
-                runCatching { writer?.close() }
+        val env = LinkedHashMap(executor.termuxEnv()).apply {
+            put("PROOT_TMP_DIR", prootTmp.absolutePath)
+            put("TMPDIR", prootTmp.absolutePath)
+        }
+        return launchManagedServerProcess(
+            label = "mc-ubuntu",
+            command = listOf(
+                "/system/bin/sh",
+                "-c",
+                ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { shellQuote(it) }
+            ),
+            env = env,
+            serverDir = serverDir,
+            logFile = logFile,
+            onExit = { code ->
+                Log.w(TAG, "${profile.displayName} MC process exited code=$code")
+                emitLog("[startMc] ${profile.displayName} 服务端已退出 (exit=$code)")
+                onExit(code)
             }
-        }, "mc-ubuntu-stdout-reader").start()
-        Thread({
-            val code = process.waitFor()
-            // 这条以前硬编码「Java 8」——泛化到多版本后照样打，用户看到
-            // 「Java 17 正在启动」紧接着「Java 8 服务端已退出」会以为跑错了 JVM。
-            Log.w(TAG, "${profile.displayName} MC process exited code=$code")
-            emitLog("[startMc] ${profile.displayName} 服务端已退出 (exit=$code)")
-            if (clearMcProcessIfCurrent(process)) onExit(code)
-        }, "mc-ubuntu-watch").start()
-        return process
+        )
     }
 
     private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
@@ -5416,6 +5542,47 @@ class TermuxRuntime(context: Context) {
             baseJvmProperties(maxHeapMb) +
             "-Xmx${maxHeapMb}m " + (launchArgs ?: "-jar $jarPath") + if (appendNogui) " nogui" else ""
 
+        val launcherBin = if (javaVendor == JavaVendor.Fcl) {
+            FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
+        } else null
+
+        if (launcherBin != null) {
+            val fclHome = File(javaPath).parentFile?.parentFile
+                ?: throw RuntimeException("无法解析 Pojav JRE 根目录: $javaPath")
+            val rawTokens = buildList {
+                if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
+                addAll(JvmArgfileExpander.splitCommandTokens(baseJvmProperties(maxHeapMb)))
+                add("-Xmx${maxHeapMb}m")
+                val tail = launchArgs ?: "-jar $jarPath"
+                addAll(JvmArgfileExpander.splitCommandTokens(tail))
+                if (appendNogui) add("nogui")
+            }
+            val spec = FclLaunchSpecBuilder.build(
+                launcherBinary = launcherBin,
+                jvmHome = fclHome,
+                nativeLibDir = bundledLibDir!!,
+                serverDir = serverDir,
+                tmpDir = jvmTmpDir,
+                jvmArgs = rawTokens,
+                baseEnv = executor.termuxEnv(),
+                timeZoneId = systemTimeZoneId()
+            )
+            val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=FclLibLaunch " +
+                "java=${launcherBin.name} jre=${fclHome.name} heaptagfix=内置mallopt"
+            lastLaunchEnvSummary = envSummary
+            emitLog(envSummary)
+            Log.i(TAG, envSummary)
+            return launchManagedServerProcess(
+                label = "mc-fcl",
+                command = spec.argv,
+                env = spec.env,
+                serverDir = serverDir,
+                logFile = logFile,
+                captureNativeAbort = true,
+                onExit = onExit
+            )
+        }
+
         val preloads = preloadLibs(jvmFlavor, javaVendor)
         val heapTagInjected = preloads.any { it.endsWith(HEAP_TAG_FIX_LIB) }
         // 这一行是「134 / 堆标签」类崩溃的唯一判据来源：报告里看得见注入结果，
@@ -5430,71 +5597,16 @@ class TermuxRuntime(context: Context) {
         Log.i(TAG, "startMc command: $javaCmd")
         assertLaunchCommandComplete(javaCmd, "startMc")
 
-        val pb = ProcessBuilder("/system/bin/sh", "-c", javaCmd).apply {
-            redirectErrorStream(true)
-            directory(serverDir)
-            // 环境变量
-            environment().putAll(executor.termuxEnv())
-        }
-        val process = pb.start()
-        trackMcProcess(process, serverDir)
-        // java 进程的真实 pid，由 stdout 首行的 pid 探针回填（0 = 还没拿到）
-        val mcPid = java.util.concurrent.atomic.AtomicInteger(0)
-
-        // 后台线程读取 stdout，推送到 consoleFlow 并写入日志文件
-        Thread({
-            // writer 必须声明在 try 之外：原先把声明放在 try 里，catch 分支拿不到它，
-            // readLine() 一抛 IOException（进程被强杀）就漏掉一个 FileOutputStream 与一条管道，
-            // 反复崩溃重启会把 FD 耗光。
-            var writer: java.io.BufferedWriter? = null
-            try {
-                val sink = java.io.BufferedWriter(java.io.OutputStreamWriter(
-                    java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
-                writer = sink
-                val reader = process.inputStream.bufferedReader()
-                var line = reader.readLine()
-                var lineCount = 0
-                var lastFlushAt = System.currentTimeMillis()
-                while (line != null) {
-                    // pid 探针是给崩溃诊断用的内部行，不能当服务端输出塞给控制台/日志：
-                    // 用户在 latest.log 里看到一行 MINEXA_PID=… 只会以为出了新 bug。
-                    if (line.startsWith(MC_PID_PROBE_PREFIX)) {
-                        line.removePrefix(MC_PID_PROBE_PREFIX).trim().toIntOrNull()
-                            ?.let { mcPid.set(it) }
-                        line = reader.readLine()
-                        continue
-                    }
-                    executor.emit(line)
-                    // 与 [appendToSessionLog] 抢同一个文件，必须互斥，否则会写出半截行。
-                    synchronized(sessionLogLock) { sink.appendLine(line) }
-                    // 每 20 行或 500ms 刷一次：原来只在 50 行整数倍时 flush，
-                    // 慢速输出（如 BDS 每分钟一条在线数）会一直卡在缓冲区里，
-                    // 日志文件比界面晚十几分钟才落盘（真机实测）。
-                    if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        synchronized(sessionLogLock) { sink.flush() }
-                        lineCount = 0; lastFlushAt = System.currentTimeMillis()
-                    }
-                    line = reader.readLine()
-                }
-                synchronized(sessionLogLock) { sink.flush() }
-            } catch (e: Exception) {
-                Log.w(TAG, "mc stdout reader error: ${e.message}")
-            } finally {
-                runCatching { writer?.close() }
-            }
-        }, "mc-stdout-reader").start()
-
-        // 后台线程等待进程退出
-        Thread({
-            val code = process.waitFor()
-            Log.w(TAG, "MC process exited code=$code")
-            // native 信号退出（134/139…）不会留 Java 栈，abort message 只在 logcat 里，
-            // 而且 logd 的环形缓冲会很快把它冲掉 ⇒ 必须在 waitFor 之后、进程被回收之前抢下来。
-            captureNativeAbortIfNeeded(mcPid.get(), code)
-            if (clearMcProcessIfCurrent(process)) onExit(code)
-        }, "mc-watch").start()
-
-        return process
+        return launchManagedServerProcess(
+            label = "mc",
+            command = listOf("/system/bin/sh", "-c", javaCmd),
+            env = executor.termuxEnv(),
+            serverDir = serverDir,
+            logFile = logFile,
+            pidProbePrefix = MC_PID_PROBE_PREFIX,
+            captureNativeAbort = true,
+            onExit = onExit
+        )
     }
 
     // ── native 异常退出的证据采集 ─────────────────────────────────
@@ -5613,49 +5725,15 @@ class TermuxRuntime(context: Context) {
             "cd '$serverDir' && exec '$phpBinaryPath' '${File(pharPath).name}' --no-wizard"
 
         Log.i(TAG, "startPhp command: $phpCmd")
-        val pb = ProcessBuilder("/system/bin/sh", "-c", phpCmd).apply {
-            redirectErrorStream(true)
-            directory(serverDir)
-            environment().putAll(executor.termuxEnv())
-            environment()["PHPRC"] = phpIniPath
-        }
-        val process = pb.start()
-        trackMcProcess(process, serverDir)
-
-        Thread({
-            // writer 必须声明在 try 之外：原先把声明放在 try 里，catch 分支拿不到它，
-            // readLine() 一抛 IOException（进程被强杀）就漏掉一个 FileOutputStream 与一条管道，
-            // 反复崩溃重启会把 FD 耗光。
-            var writer: java.io.BufferedWriter? = null
-            try {
-                writer = java.io.BufferedWriter(java.io.OutputStreamWriter(
-                    java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
-                val reader = process.inputStream.bufferedReader()
-                var line = reader.readLine()
-                var lineCount = 0
-                var lastFlushAt = System.currentTimeMillis()
-                while (line != null) {
-                    executor.emit(line)
-                    writer.appendLine(line)
-                    if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        writer.flush(); lineCount = 0; lastFlushAt = System.currentTimeMillis()
-                    }
-                    line = reader.readLine()
-                }
-                writer.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "mc stdout reader error: ${e.message}")
-            } finally {
-                runCatching { writer?.close() }
-            }
-        }, "mc-stdout-reader").start()
-
-        Thread({
-            val code = process.waitFor()
-            Log.w(TAG, "MC process exited code=$code")
-            if (clearMcProcessIfCurrent(process)) onExit(code)
-        }, "mc-watch").start()
-        return process
+        val env = LinkedHashMap(executor.termuxEnv()).apply { put("PHPRC", phpIniPath) }
+        return launchManagedServerProcess(
+            label = "php",
+            command = listOf("/system/bin/sh", "-c", phpCmd),
+            env = env,
+            serverDir = serverDir,
+            logFile = logFile,
+            onExit = onExit
+        )
     }
 
     /**
@@ -5705,45 +5783,14 @@ class TermuxRuntime(context: Context) {
             "cd '${serverDir.absolutePath}' && exec './${entry.name}'"
 
         Log.i(TAG, "startBds command: $cmd")
-        val pb = ProcessBuilder("/system/bin/sh", "-c", cmd).apply {
-            redirectErrorStream(true)
-            directory(serverDir)
-            environment()["LD_LIBRARY_PATH"] = serverDir.absolutePath
-        }
-        val process = pb.start()
-        trackMcProcess(process, serverDir)
-
-        Thread({
-            var writer: java.io.BufferedWriter? = null
-            try {
-                writer = java.io.BufferedWriter(java.io.OutputStreamWriter(
-                    java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
-                val reader = process.inputStream.bufferedReader()
-                var line = reader.readLine()
-                var lineCount = 0
-                var lastFlushAt = System.currentTimeMillis()
-                while (line != null) {
-                    executor.emit(line)
-                    writer.appendLine(line)
-                    if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        writer.flush(); lineCount = 0; lastFlushAt = System.currentTimeMillis()
-                    }
-                    line = reader.readLine()
-                }
-                writer.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "bds stdout reader error: ${e.message}")
-            } finally {
-                runCatching { writer?.close() }
-            }
-        }, "bds-stdout-reader").start()
-
-        Thread({
-            val code = process.waitFor()
-            Log.w(TAG, "BDS process exited code=$code")
-            if (clearMcProcessIfCurrent(process)) onExit(code)
-        }, "bds-watch").start()
-        return process
+        return launchManagedServerProcess(
+            label = "bds",
+            command = listOf("/system/bin/sh", "-c", cmd),
+            env = mapOf("LD_LIBRARY_PATH" to serverDir.absolutePath),
+            serverDir = serverDir,
+            logFile = logFile,
+            onExit = onExit
+        )
     }
 
     // ── BDS：box64 转译路径（官方 x86_64 发行版） ────────────────
@@ -6037,57 +6084,27 @@ class TermuxRuntime(context: Context) {
             ),
             timeZoneId = systemTimeZoneId(),
         )
-        val process = ProcessBuilder(
-            "/system/bin/sh", "-c",
-            ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { shellQuote(it) }
-        ).apply {
-            redirectErrorStream(true)
-            directory(serverDir)
-            environment().putAll(executor.termuxEnv())
-            environment()["PROOT_TMP_DIR"] = prootTmp.absolutePath
-            environment()["TMPDIR"] = prootTmp.absolutePath
-        }.start()
-        // BDS 没有 -jar / -cp，只是「cd 到服务器目录后 exec 一个可执行文件」，
-        // 所以关掉「能看出启动哪个服务端」的那条检查，其余（exec 前缀、不被截断）照旧。
         assertLaunchCommandComplete(command, "startBdsViaBox64", requireLauncherMarker = false)
         Log.i(TAG, "startBdsViaBox64 command: $command")
         emitLog("[bds] 正在以 box64 转译启动 BDS ${version}（首次启动较慢，转译执行性能低于原生）")
-        // box64 在 preload 阶段会对个别可选库打印 "Error: Loading needed libs in elf ..."，
-        // 只要后面出现 "Starting Server" 就是正常启动（这句话曾让用户以为启动失败）。
         emitLog("[bds] 若见到 box64 的 Loading needed libs 提示可忽略，以出现 Starting Server 为准")
-        trackMcProcess(process, serverDir)
-
-        Thread({
-            var writer: java.io.BufferedWriter? = null
-            try {
-                writer = java.io.BufferedWriter(java.io.OutputStreamWriter(
-                    java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
-                val reader = process.inputStream.bufferedReader()
-                var line = reader.readLine()
-                var lineCount = 0
-                var lastFlushAt = System.currentTimeMillis()
-                while (line != null) {
-                    executor.emit(line)
-                    writer.appendLine(line)
-                    if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        writer.flush(); lineCount = 0; lastFlushAt = System.currentTimeMillis()
-                    }
-                    line = reader.readLine()
-                }
-                writer.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "bds(box64) stdout reader error: ${e.message}")
-            } finally {
-                runCatching { writer?.close() }
-            }
-        }, "bds-box64-stdout-reader").start()
-
-        Thread({
-            val code = process.waitFor()
-            Log.w(TAG, "BDS(box64) process exited code=$code")
-            if (clearMcProcessIfCurrent(process)) onExit(code)
-        }, "bds-box64-watch").start()
-        return process
+        val env = LinkedHashMap(executor.termuxEnv()).apply {
+            put("PROOT_TMP_DIR", prootTmp.absolutePath)
+            put("TMPDIR", prootTmp.absolutePath)
+        }
+        return launchManagedServerProcess(
+            label = "bds-box64",
+            command = listOf(
+                "/system/bin/sh",
+                "-c",
+                ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { shellQuote(it) }
+            ),
+            env = env,
+            serverDir = serverDir,
+            logFile = logFile,
+            watchBdsQuitGuard = true,
+            onExit = onExit
+        )
     }
 
     // ── BDS 网络自检（在线模式排障） ──────────────────────────────
@@ -6324,70 +6341,15 @@ class TermuxRuntime(context: Context) {
             requireLauncherMarker = false
         )
         emitLog("[startMc] 自定义启动命令: $command")
-
-        val pb = ProcessBuilder("/system/bin/sh", "-c", fullCmd).apply {
-            redirectErrorStream(true)
-            directory(serverDir)
-            environment().putAll(executor.termuxEnv())
-        }
-        val process = pb.start()
-        trackMcProcess(process, serverDir)
-
-        Thread({
-            // writer 必须声明在 try 之外：原先把声明放在 try 里，catch 分支拿不到它，
-            // readLine() 一抛 IOException（进程被强杀）就漏掉一个 FileOutputStream 与一条管道，
-            // 反复崩溃重启会把 FD 耗光。
-            var writer: java.io.BufferedWriter? = null
-            try {
-                writer = java.io.BufferedWriter(java.io.OutputStreamWriter(
-                    java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
-                val reader = process.inputStream.bufferedReader()
-                var line = reader.readLine()
-                var lineCount = 0
-                var lastFlushAt = System.currentTimeMillis()
-                var quitGuardArmed = false
-                while (line != null) {
-                    executor.emit(line)
-                    writer.appendLine(line)
-
-                    // BDS 打完 "Quit correctly" 就 exit(0)。个别设备上 proot/box64 的
-                    // 回收会卡住，进程挂着不退 —— 表现为服务端明明停了、UI 永远停在
-                    // "启动中"（等 300s 超时）。这里兜一手：8 秒还活着就强制收尾。
-                    if (!quitGuardArmed && line.contains("Quit correctly", ignoreCase = true)) {
-                        quitGuardArmed = true
-                        executor.emit("[bds] 服务端已正常退出")
-                        Thread({
-                            try {
-                                Thread.sleep(8000)
-                            } catch (e: InterruptedException) {
-                                return@Thread
-                            }
-                            if (process.isAlive) {
-                                runCatching { executor.emit("[bds] 进程未自行退出，已强制结束") }
-                                runCatching { process.destroy() }
-                            }
-                        }, "bds-quit-guard").start()
-                    }
-                    if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        writer.flush(); lineCount = 0; lastFlushAt = System.currentTimeMillis()
-                    }
-                    line = reader.readLine()
-                }
-                writer.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "mc stdout reader error: ${e.message}")
-            } finally {
-                runCatching { writer?.close() }
-            }
-        }, "mc-stdout-reader").start()
-
-        Thread({
-            val code = process.waitFor()
-            Log.w(TAG, "MC process exited code=$code")
-            if (clearMcProcessIfCurrent(process)) onExit(code)
-        }, "mc-watch").start()
-
-        return process
+        return launchManagedServerProcess(
+            label = "mc-custom",
+            command = listOf("/system/bin/sh", "-c", fullCmd),
+            env = executor.termuxEnv(),
+            serverDir = serverDir,
+            logFile = logFile,
+            watchBdsQuitGuard = true,
+            onExit = onExit
+        )
     }
 
     /**
@@ -6925,6 +6887,7 @@ class TermuxRuntime(context: Context) {
     private data class ProcEntry(val pid: Int, val parentPid: Int, val comm: String, val cmdline: String)
 
     private fun processPid(process: Process): Int? = runCatching {
+        if (process is PtyProcess) return process.pid
         (process.javaClass.getMethod("pid").invoke(process) as? Long)?.toInt()
     }.getOrNull()
 

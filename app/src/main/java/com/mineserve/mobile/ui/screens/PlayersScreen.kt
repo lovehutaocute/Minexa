@@ -215,6 +215,7 @@ fun PlayersScreen(
             // 之前写成 Row + HeaderBlock + IconButton，HeaderBlock 无 trailing 时只剩状态栏那么高，
             // 40dp 的按钮在这一行里垂直居中就往上下各溢出十几个 dp，上半截被状态栏吃掉、点不动。
             PageTopBar(
+                reserveBackSlot = true,
                 trailing = {
                     IconButton(
                         onClick = { showHistory = true },

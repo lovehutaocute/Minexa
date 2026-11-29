@@ -33,3 +33,17 @@ target_link_options(frpcloader PRIVATE -fPIE -pie -Wl,-z,max-page-size=16384)
 
 # dl：dlopen/dlsym/dlerror；log：__android_log_print（便于用 logcat 排查启动失败）。
 target_link_libraries(frpcloader dl log)
+
+# ─── libminexapty.so ─── JNI 原生伪终端与进程组信号桥接 ──────────────────────
+add_library(minexapty SHARED pty_bridge.c)
+target_link_libraries(minexapty log)
+
+# ─── liblaunch.so ─── PIE JVM 启动器（dlopen FCL JRE 的 libjli.so） ──────────
+add_executable(launch jvm_launcher.c)
+set_target_properties(launch PROPERTIES
+        PREFIX "lib"
+        SUFFIX ".so"
+        OUTPUT_NAME "launch")
+target_compile_options(launch PRIVATE -fPIE)
+target_link_options(launch PRIVATE -fPIE -pie -Wl,-z,max-page-size=16384)
+target_link_libraries(launch dl log)
