@@ -1,5 +1,27 @@
 # 更新日志
 
+## 1.5.6（versionCode 67）
+
+修复了一些已知问题。
+
+- **崩溃报告看不到启动诊断**：会话日志文件过去只由服务端子进程 stdout 写入，`emitLog`
+  打的 `[startMc]` / `[ca]` 等归因行只进 consoleFlow 与 `mineserve.log`，导致
+  「Java 证书库」这类崩溃在报告里只剩一串 java 输出、无法判断兜底有没有生效。
+  现在 `emitLog` 同步追加进会话切片（与 stdout reader 互斥，避免撕行）
+- **信任库注入无痕**：`TermuxRuntime.javaTrustStoreProps` 抽出 `javaTrustStoreDecision`，
+  注入与否都带一句原因；`startMc` 会明确打印「使用 / 未注入并集信任库：…」
+- **证书库复检假阳性**：`ensureRuntimeTrustStore` 的短路条件由 `verifyStoreWithJvm(...) ?: true`
+  改为**只有明确复检通过才短路**。keytool 缺失/超时过去被判成「库没问题」，
+  于是不注入并集库、JVM 退回那份坏 cacerts，继续报
+  `trustAnchors parameter must be non-empty`
+- **keytool 复检无超时**：`verifyStoreWithJvm` 原先 `readText()` 排在 `waitFor(20s)` 之前，
+  读输出会阻塞到进程退出使超时失效；改为后台线程读 + 先判超时，避免 keytool 卡住时
+  整个启动流程永久挂住
+
+### 兼容性
+
+- 签名密钥不变，可直接覆盖安装；服务器、世界与设置不受影响
+
 ## 1.5.5（versionCode 66）
 
 修复了一些已知问题。

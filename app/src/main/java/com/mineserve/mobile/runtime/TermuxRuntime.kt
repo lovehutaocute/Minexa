@@ -497,6 +497,12 @@ class TermuxRuntime(context: Context) {
         executor.emit(line)
         // 落盘是「尽力而为」：任何异常都不能影响主流程
         runCatching { persistAppLog(line) }
+        // 同时写进「本次启动」的会话捕获文件。只在 consoleFlow / mineserve.log 里留痕是不够的：
+        // 崩溃报告的「全部日志」只读会话切片，而切片文件原本只由子进程 stdout 写入，
+        // 于是 `[startMc] java 路径` `[ca] 并集信任库…` 这些**最关键的归因行全部缺席** ——
+        // 2026-11-29 的四份证书库崩溃报告都是这个样子（54 行全是 java 输出，
+        // 看不到信任库到底注入没有，只能反复猜）。
+        appendToSessionLog(line)
     }
 
     fun isReady(): Boolean = installer.isReady()
@@ -646,6 +652,38 @@ class TermuxRuntime(context: Context) {
      */
     @Volatile
     private var currentSession: LaunchSession? = null
+
+    /**
+     * 会话捕获文件的写入锁。
+     *
+     * 同一个文件有两个写入方：子进程 stdout 的 reader 线程（[startMcImpl] 里的 BufferedWriter）
+     * 与 App 侧 [appendToSessionLog]。不加锁时两股写入会互相插进对方的一行中间，
+     * 崩溃报告里就出现「半截行」——恰恰是最需要看清的那几行被撕碎。
+     */
+    private val sessionLogLock = Any()
+
+    /**
+     * 把一条**应用侧**诊断行追加到本次启动的会话捕获文件。
+     *
+     * 为什么必须这么做（不是「顺便记一下」）：崩溃报告、崩溃弹窗、MCP 的日志查询
+     * 全都只读 [LaunchSession] 的切片，而这份切片过去只含服务端子进程的 stdout。
+     * 于是「App 判断了什么、决定注入了什么」在证据里完全不存在 ——
+     * 证书库这类崩溃会变成一串无法证伪的猜测（4 次同类崩溃 resolution 全是 unknown）。
+     *
+     * 只写「未冻结」的会话：进程退出后会 [freezeLaunchSession] 冻结终点，
+     * 之后自动重启、MCP 调用等产生的日志绝不能混进上一份崩溃快照。
+     */
+    private fun appendToSessionLog(line: String) {
+        val session = currentSession ?: return
+        if (session.isFrozen) return
+        runCatching {
+            synchronized(sessionLogLock) {
+                java.io.FileOutputStream(session.logFile, true).use { out ->
+                    out.write((line + "\n").toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
 
     fun currentLaunchSession(): LaunchSession? = currentSession
 
@@ -3955,11 +3993,19 @@ class TermuxRuntime(context: Context) {
             // 结论按 mtime 缓存，正常环境每个文件只多 fork 一次 keytool。
             val mtime = runCatching { jdkCacerts.lastModified() }.getOrDefault(0L)
             val verified = if (trustStoreVerified[jdkCacerts.path] == mtime) true
-            else (verifyStoreWithJvm(version, jdkCacerts.path) ?: true).also {
-                if (it) trustStoreVerified[jdkCacerts.path] = mtime
+            else verifyStoreWithJvm(version, jdkCacerts.path).also {
+                if (it == true) trustStoreVerified[jdkCacerts.path] = mtime
             }
-            if (verified) return null
-            emitLog("[ca] JDK cacerts 体检通过但子 JVM 读不到，改用并集信任库")
+            // 只有**明确复检通过**才短路。`?: true`（复检跑不起来就当通过）是 2026-11-29
+            // 那组崩溃最可能的漏点：keytool 一旦缺失/超时，这里就把一份 JVM 其实读不到的
+            // cacerts 判成「没问题」，于是调用方一行不注、服务端照样 `trustAnchors … non-empty`。
+            // 复检结果未知时改走并集库（超集，风险更低），由 [javaTrustStoreDecision] 再判一次。
+            if (verified == true) return null
+            emitLog(
+                "[ca] JDK cacerts 体检通过但子 JVM 复检" +
+                    (if (verified == null) "跑不起来（keytool 不可用）" else "失败") +
+                    "，改用并集信任库"
+            )
         }
 
         val file = File(installer.rootDir, "var/lib/mineserve/ca/java-truststore.p12")
@@ -4025,10 +4071,23 @@ class TermuxRuntime(context: Context) {
                 environment()["JAVA_HOME"] = jvmDir.absolutePath
                 directory(File(installer.rootDir, "home").apply { mkdirs() })
             }.start()
-            val text = pb.inputStream.bufferedReader().use { it.readText() }
+            // ⚠️ 必须**先 waitFor、再收输出**：`readText()` 会一直阻塞到管道关闭（即进程退出），
+            // 原先「先 readText 再 waitFor(20s)」的顺序让超时判定形同虚设 ——
+            // keytool 一旦卡住（PRoot/公共存储上真的会），整条启动链就永久停在这里，
+            // 界面上表现为「点启动后一直转圈、连一行日志都没有」。
+            val out = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    pb.inputStream.bufferedReader().use { r -> out.append(r.readText()) }
+                }
+            }.also { it.isDaemon = true; it.start() }
             val finished = pb.waitFor(20, TimeUnit.SECONDS)
-            if (!finished) pb.destroyForcibly()
-            ExecOutput(if (finished) pb.exitValue() else 124, text)
+            if (!finished) {
+                pb.destroyForcibly()
+                runCatching { pb.waitFor(2, TimeUnit.SECONDS) }
+            }
+            reader.join(2_000)
+            ExecOutput(if (finished) pb.exitValue() else 124, synchronized(out) { out.toString() })
         }.getOrNull() ?: return null
         if (result.code != 0) {
             emitLog("[ca] keytool 读库失败（exit=${result.code}）：${result.text.take(200).replace("\n", " ")}")
@@ -4049,18 +4108,58 @@ class TermuxRuntime(context: Context) {
      * 给子 JVM（installer / 服务端本体 / 任何需要 HTTPS 的 java 进程）注入的信任库属性。
      * 并集库不可用或复检不过时返回空数组，让 JVM 保持默认行为。
      */
-    fun javaTrustStoreProps(version: JavaVersion): Array<String> {
-        if (version == JavaVersion.Java8) return emptyArray()
-        val path = runCatching { ensureRuntimeTrustStore(version) }.getOrNull() ?: return emptyArray()
+    fun javaTrustStoreProps(version: JavaVersion): Array<String> =
+        javaTrustStoreDecision(version).args
+
+    /**
+     * 信任库注入的决策结果：要传的 JVM 属性 + 一句「为什么」。
+     *
+     * 为什么连**不注入**也要带原因：这个函数的返回值为空时，调用方过去一行日志都不打，
+     * 于是「按设计没注入」与「注入逻辑压根没跑到」在证据上完全一样 ——
+     * 2026-11-29 连续四份 `trustAnchors parameter must be non-empty` 崩溃报告
+     * 因此全部落成 `resolution=unknown`，只能靠猜。
+     */
+    data class TrustStoreDecision(val args: Array<String>, val note: String) {
+        val injected: Boolean get() = args.isNotEmpty()
+    }
+
+    fun javaTrustStoreDecision(version: JavaVersion): TrustStoreDecision {
+        if (version == JavaVersion.Java8) {
+            return TrustStoreDecision(emptyArray(), "Java 8 用容器内的 cacerts，不需要宿主信任库")
+        }
+        val path = runCatching { ensureRuntimeTrustStore(version) }.getOrNull()
+            ?: return TrustStoreDecision(
+                emptyArray(),
+                "JDK cacerts 体检不通过，且并集库也建不起来（已装 JDK 的 cacerts + 本机 PEM 合计不足 " +
+                    "${TrustStoreRepairer.MIN_USABLE_CERTIFICATES} 张，或写入失败）"
+            )
         // 每次启动都 fork 一次 keytool 没必要：文件没变就复用上次的复检结论。
         val mtime = runCatching { File(path).lastModified() }.getOrDefault(0L)
-        val verified = if (trustStoreVerified[path] == mtime) true else
+        val verdict = if (trustStoreVerified[path] == mtime) true else
             verifyStoreWithJvm(version, path).also { if (it == true) trustStoreVerified[path] = mtime }
-        if (verified != true) return emptyArray()
-        return arrayOf(
-            "-Djavax.net.ssl.trustStore=$path",
-            "-Djavax.net.ssl.trustStoreType=PKCS12",
-            "-Djavax.net.ssl.trustStorePassword=${TrustStoreRepairer.DEFAULT_PASSWORD}"
+        if (verdict == false) {
+            // keytool 明确读不动这份库：传进去只会把「网络/证书问题」变成「路径非法」。
+            return TrustStoreDecision(emptyArray(), "并集库 $path 用 keytool 复检失败，拒绝注入")
+        }
+        if (verdict == null) {
+            // 复检跑不起来（keytool 缺失、超时、进程启动失败）≠ 库坏了。
+            // 这里用 App 侧体检兜底：并集库是 JDK 自带库的超集，注入它的风险
+            // 远小于「什么都不注入、继续用那份很可能已被判坏的 cacerts」。
+            val health = TrustStoreRepairer.inspect(File(path))
+            if (!health.usable) {
+                return TrustStoreDecision(
+                    emptyArray(),
+                    "并集库无法复检（keytool 不可用），且体检不通过：${health.describe()}"
+                )
+            }
+        }
+        return TrustStoreDecision(
+            arrayOf(
+                "-Djavax.net.ssl.trustStore=$path",
+                "-Djavax.net.ssl.trustStoreType=PKCS12",
+                "-Djavax.net.ssl.trustStorePassword=${TrustStoreRepairer.DEFAULT_PASSWORD}"
+            ),
+            "并集库 $path（${TrustStoreRepairer.inspect(File(path)).certificates} 张证书）"
         )
     }
 
@@ -5064,10 +5163,20 @@ class TermuxRuntime(context: Context) {
         // `trustAnchors parameter must be non-empty` —— 2026-11 的用户崩溃就是这条，
         // 而当时的「一键修复」只覆盖 installer，服务端启动这条路径照样崩。
         // 这里把复检通过的并集信任库显式喂进去；不可用时为空，保持默认行为。
+        //
+        // 但**必须把「为什么没注入」写进日志**：不注入时 JVM 会退回 JDK 自带 cacerts，
+        // 而那份库恰恰可能是坏的（这正是本函数存在的理由）。过去这里成功/失败都只有
+        // 「成功才有输出」，于是「按设计没注入」与「注入分支根本没跑到」无法区分 ——
+        // 崩溃报告只能给出 `resolution=unknown`。现在两条路都有话说，且都会进会话日志。
         val trustStoreArgs = if (javaVendor == JavaVendor.Termux) {
-            javaTrustStoreProps(javaVersion).joinToString(" ") { "'$it'" }
+            val decision = javaTrustStoreDecision(javaVersion)
+            if (decision.injected) {
+                emitLog("[startMc] 使用并集信任库：${decision.args.joinToString(" ")}")
+            } else {
+                emitLog("[startMc] 未注入并集信任库：${decision.note}（本次 HTTPS 走 JDK 自带 cacerts）")
+            }
+            decision.args.joinToString(" ") { "'$it'" }
         } else ""
-        if (trustStoreArgs.isNotEmpty()) emitLog("[startMc] 使用并集信任库：$trustStoreArgs")
         val javaCmd = "echo ${MC_PID_PROBE_PREFIX}\$\$; " +
             "export PATH='$jvmBinDir:$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/bin/applets:$prefix/libexec:/system/bin:/system/xbin'; " +
             "export LD_LIBRARY_PATH='$libraryPath'; " +
@@ -5117,8 +5226,9 @@ class TermuxRuntime(context: Context) {
             // 反复崩溃重启会把 FD 耗光。
             var writer: java.io.BufferedWriter? = null
             try {
-                writer = java.io.BufferedWriter(java.io.OutputStreamWriter(
+                val sink = java.io.BufferedWriter(java.io.OutputStreamWriter(
                     java.io.FileOutputStream(logFile, true), Charsets.UTF_8), 8192)
+                writer = sink
                 val reader = process.inputStream.bufferedReader()
                 var line = reader.readLine()
                 var lineCount = 0
@@ -5133,16 +5243,18 @@ class TermuxRuntime(context: Context) {
                         continue
                     }
                     executor.emit(line)
-                    writer.appendLine(line)
+                    // 与 [appendToSessionLog] 抢同一个文件，必须互斥，否则会写出半截行。
+                    synchronized(sessionLogLock) { sink.appendLine(line) }
                     // 每 20 行或 500ms 刷一次：原来只在 50 行整数倍时 flush，
                     // 慢速输出（如 BDS 每分钟一条在线数）会一直卡在缓冲区里，
                     // 日志文件比界面晚十几分钟才落盘（真机实测）。
                     if (++lineCount >= 20 || System.currentTimeMillis() - lastFlushAt >= 500L) {
-                        writer.flush(); lineCount = 0; lastFlushAt = System.currentTimeMillis()
+                        synchronized(sessionLogLock) { sink.flush() }
+                        lineCount = 0; lastFlushAt = System.currentTimeMillis()
                     }
                     line = reader.readLine()
                 }
-                writer.flush()
+                synchronized(sessionLogLock) { sink.flush() }
             } catch (e: Exception) {
                 Log.w(TAG, "mc stdout reader error: ${e.message}")
             } finally {
