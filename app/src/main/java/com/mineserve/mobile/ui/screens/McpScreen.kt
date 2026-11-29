@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +52,7 @@ import com.mineserve.mobile.mcp.McpSkillDoc
 import com.mineserve.mobile.mcp.McpToolCatalog
 import com.mineserve.mobile.mcp.McpServerManager
 import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.theme.Coral
@@ -160,7 +160,7 @@ fun McpScreen(vm: McViewModel, onBack: () -> Unit) {
                         Text(stringResource(R.string.mcp_enable), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(stringResource(R.string.mcp_enable_desc), fontSize = 11.sp, color = Muted)
                     }
-                    Switch(
+                    McSwitch(
                         checked = config.mcpEnabled,
                         onCheckedChange = { enabled ->
                             if (enabled && config.mcpToken.isBlank()) {
@@ -196,7 +196,7 @@ fun McpScreen(vm: McViewModel, onBack: () -> Unit) {
                             color = Muted
                         )
                     }
-                    Switch(
+                    McSwitch(
                         checked = config.mcpAllowLan,
                         onCheckedChange = { allow -> vm.updateConfig { it.copy(mcpAllowLan = allow) } }
                     )

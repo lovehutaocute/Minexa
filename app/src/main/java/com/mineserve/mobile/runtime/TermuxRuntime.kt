@@ -2242,6 +2242,10 @@ class TermuxRuntime(context: Context) {
     /** 「这个 rootfs 的可执行位已修过」的标记（放 rootfs 内，随 rootfs 一起重建） */
     private fun repairMarker(rootfs: File): File = File(rootfs, ".mineserve-exec-repaired")
 
+    /** 容器内 jar 路径；逻辑见顶层 [guestJarPathInContainer]（纯函数，有单测）。 */
+    private fun guestJarPath(jarPath: String, serverDir: File): String =
+        guestJarPathInContainer(jarPath, serverDir, GUEST_SERVER_DIR)
+
     /**
      * 在容器里跑服务端自带的 installer，只把该服务端目录绑进去。
      *
@@ -2259,7 +2263,11 @@ class TermuxRuntime(context: Context) {
         mirrorUrl: String? = null
     ): Int {
         val guestDir = GUEST_SERVER_DIR
-        val guestJar = "$guestDir/${File(jarPath).relativeTo(serverDir).invariantSeparatorsPath}"
+        val guestJar = guestJarPath(jarPath, serverDir)
+        if (guestJar.isEmpty()) {
+            emitLog("[installer] 未指定 installer JAR，无法在容器内执行安装")
+            throw RuntimeException("未指定 installer JAR，无法在容器内执行安装")
+        }
         val guestJava = profile.guestJavaBinaryCandidates.first()
         // 容器内没有宿主那套「一键修证书库」。openjdk 的 cacerts 依赖
         // ca-certificates-java 的 postinst 生成，PRoot 下这一步失败很常见 ⇒
@@ -4807,7 +4815,9 @@ class TermuxRuntime(context: Context) {
             throw RuntimeException("${profile.displayName} runtime is not ready")
         }
         val guestDir = GUEST_SERVER_DIR
-        val guestJar = "$guestDir/${File(jarPath).relativeTo(serverDir).invariantSeparatorsPath}"
+        // 导入型 Forge 服务端没有「入口 jar」（启动入口是 unix_args.txt），
+        // jarPath 为空串是正常情况，不能在这里抛异常（issue #4）。
+        val guestJar = guestJarPath(jarPath, serverDir)
         val guestLaunchArgs = launchArgs?.replace(serverDir.absolutePath, guestDir)
         val isLegacyForgeLaunch = launchArgs?.trim()?.startsWith("-jar") == true &&
             launchArgs.contains("forge-")
@@ -4831,8 +4841,19 @@ class TermuxRuntime(context: Context) {
             "if [ \"${'$'}LAUNCH_LEGACY_CP\" = 1 ]; then " +
                 "-cp \"${'$'}forge_classpath\" net.minecraftforge.fml.relauncher.ServerLaunchWrapper; " +
                 "else -jar \"${'$'}forge_jar\"; fi"
+        } else if (!guestLaunchArgs.isNullOrBlank()) {
+            // Forge 1.17+/NeoForge 走这里：启动参数是 `@…/unix_args.txt`，与入口 jar 无关。
+            guestLaunchArgs
+        } else if (guestJar.isNotEmpty()) {
+            "-jar '$guestJar'"
         } else {
-            guestLaunchArgs ?: "-jar '$guestJar'"
+            // 既没有 launchArgs 又没有 jar ⇒ 绝不能拼出 `-jar ''`：
+            // java 只会吐一句 `Error: Unable to access jarfile`，日志里看不出根因。
+            emitLog(
+                "[startMc] 未找到可启动入口：目录里既没有入口 JAR，" +
+                    "也没有 unix_args.txt / 启动脚本；请重新下载核心或补充入口文件"
+            )
+            throw RuntimeException("未找到可启动入口（无入口 JAR，也无 unix_args.txt）")
         }
         // 注意：此处**有意不使用** preloadEnv()。
         // proot 会把 rootfs 之外的路径映射掉，libheaptagfix.so 位于 App 的
@@ -4942,8 +4963,10 @@ class TermuxRuntime(context: Context) {
         }, "mc-ubuntu-stdout-reader").start()
         Thread({
             val code = process.waitFor()
-            Log.w(TAG, "Ubuntu Java 8 MC process exited code=$code")
-            emitLog("[startMc] Java 8 服务端已退出 (exit=$code)")
+            // 这条以前硬编码「Java 8」——泛化到多版本后照样打，用户看到
+            // 「Java 17 正在启动」紧接着「Java 8 服务端已退出」会以为跑错了 JVM。
+            Log.w(TAG, "${profile.displayName} MC process exited code=$code")
+            emitLog("[startMc] ${profile.displayName} 服务端已退出 (exit=$code)")
             if (clearMcProcessIfCurrent(process)) onExit(code)
         }, "mc-ubuntu-watch").start()
         return process
@@ -7324,6 +7347,37 @@ internal fun preloadExportFragment(libs: List<String>): String {
     val cleaned = libs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     if (cleaned.isEmpty()) return ""
     return "export LD_PRELOAD='${cleaned.joinToString(":")}'; "
+}
+
+/**
+ * 把宿主 jar 路径换算成容器内路径（`$guestDir/<相对路径>`）。
+ *
+ * 三个坑都在这里收口（2026-11 issue #4：导入型 Forge 在 PRoot 里点启动秒崩）：
+ * 1. **`jarPath` 可能是空串** —— Forge 1.17+/NeoForge 的启动入口是 `unix_args.txt`，
+ *    目录里根本没有「入口 jar」，`McServerController` 传进来就是空串。
+ * 2. **空串不能进 `relativeTo`** —— `File("").relativeTo(绝对路径)` 抛
+ *    `IllegalArgumentException: this and base files have different roots`。
+ *    异常发生在拼命令之前，所以 MC 日志一行都没有，崩溃分析只能报「未能明确归因」。
+ * 3. **`relativeTo` 本身不可靠** —— 它按「根」比较路径，两侧一个是
+ *    `C:\…`（有盘符）、一个是 `\…`（无盘符）就直接抛异常（2026-11 单测实测：
+ *    同一个目录、只因为 `File` 构造方式不同就失败）。所以这里**不用** `relativeTo`，
+ *    改成把两侧都换成 `/` 后做前缀比较，纯字符串、不会抛。
+ *
+ * 纯函数，便于单元测试（见 `GuestJarPathTest`）。
+ *
+ * @return 空串表示「没有 jar」；调用方必须自己决定是报错还是走 `unix_args.txt` 等其他启动参数。
+ */
+internal fun guestJarPathInContainer(jarPath: String, serverDir: File, guestDir: String): String {
+    if (jarPath.isBlank()) return ""
+    val jar = jarPath.replace('\\', '/')
+    val base = serverDir.absolutePath.replace('\\', '/').trimEnd('/')
+    val relative = (if (jar.startsWith("$base/")) jar.substring(base.length + 1) else null)
+        // `..` 段一律不认：容器只 bind 了 serverDir，越界路径在 guest 里根本不存在。
+        ?.takeIf { rel -> rel.isNotEmpty() && rel.split('/').none { it == ".." } }
+    // 拿不到相对路径时退化成文件名：容器工作目录就是 serverDir 的 bind，同名文件依然可达。
+    // 文件名自己按 `/` 切（上面已统一分隔符），不用 `File().name` ——
+    // 后者在 Linux/Android 上不把 `\` 当分隔符，带反斜杠的路径会整个当文件名。
+    return "$guestDir/${relative ?: jar.substringAfterLast('/')}"
 }
 
 /**

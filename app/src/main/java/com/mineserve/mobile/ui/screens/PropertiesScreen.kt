@@ -1,6 +1,10 @@
 package com.mineserve.mobile.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -104,6 +109,7 @@ import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
+import com.mineserve.mobile.ui.theme.McMotion
 import com.mineserve.mobile.ui.theme.Muted
 import kotlin.math.roundToInt
 import com.mineserve.mobile.data.skin.SkinTileSlots
@@ -818,23 +824,39 @@ private fun PropertyHead(
  * Material3 Switch 的未选中态是「深灰轨道 + 小圆点」，在这页白卡里的视觉重量比旁边
  * 13sp 的标题还大；缩到 40dp、只用 FieldGray / Indigo 两档色，才和胶囊、滑块是同一套
  * 语汇。语义角色仍声明为 Switch，读屏照常播报。
+ *
+ * 尺寸保留，但位置与颜色改为补间：原先靠 `contentAlignment` 在两端之间切换，
+ * 滑块是一帧跳过去的，开/关时只有颜色「啪」地一闪。属性页一屏有十几条这样的开关，
+ * 硬切会让整页滚动时像是丢帧。
  */
 @Composable
 private fun PropertySwitch(checked: Boolean, onCheckedChange: (String) -> Unit) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) Indigo else FieldGray,
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "prop-switch-track"
+    )
+    // 可移动距离 = 轨道 40dp − 左右内边距各 2dp − 拇指 18dp = 18dp
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 18.dp else 0.dp,
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "prop-switch-thumb"
+    )
     Box(
         modifier = Modifier
             .size(width = 40.dp, height = 22.dp)
             .clip(CircleShape)
-            .background(if (checked) Indigo else FieldGray)
+            .background(trackColor)
             .toggleable(
                 value = checked,
                 role = Role.Switch,
                 onValueChange = { onCheckedChange(it.toString()) }
             )
             .padding(2.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        // 对齐固定为 Start，位置交给 offset；靠 contentAlignment 切换没有中间帧。
+        contentAlignment = Alignment.CenterStart
     ) {
-        Box(Modifier.size(18.dp).background(Color.White, CircleShape))
+        Box(Modifier.offset(x = thumbOffset).size(18.dp).background(Color.White, CircleShape))
     }
 }
 

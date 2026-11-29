@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +28,7 @@ import com.mineserve.mobile.R
 import com.mineserve.mobile.data.WidgetPreferences
 import com.mineserve.mobile.data.WidgetUpdater
 import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.McShape
@@ -79,7 +79,7 @@ fun WidgetSettingsScreen(onBack: () -> Unit) {
                         Text(stringResource(R.string.widget_settings_actions), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(stringResource(R.string.widget_settings_actions_hint), fontSize = 11.sp, color = Muted)
                     }
-                    Switch(
+                    McSwitch(
                         checked = actionsEnabled,
                         onCheckedChange = {
                             actionsEnabled = it

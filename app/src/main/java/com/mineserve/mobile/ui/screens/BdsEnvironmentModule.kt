@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +34,7 @@ import com.mineserve.mobile.data.BdsEnvError
 import com.mineserve.mobile.data.BdsEnvStage
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.McViewModel
+import com.mineserve.mobile.ui.SmoothProgressBar
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.McShape
@@ -144,8 +144,8 @@ fun BdsEnvironmentModule(
         // ── 进度 ──
         if (status.installing) {
             Spacer(Modifier.height(McSpacing.CardHeader))
-            LinearProgressIndicator(
-                progress = { status.percent / 100f },
+            SmoothProgressBar(
+                progress = status.percent / 100f,
                 modifier = Modifier.fillMaxWidth(),
                 color = Indigo,
                 trackColor = Indigo.copy(alpha = 0.15f)

@@ -71,7 +71,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +79,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -122,12 +120,14 @@ import com.mineserve.mobile.data.StorageLocation
 import com.mineserve.mobile.data.ServerState
 import com.mineserve.mobile.data.isProotGuestRuntime
 import com.mineserve.mobile.ui.DebouncedTextField
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.HeroBlock
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.ProgressTrack
+import com.mineserve.mobile.ui.SmoothProgressBar
 import com.mineserve.mobile.ui.QqGroupDialog
 import com.mineserve.mobile.ui.StepRow
 import com.mineserve.mobile.ui.installStepLabel
@@ -803,8 +803,8 @@ private fun DashboardSetupCard(
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.s356), color = Muted, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { progress / 100f },
+                    SmoothProgressBar(
+                        progress = progress / 100f,
                         modifier = Modifier.fillMaxWidth(),
                         color = Indigo,
                         trackColor = IndigoSoft
@@ -1513,7 +1513,7 @@ private fun SheetSwitchRow(
             Text(note, color = Muted, fontSize = 10.sp)
         }
         Spacer(Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        McSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 

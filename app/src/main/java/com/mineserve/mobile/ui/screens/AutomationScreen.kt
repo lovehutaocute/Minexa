@@ -37,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -63,6 +62,7 @@ import com.mineserve.mobile.data.AutomationTask
 import com.mineserve.mobile.data.AutomationTaskType
 import com.mineserve.mobile.data.CronExpression
 import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.EmptyHint
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.McCard
@@ -161,7 +161,7 @@ fun AutomationScreen(vm: McViewModel, onBack: () -> Unit) {
                         Text(stringResource(R.string.set_stop_backup), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(stringResource(R.string.set_stop_backup_hint), color = Muted, fontSize = 11.sp)
                     }
-                    Switch(checked = config.stopAutoBackup, onCheckedChange = { vm.setStopAutoBackup(it) })
+                    McSwitch(checked = config.stopAutoBackup, onCheckedChange = { vm.setStopAutoBackup(it) })
                 }
             }
 
@@ -236,7 +236,7 @@ private fun AutomationTaskCard(
                         )
                     }
                 }
-                Switch(checked = task.enabled, onCheckedChange = onToggle)
+                McSwitch(checked = task.enabled, onCheckedChange = onToggle)
             }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

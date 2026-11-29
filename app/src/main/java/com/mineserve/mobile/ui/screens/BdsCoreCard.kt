@@ -34,6 +34,7 @@ import com.mineserve.mobile.R
 import com.mineserve.mobile.data.BdsChannel
 import com.mineserve.mobile.data.BdsUpdateProgress
 import com.mineserve.mobile.ui.McViewModel
+import com.mineserve.mobile.ui.SmoothProgressBar
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
@@ -113,13 +114,15 @@ fun BdsCoreCard(vm: McViewModel) {
                     Text(state.phase, color = Muted, fontSize = 11.sp)
                     val ratio = state.progress
                     if (ratio != null) {
-                        LinearProgressIndicator(
-                            progress = { ratio },
+                        SmoothProgressBar(
+                            progress = ratio,
                             modifier = Modifier.fillMaxWidth(),
                             color = Indigo,
                             trackColor = IndigoSoft
                         )
                     } else {
+                        // 拿不到总量（服务器没给 Content-Length）时没有目标比例可补间，
+                        // 保留 M3 的无穷动画版本。
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
                             color = Indigo,

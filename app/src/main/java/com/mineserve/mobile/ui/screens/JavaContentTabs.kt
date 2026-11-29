@@ -22,7 +22,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.EmptyHint
 import com.mineserve.mobile.server.JavaResourcePack
 import com.mineserve.mobile.server.Worlds
@@ -139,7 +139,7 @@ fun JavaDataPackTab(vm: McViewModel) {
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        Switch(
+                        McSwitch(
                             checked = pack.enabled,
                             enabled = !running.isRunning && pack.problem == null,
                             onCheckedChange = { vm.setJavaDataPackEnabled(pack, it) }
@@ -232,7 +232,7 @@ fun JavaResourcePackTab(vm: McViewModel) {
                     fontSize = 10.sp
                 )
             }
-            Switch(
+            McSwitch(
                 checked = required,
                 enabled = !running.isRunning,
                 onCheckedChange = { required = it }

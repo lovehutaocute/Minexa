@@ -39,8 +39,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideogameAsset
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,7 +50,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.server.PlayerManager
 import com.mineserve.mobile.ui.ConfirmDialog
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.EmptyHint
 import com.mineserve.mobile.ui.PageTopBar
 import com.mineserve.mobile.ui.McCard
@@ -751,10 +749,11 @@ private fun OpsTab(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Checkbox(
+                // 启用 / 禁用语义走统一开关：原先这里是勾选框 + 右侧跳转文字，
+                // 同一条设置项在别处是开关，两种控件要用户自己翻译一遍。
+                McSwitch(
                     checked = useDefaultLevel,
-                    onCheckedChange = { useDefaultLevel = it },
-                    colors = CheckboxDefaults.colors(checkedColor = Indigo)
+                    onCheckedChange = { useDefaultLevel = it }
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -888,7 +887,7 @@ private fun WhitelistTab(
                     fontSize = 10.sp
                 )
             }
-            Switch(
+            McSwitch(
                 checked = whitelistEnabled,
                 onCheckedChange = onToggle,
                 enabled = isRunning

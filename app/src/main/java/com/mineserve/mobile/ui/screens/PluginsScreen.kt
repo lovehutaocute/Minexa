@@ -53,14 +53,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.mineserve.mobile.ui.preview.PreviewPane
@@ -99,6 +98,8 @@ import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.SegmentedTabs
+import com.mineserve.mobile.ui.SmoothProgressBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
 import com.mineserve.mobile.ui.theme.FieldGray
@@ -212,8 +213,8 @@ fun PluginsScreen(vm: McViewModel) {
                     Text(p.pluginId, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(12.dp))
                     if (p.totalBytes > 0) {
-                        LinearProgressIndicator(
-                            progress = { (p.downloadedBytes.toFloat() / p.totalBytes).coerceIn(0f, 1f) },
+                        SmoothProgressBar(
+                            progress = (p.downloadedBytes.toFloat() / p.totalBytes).coerceIn(0f, 1f),
                             modifier = Modifier.fillMaxWidth().height(6.dp),
                             color = Indigo
                         )
@@ -862,12 +863,15 @@ private fun InstalledPluginRow(
         ) {
             Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.s734), tint = Indigo, modifier = Modifier.size(McIcon.Inline))
         }
-        // 启用/禁用开关
-        Switch(
+        // 启用/禁用开关。
+        // 原先这里给 Material3 Switch 强套了 36×20dp：滑轨被压扁、32dp 的拇指却不会同步缩小，
+        // 实际渲染出来是拇指溢出轨道的畸形开关。改用统一组件后靠 scale 收视觉尺寸，
+        // 内部比例与手感动画保持原样（scale 不改布局尺寸，行内不会挤出新高度）。
+        McSwitch(
             checked = plugin.isEnabled,
             onCheckedChange = { onToggle() },
             enabled = enabled,
-            modifier = Modifier.size(width = 36.dp, height = 20.dp)
+            modifier = Modifier.scale(0.85f)
         )
         Spacer(Modifier.size(6.dp))
         // 删除按钮
@@ -988,8 +992,8 @@ private fun UploadTab(
         // 自定义 URL 下载进度
         if (customUrlProgress != null) {
             Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { customUrlProgress.percent / 100f },
+            SmoothProgressBar(
+                progress = customUrlProgress.percent / 100f,
                 modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
                 color = Mint,
                 trackColor = IndigoSoft
@@ -1256,13 +1260,15 @@ private fun ModsTab(
                                 fontSize = 10.sp
                             )
                         }
-                        TextButton(onClick = { onToggle(mod.fileName) }, enabled = !serverRunning) {
-                            Text(
-                                if (mod.isEnabled) stringResource(R.string.s749) else stringResource(R.string.s748),
-                                color = if (mod.isEnabled) Coral else Mint,
-                                fontSize = 11.sp
-                            )
-                        }
+                        // 「启用 / 禁用」原先是个文字按钮：文案随状态在「启用」「禁用」之间翻转，
+                        // 用户读到的永远是**下一步**而不是**当前状态**（显示「禁用」时到底是已禁用
+                        // 还是可以点它去禁用？）。改为开关后，位置固定、状态与操作合一。
+                        // 状态文字仍留在左侧 meta 行（`已启用` / `已禁用`）。
+                        McSwitch(
+                            checked = mod.isEnabled,
+                            onCheckedChange = { onToggle(mod.fileName) },
+                            enabled = !serverRunning
+                        )
                         IconButton(onClick = { onDelete(mod) }, enabled = !serverRunning, modifier = Modifier.size(McIcon.Touch)) {
                             Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.s339), tint = Coral, modifier = Modifier.size(McIcon.Action))
                         }

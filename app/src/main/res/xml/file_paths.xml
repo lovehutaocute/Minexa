@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 路径：更新下载的 APK 缓存在 cacheDir/update/ 下 -->
+<!-- FileProvider 路径 -->
 <paths>
+    <!-- 更新下载的 APK 缓存在 cacheDir/update/ 下 -->
     <cache-path name="update_apk" path="update/" />
+    <!-- 崩溃报告分享：全量日志可能有几 MB，只能走文件，不能塞进 Intent extra -->
+    <cache-path name="crash_share" path="crash-share/" />
 </paths>

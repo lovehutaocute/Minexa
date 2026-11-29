@@ -43,7 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -68,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import android.content.Context
 import android.content.SharedPreferences
 import com.mineserve.mobile.R
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.TerminalDisplayLine
 import com.mineserve.mobile.ui.TerminalLogTone
@@ -484,7 +484,7 @@ private fun TerminalSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        McSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

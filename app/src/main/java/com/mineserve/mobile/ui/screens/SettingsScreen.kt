@@ -39,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +64,7 @@ import com.mineserve.mobile.data.AptMirror
 import com.mineserve.mobile.data.DownloadMirror
 import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.LocaleManager
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.McViewModel
@@ -300,7 +300,7 @@ private fun SettingToggle(
             Text(subtitle, color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        McSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 

@@ -237,14 +237,7 @@ fun CrashReportDialog(
                     Icon(Icons.Outlined.ContentCopy, stringResource(R.string.crash_copy), tint = Indigo, modifier = Modifier.size(McIcon.Item))
                 }
                 IconButton(
-                    onClick = {
-                        context.startActivity(
-                            Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            }, shareTitle)
-                        )
-                    },
+                    onClick = { share(context, shareText, shareTitle) },
                     modifier = Modifier.size(McIcon.Touch)
                 ) {
                     Icon(Icons.Outlined.IosShare, stringResource(R.string.crash_share_full), tint = Indigo, modifier = Modifier.size(McIcon.Item))
@@ -787,7 +780,63 @@ private fun keyLogToText(logView: CrashLogView?): String {
     }
 }
 
+/**
+ * Binder 事务上限约 1MB（按字节算）。Intent extra 和剪贴板都走 Binder，
+ * 超了直接抛 `TransactionTooLargeException`（线上已在 1.9MB 的日志上复现）。
+ * 中文 3 字节/字符，所以这里按字符取 200K 是保守值。
+ */
+private const val BINDER_SAFE_CHARS = 200_000
+
+/** 超长文本按「头 1/4 + 尾 3/4」截断：分析摘要在头、崩溃堆栈在尾，两边都得看得见。 */
+private fun clampForBinder(text: String): String {
+    if (text.length <= BINDER_SAFE_CHARS) return text
+    val head = BINDER_SAFE_CHARS / 4
+    val tail = BINDER_SAFE_CHARS - head
+    return buildString {
+        append(text, 0, head)
+        append("\n\n… …（此处省略 ")
+        append(text.length - BINDER_SAFE_CHARS)
+        append(" 字符）… …\n\n")
+        append(text, text.length - tail, text.length)
+    }
+}
+
 private fun copy(context: Context, text: String) {
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-        .setPrimaryClip(ClipData.newPlainText("Crash report", text))
+    runCatching {
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+            .setPrimaryClip(ClipData.newPlainText("Crash report", clampForBinder(text)))
+    }
+}
+
+/**
+ * 分享崩溃报告。
+ *
+ * 不能把全量日志塞进 `EXTRA_TEXT`：一次启动的日志动辄几 MB，而 `startActivity`
+ * 的 Intent 要在 Binder 事务里序列化，超过 1MB 就直接抛
+ * `TransactionTooLargeException: Failure from system`（已在 v1.5.3 线上复现）。
+ * 所以正文只放截断后的摘要，全量写进 cache 下的 txt，用 FileProvider 以附件形式分享。
+ */
+private fun share(context: Context, text: String, title: String) {
+    val uri = runCatching {
+        val dir = java.io.File(context.cacheDir, "crash-share").apply { mkdirs() }
+        // 只留本次分享的产物，避免 cache 里堆历史日志。
+        dir.listFiles()?.forEach { it.delete() }
+        val file = java.io.File(dir, "minexa-crash-report.txt")
+        file.writeText(text)
+        androidx.core.content.FileProvider.getUriForFile(
+            context, context.packageName + ".fileprovider", file
+        )
+    }.getOrNull()
+
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, clampForBinder(text))
+        if (uri != null) {
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    runCatching { context.startActivity(Intent.createChooser(send, title)) }
+        // 一个能接 text/plain 的应用都没有（极简 ROM）时，退回剪贴板，别让按钮点了没反应。
+        .onFailure { copy(context, text) }
 }

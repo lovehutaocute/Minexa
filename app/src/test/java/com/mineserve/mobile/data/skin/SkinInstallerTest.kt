@@ -93,7 +93,14 @@ class SkinInstallerTest {
 
     @Test
     fun `导出与导入字节一致`() {
-        install("mist-neutral.mctheme")
+        // 同类里前面的用例已经装过同一个内置包；落位是「先解压到 staging、再整体替换」，
+        // 目标目录残留时替换会失败，而失败只会让随后的 export 报「主题不存在」——
+        // 报错位置离真因很远，本机（Windows 文件锁）全量跑时就这样偶发红过。
+        // 这里先清干净再装，并把安装结果断言出来。
+        File(installer.themesDir(), "mist-neutral").deleteRecursively()
+        File(installer.themesDir(), "mist-neutral.source").delete()
+        val result = install("mist-neutral.mctheme")
+        assertTrue("安装失败：$result", result is SkinInstaller.Result.Ok)
         val out = File(context.cacheDir, "exported.mctheme")
         out.outputStream().use { installer.export("mist-neutral", it) }
         assertEquals(

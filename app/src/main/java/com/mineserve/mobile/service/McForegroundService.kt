@@ -92,6 +92,13 @@ class McForegroundService : Service() {
         isRunning = true
         termux = McApplication.get(this).termuxRuntime
         backupManager = BackupManager(termux)
+        // 抬前台提到 onCreate 最前面（原来只在 onStartCommand 调）：
+        // AMS 从 startForegroundService() 起只给 5 秒，而冷启动时
+        // Application.onCreate（崩溃规则加载、主题 JSON 解析）已经吃掉大半预算。
+        // 低端机（线上是 Android 10 的 EMUI）上任何一点主线程工作都会把这里推过线，
+        // 结果就是 RemoteServiceException("did not then call Service.startForeground()")。
+        // 下面所有初始化都挪到 startForeground 之后，5 秒计时优先清掉。
+        ensureForeground()
         scope.launch {
             McApplication.get(this@McForegroundService).repository.configFlow
                 .map { it.keepStatusOverlay }
@@ -277,21 +284,14 @@ class McForegroundService : Service() {
      */
     private fun ensureForeground() {
         val alreadyForeground = foregroundStarted
-        try {
-            val notif = buildNotification(getString(R.string.notif_title_running), getString(R.string.notif_text_running))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // Android 14+ 必须显式传入 FGS 类型
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } else {
-                startForeground(NOTIF_ID, notif)
-            }
-        } catch (t: Throwable) {
+        val notif = runCatching {
+            buildNotification(getString(R.string.notif_title_running), getString(R.string.notif_text_running))
+        }.getOrNull()
+        if (notif == null || !tryStartForeground(notif)) {
             // 进不了前台（厂商拦截、FGS 类型权限被拒、通知通道被删）时不能把异常抛回
             // onStartCommand：服务会崩，进程里的 MC 也跟着死；而且 AMS 的计时仍在，
             // 5 秒后照样 RemoteServiceException。主动收摊，交给重启闹钟按退避重试。
-            Log.e(TAG, "startForeground 失败，停止服务等待重试: ${t.message}", t)
+            Log.e(TAG, "进不了前台，停止服务等待重启闹钟")
             runCatching { stopSelf() }
             return
         }
@@ -311,6 +311,31 @@ class McForegroundService : Service() {
             kotlinx.coroutines.delay(500L)
             syncOverlayFromConfig()
         }
+    }
+
+    /**
+     * 真正调 `startForeground`，返回是否进了前台。
+     *
+     * 带类型的重载在部分机型上会因为 `foregroundServiceType` 与 manifest 声明不是子集、
+     * 或厂商额外加了运行时校验而抛异常。这类失败不该直接放弃：两参重载不校验类型，
+     * 用它再试一次，只要成功一次 AMS 的 5 秒计时就清掉了。
+     */
+    private fun tryStartForeground(notif: Notification): Boolean {
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14+ 必须显式传入 FGS 类型
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        }
+        if (ok.isSuccess) return true
+        Log.e(TAG, "startForeground(带类型) 失败，退回无类型重载: ${ok.exceptionOrNull()?.message}", ok.exceptionOrNull())
+        return runCatching { startForeground(NOTIF_ID, notif) }
+            .onFailure { e -> Log.e(TAG, "startForeground 兜底也失败: ${e.message}", e) }
+            .isSuccess
     }
 
     private fun stopForegroundInternal() {

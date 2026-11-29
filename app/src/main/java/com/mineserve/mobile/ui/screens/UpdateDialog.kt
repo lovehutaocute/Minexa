@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.McViewModel.UpdateUiState
+import com.mineserve.mobile.ui.SmoothProgressBar
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.components.AppDialog
 
@@ -70,7 +70,10 @@ fun UpdateDialog(vm: McViewModel) {
             title = { Text(stringResource(R.string.upd_downloading)) },
             text = {
                 Column(Modifier.fillMaxWidth()) {
-                    LinearProgressIndicator({ current.progress.coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+                    SmoothProgressBar(
+                        progress = current.progress.coerceIn(0f, 1f),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Text("${(current.progress.coerceIn(0f, 1f) * 100).toInt()}%", modifier = Modifier.padding(top = 8.dp))
                 }
             },

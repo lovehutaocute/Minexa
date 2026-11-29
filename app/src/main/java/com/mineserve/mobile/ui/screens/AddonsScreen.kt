@@ -31,7 +31,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +51,7 @@ import com.mineserve.mobile.R
 import com.mineserve.mobile.server.BdsPacks
 import com.mineserve.mobile.server.Worlds
 import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
@@ -189,7 +189,7 @@ private fun BdsAddonsContent(vm: McViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.ad_tpr_desc), color = Muted, fontSize = 11.sp)
                     }
-                    Switch(
+                    McSwitch(
                         checked = texturePackRequired == true,
                         enabled = texturePackRequired != null && !running.isRunning,
                         onCheckedChange = { vm.setTexturePackRequired(it) }
@@ -346,6 +346,6 @@ private fun AddonRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = enabled, enabled = switchable, onCheckedChange = onToggle)
+        McSwitch(checked = enabled, enabled = switchable, onCheckedChange = onToggle)
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -93,6 +93,7 @@ import com.mineserve.mobile.ui.DebouncedTextField
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.HintNote
 import com.mineserve.mobile.ui.McCard
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.StatLine
@@ -823,7 +824,10 @@ private fun StunCard(
 @Composable
 private fun StunToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
+        // 全站统一开关：本页原先是勾选框，与插件页/设置页的开关长完全不同，
+        // 同一个「开 / 关」在这里还要多一步「勾上了吗」的解读。
+        McSwitch(checked = checked, onCheckedChange = onChange)
+        Spacer(Modifier.width(6.dp))
         Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
     }
 }
@@ -838,15 +842,17 @@ private fun StunConfigSection(vm: McViewModel, config: McConfig) {
         Text(stringResource(R.string.stun_target_port), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
+            McSwitch(
                 checked = followLocalPort,
                 onCheckedChange = { follow ->
                     vm.updateConfig { it.copy(stunLocalPort = if (follow) 0 else serverPort) }
                 }
             )
+            Spacer(Modifier.width(6.dp))
             Text(
                 stringResource(R.string.stun_follow_local_port, serverPort),
-                color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp
+                color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
             )
         }
         if (!followLocalPort) {

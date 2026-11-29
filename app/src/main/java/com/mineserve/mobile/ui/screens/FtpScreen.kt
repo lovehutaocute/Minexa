@@ -28,7 +28,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
 import com.mineserve.mobile.ftp.FtpServerManager
 import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
@@ -341,6 +341,6 @@ private fun SettingSwitchRow(
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(hint, fontSize = 11.sp, color = Muted)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        McSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -68,6 +69,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -600,8 +603,8 @@ fun HeroBlock(
             // 启动中提示：适配启动耗时较长的场景
             if (isStarting) {
                 Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { state.startupPhase.progress },
+                SmoothProgressBar(
+                    progress = state.startupPhase.progress,
                     modifier = Modifier.fillMaxWidth(),
                     color = Color(0xFFFFC857),
                     trackColor = Color.White.copy(alpha = 0.2f)
@@ -676,6 +679,13 @@ private fun CpuMeterBar(percent: Int?) {
 @Composable
 private fun HeroMeterBar(label: String, ratio: Float, valueText: String) {
     val hero = LocalSkin.current.ext
+    // 采集值是跳变的（CPU 采样、内存上报都是离散点），直接写进 fillMaxWidth 会让
+    // 条形一格一格地闪。补间到目标比例后是连续推进，与 PageTopBar 以下的动效语汇一致。
+    val animatedRatio by animateFloatAsState(
+        targetValue = ratio.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "hero-meter"
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -698,7 +708,7 @@ private fun HeroMeterBar(label: String, ratio: Float, valueText: String) {
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(ratio.coerceIn(0f, 1f))
+                        .fillMaxWidth(animatedRatio)
                         .height(7.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
@@ -986,6 +996,118 @@ fun ProgressTrack(percent: Int) {
                 )
         )
     }
+}
+
+/**
+ * 全站统一的平滑进度条。
+ *
+ * 背景：仓库里散落着 6 处 `LinearProgressIndicator(progress = { 原始比例 })`，
+ * 数据源全是离散上报（RootFS 每 10% 一次、插件下载按分片到达、APK 按块写盘），
+ * 于是条形永远是「咔」地跳一格，看起来像掉帧或卡死 —— 尤其是在最需要「它还在动」
+ * 的下载/安装场景。
+ *
+ * 这里把目标比例过一遍 [animateFloatAsState] 再交给 M3 的进度条：
+ * - 时长与 [ProgressTrack] 共用 [McMotion.DurationMedium]，两条进度条节奏一致；
+ * - 缓动用 [FastOutSlowInEasing]：起步快（立刻有反馈）、收尾慢（不会冲过头）；
+ * - 尺寸、圆角、端点样式全部沿用 M3 默认值，调用点只换函数名，视觉与改造前一致。
+ *
+ * 不确定进度（indeterminate）不要用本组件 —— 它没有目标值可补间，请直接调
+ * `LinearProgressIndicator()` 的无穷动画版本。
+ *
+ * @param progress 目标比例，0f–1f（越界自动夹紧）
+ */
+@Composable
+fun SmoothProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    color: Color = Indigo,
+    trackColor: Color = FieldGray
+) {
+    val target = progress.coerceIn(0f, 1f)
+    val animated by animateFloatAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "smooth-progress"
+    )
+    LinearProgressIndicator(
+        progress = { animated },
+        modifier = modifier,
+        color = color,
+        trackColor = trackColor
+    )
+}
+
+/**
+ * 全站统一开关（启用 / 禁用）。
+ *
+ * 存在的理由：仓库里 20 处直接用 M3 `Switch`，另有 4 处用 `Checkbox` 或自绘小方框
+ * 表达同一个语义。同一个「开 / 关」在不同页面是三种长相、三套配色，
+ * 甚至出现「插件页是开关、STUN 页是勾选框」这种同功能异形的情况。
+ *
+ * 统一后的规范：
+ * - 轨道：开 = [Indigo]，关 = [FieldGray] + [Line] 描边（白卡上也能看出边界）；
+ * - 拇指：始终纯白，深浅主题下都有足够对比；
+ * - 动效：轨道颜色走 [McMotion.DurationMedium] 补间，拇指位移由 M3 内部的
+ *   spring 负责（带轻微回弹，比线性位移更像实体开关）；按下时整体缩到 0.96，
+ *   与全站 [pressScale] 的按压语汇一致；
+ * - 触觉：切换时一次 [HapticFeedbackConstants.VIRTUAL_KEY]，盲操作也能确认。
+ *
+ * 不要给它套 `Modifier.size(...)`：M3 的 Switch 是固定 52×32 的成对尺寸（滑轨 + 拇指），
+ * 强行改小会让 32dp 的拇指撑出轨道。需要更小的开关请改这个组件本身。
+ *
+ * @param checked 当前状态
+ * @param onCheckedChange 状态变更回调（已带触觉反馈）
+ * @param enabled 为假时整条置灰且不响应点击
+ */
+@Composable
+fun McSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val haptic = rememberTickHaptic()
+    // 轨道色自己补间、而不是交给 SwitchDefaults 的静态色：M3 内部的轨道变色是跟
+    // 拇指位移同一条 spring 走的，深色底上会显得「颜色先到、块后到」。在这里补间
+    // 后两边同时落定。禁用态也走同一条动画（半透明色），避免突然变灰。
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked -> Indigo.copy(alpha = if (enabled) 1f else 0.38f)
+            else -> FieldGray.copy(alpha = if (enabled) 1f else 0.6f)
+        },
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "mc-switch-track"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = Color.White.copy(alpha = if (enabled) 1f else 0.8f),
+        animationSpec = tween(durationMillis = McMotion.DurationPress),
+        label = "mc-switch-thumb"
+    )
+    Switch(
+        checked = checked,
+        onCheckedChange = {
+            haptic()
+            onCheckedChange(it)
+        },
+        modifier = modifier.pressScale(pressedScale = 0.96f, enabled = enabled),
+        enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = thumbColor,
+            checkedTrackColor = trackColor,
+            checkedBorderColor = Color.Transparent,
+            // 轨道已由上面的 trackColor 表达「开 / 关」，拇指图标不画，保持纯色块。
+            uncheckedThumbColor = thumbColor,
+            uncheckedTrackColor = trackColor,
+            uncheckedBorderColor = Line,
+            // 禁用态的四组颜色全部对齐同一条动画的终点，否则 M3 会切回它自己的灰。
+            disabledCheckedThumbColor = thumbColor,
+            disabledCheckedTrackColor = trackColor,
+            disabledCheckedBorderColor = Color.Transparent,
+            disabledUncheckedThumbColor = thumbColor,
+            disabledUncheckedTrackColor = trackColor,
+            disabledUncheckedBorderColor = Line.copy(alpha = 0.6f)
+        )
+    )
 }
 
 /**

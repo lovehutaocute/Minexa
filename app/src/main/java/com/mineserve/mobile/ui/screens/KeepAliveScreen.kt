@@ -34,7 +34,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.service.McForegroundService
 import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.McViewModel
@@ -293,7 +293,7 @@ private fun KeepAliveToggle(
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        McSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 

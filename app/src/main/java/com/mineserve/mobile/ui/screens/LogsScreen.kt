@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material3.IconButton
@@ -62,6 +61,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.theme.Card
 import com.mineserve.mobile.ui.theme.Indigo
@@ -224,7 +224,7 @@ fun LogsScreen(vm: McViewModel, onBack: () -> Unit) {
                         Text(stringResource(R.string.ui_log_localize), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Text(stringResource(R.string.ui_log_localize_hint), color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                     }
-                    Switch(
+                    McSwitch(
                         checked = logLocalized,
                         onCheckedChange = {
                             logLocalized = it
