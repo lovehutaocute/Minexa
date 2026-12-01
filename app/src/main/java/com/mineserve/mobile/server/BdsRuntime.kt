@@ -1,11 +1,8 @@
 package com.mineserve.mobile.server
 
 import android.util.Log
-import io.airlift.compress.zstd.ZstdInputStream
+import com.mineserve.mobile.runtime.ArchiveStreams
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
-import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
-import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -428,36 +425,9 @@ object BdsRuntime {
         targetBinary: File,
         keepConfig: File?
     ): Extracted {
-        val buffered = BufferedInputStream(raw, 64 * 1024)
-        buffered.mark(8)
-        val magic = ByteArray(6)
-        val magicLen = buffered.read(magic)
-        buffered.reset()
-        val decompressed: InputStream = when {
-            magicLen >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte() ->
-                GzipCompressorInputStream(buffered)
-            magicLen >= 6 && magic[0] == 0xFD.toByte() && magic[1] == 0x37.toByte() &&
-                magic[2] == 0x7A.toByte() && magic[3] == 0x58.toByte() && magic[4] == 0x5A.toByte() ->
-                XZCompressorInputStream(buffered)
-            magicLen >= 4 && magic[0] == 0x28.toByte() && magic[1] == 0xB5.toByte() &&
-                magic[2] == 0x2F.toByte() && magic[3] == 0xFD.toByte() ->
-                // aircompressor 的 zstd 实现靠 sun.misc.Unsafe 的数组基址常量做零拷贝，
-                // 而 Android 14+ 的 ART 删掉了这些字段，构造时抛 NoSuchFieldError。
-                // 它是 Error，不包起来就会一路冒到线程顶层把进程杀掉（用户看到的是闪退）。
-                try {
-                    ZstdInputStream(buffered)
-                } catch (e: Throwable) {
-                    throw IllegalStateException(
-                        "当前系统无法解压 zstd（Android 14+ 移除了 sun.misc.Unsafe 的数组基址字段），" +
-                            "请改用内置的运行环境或 zip 格式的安装包",
-                        e
-                    )
-                }
-            else -> buffered
-        }
         var binary = false
         var config = false
-        TarArchiveInputStream(decompressed).use { tar ->
+        ArchiveStreams.openAutoTar(raw).use { tar ->
             var entry = tar.nextEntry
             while (entry != null) {
                 val name = entry.name.removePrefix("./")

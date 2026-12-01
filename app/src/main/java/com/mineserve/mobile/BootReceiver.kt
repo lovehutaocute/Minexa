@@ -62,7 +62,7 @@ class BootReceiver : BroadcastReceiver() {
                     }
                 )
             } catch (e: Exception) {
-                Log.w(TAG, "开机自启失败: ${e.message}")
+                Log.w(TAG, "开机自启前台服务被系统拦截 (targetSdk 35+ 策略或未加电池白名单): ${e.message}")
             }
         }
     }

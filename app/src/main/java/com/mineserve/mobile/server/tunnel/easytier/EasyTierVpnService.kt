@@ -3,10 +3,13 @@ package com.mineserve.mobile.server.tunnel.easytier
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.easytier.jni.EasyTierJNI
 import com.mineserve.mobile.R
 
@@ -87,20 +90,32 @@ class EasyTierVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
 
+    private fun startVpnForeground() {
+        val notif = buildNotification()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        runCatching { ServiceCompat.startForeground(this, NOTIF_ID, notif, fgsType) }
+            .onFailure {
+                runCatching { startForeground(NOTIF_ID, notif) }
+            }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             Log.i(TAG, "收到停止指令")
             // 停止指令可能是 `startForegroundService` 送来的（后台也能起），
             // 那就必须在 5s 内 startForeground，否则系统判 RemoteServiceException
             // 直接把进程崩掉 —— 崩掉时 TUN 和实例都来不及清理，正是"关不干净"。
-            runCatching { startForeground(NOTIF_ID, buildNotification()) }
+            startVpnForeground()
             shutdown()
             stopSelf()
             return START_NOT_STICKY
         }
 
-        // targetSdk 28：两参 startForeground 就够；先调再干活，避免 ANR 窗口内被系统判定超时
-        runCatching { startForeground(NOTIF_ID, buildNotification()) }
+        startVpnForeground()
 
         if (!EasyTierJNI.ensureLoaded()) {
             fail("引擎未下载：请到「依赖与环境管理 → 依赖」下载 EasyTier 组网引擎")

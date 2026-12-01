@@ -342,10 +342,8 @@ class McForegroundService : Service() {
     private fun tryStartForeground(notif: Notification): Boolean {
         val ok = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // Android 14+ 必须显式传入 FGS 类型
+                // Android 14+ 必须显式传入 FGS 类型（已移除 dataSync，统一 specialUse）
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(NOTIF_ID, notif)
             }
@@ -914,6 +912,12 @@ class McForegroundService : Service() {
         scope.cancel()
         releaseLocks()
         StatusOverlay.hide(this)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "收到系统 FGS onTimeout(startId=$startId, fgsType=$fgsType)，主动结束前台服务避免 RemoteServiceException")
+        stopForegroundInternal()
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

@@ -194,7 +194,10 @@ internal object FclLaunchSpecBuilder {
         tmpDir: File,
         jvmArgs: List<String>,
         baseEnv: Map<String, String>,
-        timeZoneId: String?
+        timeZoneId: String?,
+        extraLibraryDirs: List<File> = emptyList(),
+        extraEnv: Map<String, String> = emptyMap(),
+        forceForkLaunchMechanism: Boolean = true
     ): FclLaunchSpec {
         val jvmLib = File(jvmHome, "lib")
         val libJli = findLibJli(jvmHome)
@@ -205,18 +208,24 @@ internal object FclLaunchSpecBuilder {
             add("-XX:ErrorFile=/proc/self/fd/2")
             add("-Djava.io.tmpdir=${tmpDir.absolutePath}")
             add("-Djna.tmpdir=${tmpDir.absolutePath}")
-            if (!timeZoneId.isNullOrBlank()) {
+            if (forceForkLaunchMechanism && expandedArgs.none { it.startsWith("-Djdk.lang.Process.launchMechanism=") }) {
+                // targetSdk >= 29 禁止直接 execve app_data_file 里的 lib/jspawnhelper，
+                // 改用 FORK 避免模组/插件通过 ProcessBuilder 起子进程时触发 EACCES。
+                add("-Djdk.lang.Process.launchMechanism=FORK")
+            }
+            if (!timeZoneId.isNullOrBlank() && expandedArgs.none { it.startsWith("-Duser.timezone=") }) {
                 add("-Duser.timezone=$timeZoneId")
             }
             addAll(expandedArgs)
         }
 
-        val ldLibraryPath = listOfNotNull(
-            jvmLib.absolutePath,
-            File(jvmLib, "server").absolutePath,
-            File(jvmLib, "jli").takeIf { it.isDirectory }?.absolutePath,
-            "/system/lib64"
-        ).joinToString(":")
+        val ldLibraryPath = buildList {
+            add(jvmLib.absolutePath)
+            File(jvmLib, "server").takeIf { it.isDirectory }?.let { add(it.absolutePath) }
+            File(jvmLib, "jli").takeIf { it.isDirectory }?.let { add(it.absolutePath) }
+            extraLibraryDirs.filter { it.isDirectory }.forEach { add(it.absolutePath) }
+            add("/system/lib64")
+        }.distinct().joinToString(":")
 
         val env = LinkedHashMap(baseEnv)
         env["JAVA_HOME"] = jvmHome.absolutePath
@@ -233,6 +242,7 @@ internal object FclLaunchSpecBuilder {
         if (!timeZoneId.isNullOrBlank()) {
             env["TZ"] = timeZoneId
         }
+        env.putAll(extraEnv)
         return FclLaunchSpec(launcherBinary.absolutePath, argv, env)
     }
 }

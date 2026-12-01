@@ -1,5 +1,5 @@
 [versions]
-agp = "8.7.3"
+agp = "8.10.1"
 kotlin = "2.0.21"
 coreKtx = "1.15.0"
 lifecycle = "2.8.7"
@@ -11,7 +11,7 @@ coroutines = "1.10.1"
 workManager = "2.10.0"
 xz = "1.10"
 commonsCompress = "1.27.1"
-aircompressor = "2.0.3"
+zstdJni = "1.5.7-12"
 immutableCollections = "0.3.8"
 ftpserver = "1.2.0"
 zxing = "3.5.3"
@@ -38,7 +38,7 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
-aircompressor = { group = "io.airlift", name = "aircompressor", version.ref = "aircompressor" }
+zstd-jni-aar = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
 kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "immutableCollections" }
 apache-ftpserver = { group = "org.apache.ftpserver", name = "ftpserver-core", version.ref = "ftpserver" }
 # 纯 Java 的二维码编码器（不含 Android 依赖，只用来把引导文本画成位图）

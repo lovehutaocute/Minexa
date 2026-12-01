@@ -19,9 +19,8 @@
 
     <!-- 前台服务常驻通知（Android 9-） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- Android 13+：specialUse 类型需配套权限 -->
+    <!-- Android 13+：specialUse 类型需配套权限（移除 dataSync 避免 24h 内 6h 强制超时被杀） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Android 13+：通知运行时权限 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -31,9 +30,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 保活：开机自启（可选） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Android 12+：精确闹钟（用于自动恢复，回退方案用非精确闹钟） -->
+    <!-- Android 12+：精确闹钟（用于自动恢复，未授权时退回非精确闹钟；不使用商店受限的 USE_EXACT_ALARM） -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <!-- 后台启动 Service 所需（用于自动恢复路径） -->
     <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
@@ -63,19 +61,21 @@
         <package android:name="com.samsung.android.sm" />
         <package android:name="com.asus.mobilemanager" />
         <package android:name="com.evenwell.powersaving.g3" />
+        <!-- targetSdk 30+ 包可见性：应用内 APK 安装器查询与外部浏览器链接 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
     </queries>
 
-    <!--
-        extractNativeLibs 必须为 true。
-
-        NativeLibraryBundler 依赖它：jniLibs 下随 APK 打包的 Termux 依赖库
-        （libandroid-glob / libtalloc / libiconv 等）需要被系统「解压成真实文件」
-        到 nativeLibraryDir，App 才能把它们复制进 Termux 的库目录。
-
-        targetSdk = 28 时这本来就是默认行为，但 Android 10（API 29）起默认变成
-        false —— 那种情况下 .so 只以 mmap 形式供 dlopen 使用，磁盘上拿不到可读
-        文件，复制会静默失败、退回「缺库」状态且不报错。显式写死以杜绝这种隐患。
-    -->
     <application
         android:name=".McApplication"
         android:allowBackup="false"
@@ -88,8 +88,7 @@
         android:theme="@style/Theme.MineServeMobile"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="false"
-        tools:targetApi="34"
-        android:extractNativeLibs="true">
+        tools:targetApi="34">
 
         <activity
             android:name=".MainActivity"
@@ -114,10 +113,10 @@
             android:enabled="true"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="specialUse|dataSync">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Run a user-managed Minecraft Java server process inside the app's own proot namespace; the server keeps accepting connections only while this foreground service is alive." />
+                android:value="Run user-managed Minecraft servers (Java/Bedrock/PHP) and local tunnel/watchdog services continuously while this foreground service is active." />
         </service>
 
         <!-- 进程被杀后由 WorkManager 触发的重启检测任务 -->

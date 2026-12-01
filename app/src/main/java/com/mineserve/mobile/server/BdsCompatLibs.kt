@@ -3,12 +3,9 @@ package com.mineserve.mobile.server
 import android.util.Log
 import com.mineserve.mobile.data.BdsPackageIntegrity
 import com.mineserve.mobile.data.MultiThreadDownloader
-import io.airlift.compress.zstd.ZstdInputStream
+import com.mineserve.mobile.runtime.ArchiveStreams
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
-import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -352,7 +349,7 @@ object BdsCompatLibs {
                     return@forEach
                 }
                 val text = runCatching {
-                    GzipCompressorInputStream(BufferedInputStream(gz.inputStream())).use {
+                    ArchiveStreams.detectAndDecompress(gz.inputStream()).use {
                         String(it.readBytes(), Charsets.UTF_8)
                     }
                 }.getOrNull()
@@ -585,30 +582,11 @@ object BdsCompatLibs {
         return blobs[fallback]
     }
 
-    private fun openTar(raw: InputStream): TarArchiveInputStream? {
-        val buffered = BufferedInputStream(raw, 64 * 1024)
-        buffered.mark(8)
-        val magic = ByteArray(6)
-        val len = buffered.read(magic)
-        buffered.reset()
-        val decompressed: InputStream = when {
-            len >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte() ->
-                GzipCompressorInputStream(buffered)
-            len >= 6 && magic[0] == 0xFD.toByte() && magic[1] == 0x37.toByte() &&
-                magic[2] == 0x7A.toByte() && magic[3] == 0x58.toByte() && magic[4] == 0x5A.toByte() ->
-                XZCompressorInputStream(buffered)
-            len >= 4 && magic[0] == 0x28.toByte() && magic[1] == 0xB5.toByte() &&
-                magic[2] == 0x2F.toByte() && magic[3] == 0xFD.toByte() ->
-                try {
-                    ZstdInputStream(buffered)
-                } catch (e: Throwable) {
-                    // Android 14+ 上 aircompressor 的 zstd 会抛 NoSuchFieldError（Error 不是 Exception）
-                    Log.w(TAG, "无法解压 zstd：${e.message}")
-                    return null
-                }
-            else -> buffered
-        }
-        return TarArchiveInputStream(decompressed)
+    private fun openTar(raw: InputStream): TarArchiveInputStream? = try {
+        ArchiveStreams.openAutoTar(raw)
+    } catch (e: Throwable) {
+        Log.w(TAG, "无法解压兼容库归档：${e.message}")
+        null
     }
 
     private fun readLimited(input: InputStream, size: Long): ByteArray {

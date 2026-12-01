@@ -21,7 +21,8 @@ base {
 
 android {
     namespace = "com.mineserve.mobile"
-    compileSdk = 35
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.mineserve.mobile"
@@ -162,7 +163,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.xz)
     implementation(libs.commons.compress)
-    implementation(libs.aircompressor)
+    implementation("com.github.luben:zstd-jni:${libs.versions.zstdJni.get()}@aar")
+    testImplementation("com.github.luben:zstd-jni:${libs.versions.zstdJni.get()}")
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.apache.ftpserver)
     // 二维码：玩家引导页把「网络名 + 密钥 + 直连地址」编成一张码，玩家扫码即可照抄

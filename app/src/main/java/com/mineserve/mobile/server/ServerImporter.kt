@@ -7,8 +7,8 @@ import android.provider.OpenableColumns
 import android.util.Log
 import com.mineserve.mobile.data.ServerCore
 import com.mineserve.mobile.data.ServerStorage
+import com.mineserve.mobile.runtime.ArchiveStreams
 import com.mineserve.mobile.runtime.TermuxRuntime
-import io.airlift.compress.zstd.ZstdInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -650,26 +650,7 @@ class ServerImporter(private val context: Context, private val termux: TermuxRun
             ArchiveFormat.TAR_GZ -> TarArchiveInputStream(GzipCompressorInputStream(buffered))
             ArchiveFormat.TAR_XZ -> TarArchiveInputStream(XZCompressorInputStream(buffered))
             ArchiveFormat.TAR_BZ2 -> TarArchiveInputStream(BZip2CompressorInputStream(buffered))
-            // zstd：用 aircompressor 的**纯 Java** 解码器，而不是 commons-compress 自带的
-            // ZstdCompressorInputStream —— 后者需要 com.github.luben:zstd-jni 的原生库，
-            // 而 zstd-jni 的 aarch64 .so 是 glibc 构建（NEEDED 含 libc.so.6），jar 里也没有
-            // android/ 目录，在 Android 的 bionic 上必然 dlopen 失败。
-            //
-            // 但它在 **Android 14+ 也走不通**：aircompressor 的 zstd 实现依赖
-            // `sun.misc.Unsafe.ARRAY_BYTE_BASE_OFFSET`，新版 ART 删掉了这些字段，
-            // 构造时抛 NoSuchFieldError。它是 Error，不接住会直接杀掉进程，
-            // 用户看到的是「导入时闪退」而不是报错。
-            ArchiveFormat.TAR_ZST -> TarArchiveInputStream(
-                try {
-                    ZstdInputStream(buffered)
-                } catch (e: Throwable) {
-                    throw IOException(
-                        "当前系统（Android 14+）无法解压 .tar.zst 安装包，" +
-                            "请改用 .zip / .tar.gz 格式导入",
-                        e
-                    )
-                }
-            )
+            ArchiveFormat.TAR_ZST -> TarArchiveInputStream(ArchiveStreams.openZstd(buffered))
             ArchiveFormat.TAR_LZ4 -> TarArchiveInputStream(FramedLZ4CompressorInputStream(buffered))
             else -> throw IOException("不是 tar 格式")
         }

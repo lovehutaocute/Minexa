@@ -336,29 +336,27 @@ class CommandExecutor(
         }
         lastLogPos = logFile.length()
 
-        logWatcher = object : FileObserver(logFile.absolutePath, MODIFY or MOVED_TO) {
-            override fun onEvent(event: Int, path: String?) {
-                try {
-                    val len = logFile.length()
-                    if (len < lastLogPos) {
-                        lastLogPos = 0
-                    }
-                    if (len > lastLogPos) {
-                        RandomAccessFile(logFile, "r").use { raf ->
-                            raf.seek(lastLogPos)
-                            val data = ByteArray((len - lastLogPos).toInt())
-                            raf.readFully(data)
-                            String(data).split("\n").forEach { line ->
-                                if (line.isNotBlank()) {
-                                    _consoleFlow.tryEmit(line)
-                                }
+        logWatcher = createLogWatcher(logFile) {
+            try {
+                val len = logFile.length()
+                if (len < lastLogPos) {
+                    lastLogPos = 0
+                }
+                if (len > lastLogPos) {
+                    RandomAccessFile(logFile, "r").use { raf ->
+                        raf.seek(lastLogPos)
+                        val data = ByteArray((len - lastLogPos).toInt())
+                        raf.readFully(data)
+                        String(data).split("\n").forEach { line ->
+                            if (line.isNotBlank()) {
+                                _consoleFlow.tryEmit(line)
                             }
                         }
-                        lastLogPos = len
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "logWatcher error: ${e.message}")
+                    lastLogPos = len
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "logWatcher error: ${e.message}")
             }
         }
         logWatcher?.startWatching()
@@ -368,6 +366,20 @@ class CommandExecutor(
     fun stopLogWatcher() {
         logWatcher?.stopWatching()
         logWatcher = null
+    }
+
+    private fun createLogWatcher(logFile: File, onChanged: () -> Unit): FileObserver {
+        val mask = FileObserver.MODIFY or FileObserver.MOVED_TO
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            object : FileObserver(logFile, mask) {
+                override fun onEvent(event: Int, path: String?) = onChanged()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            object : FileObserver(logFile.absolutePath, mask) {
+                override fun onEvent(event: Int, path: String?) = onChanged()
+            }
+        }
     }
 
     companion object { private const val TAG = "CommandExecutor" }

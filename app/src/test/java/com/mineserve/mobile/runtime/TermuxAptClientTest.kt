@@ -1,0 +1,102 @@
+package com.mineserve.mobile.runtime
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class TermuxAptClientTest {
+
+    private val samplePackages = """
+        Package: openjdk-17
+        Version: 17.0.21.1
+        Depends: ca-certificates-java, libandroid-shmem, zlib, alsa-plugins
+        Filename: pool/main/o/openjdk-17/openjdk-17_17.0.21.1_aarch64.deb
+        Size: 96280964
+        SHA256: 2a5d2dd9da2bca153877b664a100495262562c4a7bb6c850b00c1d6412b4c6b8
+
+        Package: ca-certificates-java
+        Version: 20240101
+        Depends: ca-certificates
+        Filename: pool/main/c/ca-certificates-java/ca-certificates-java_20240101_all.deb
+        Size: 12000
+
+        Package: ca-certificates
+        Version: 20240101
+        Filename: pool/main/c/ca-certificates/ca-certificates_20240101_all.deb
+        Size: 150000
+
+        Package: libandroid-shmem
+        Version: 0.6
+        Filename: pool/main/liba/libandroid-shmem/libandroid-shmem_0.6_aarch64.deb
+        Size: 8000
+
+        Package: zlib
+        Version: 1.3.1
+        Provides: libz
+        Filename: pool/main/z/zlib/zlib_1.3.1_aarch64.deb
+        Size: 60000
+
+        Package: alsa-plugins
+        Version: 1.2.12
+        Depends: alsa-lib, pulseaudio
+        Filename: pool/main/a/alsa-plugins/alsa-plugins_1.2.12_aarch64.deb
+        Size: 25604
+
+        Package: alsa-lib
+        Version: 1.2.12
+        Filename: pool/main/a/alsa-lib/alsa-lib_1.2.12_aarch64.deb
+        Size: 453056
+
+        Package: pulseaudio
+        Version: 17.0
+        Filename: pool/main/p/pulseaudio/pulseaudio_17.0_aarch64.deb
+        Size: 848676
+    """.trimIndent()
+
+    @Test
+    fun parsePackagesAndResolveHeadlessClosure() {
+        val parsed = TermuxAptClient.parsePackages(samplePackages, "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main")
+        assertEquals(8, parsed.size)
+
+        val index = TermuxAptClient.buildIndex(parsed)
+        assertNotNull(index.find("libz"))
+
+        val headless = TermuxAptClient.resolveClosure(
+            roots = listOf("openjdk-17"),
+            index = index,
+            excludedPackages = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS
+        ).map { it.name }
+
+        assertTrue(headless.containsAll(listOf("openjdk-17", "ca-certificates-java", "ca-certificates", "libandroid-shmem", "zlib")))
+        assertFalse(headless.contains("alsa-plugins"))
+        assertFalse(headless.contains("pulseaudio"))
+        assertEquals("openjdk-17", headless.last())
+    }
+
+    @Test
+    fun resolveFullClosureIncludesOptionalAudio() {
+        val parsed = TermuxAptClient.parsePackages(samplePackages, "https://example.org")
+        val index = TermuxAptClient.buildIndex(parsed)
+        val full = TermuxAptClient.resolveClosure(listOf("openjdk-17"), index).map { it.name }
+
+        assertTrue(full.contains("alsa-plugins"))
+        assertTrue(full.contains("pulseaudio"))
+    }
+
+    @Test
+    fun writeNativeFontConfigCreatesSystemFontDirs() {
+        val tempRoot = kotlin.io.path.createTempDirectory("fonts-test").toFile()
+        try {
+            val conf = TermuxAptClient.writeNativeFontConfig(tempRoot)
+            assertTrue(conf.isFile)
+            val content = conf.readText()
+            assertTrue(content.contains("/system/fonts"))
+            assertTrue(File(tempRoot, "share/fonts").isDirectory)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+}

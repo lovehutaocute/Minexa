@@ -185,27 +185,48 @@ object AppUpdateService {
         val pm = context.packageManager
         val installed = signatureDigests(pm, context.packageName) ?: return false
         val archive = runCatching {
-            @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
+            }
         }.getOrNull() ?: return false
-        @Suppress("DEPRECATION")
-        val candidate = archive.signatures
-            ?.mapNotNull { sig -> sig?.toByteArray()?.let { sha256Of(it) } }
-            ?.toSet()
-            .orEmpty()
+        val candidate = extractSignatureDigests(archive)
         return candidate.isNotEmpty() && candidate.any { it in installed }
     }
 
-    @Suppress("DEPRECATION")
     private fun signatureDigests(pm: android.content.pm.PackageManager, packageName: String): Set<String>? {
         val info = runCatching {
-            pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            }
         }.getOrNull() ?: return null
-        val digests = info.signatures
+        return extractSignatureDigests(info).ifEmpty { null }
+    }
+
+    private fun extractSignatureDigests(info: android.content.pm.PackageInfo): Set<String> {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            val signers = if (signingInfo != null) {
+                if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+            } else {
+                null
+            }
+            val modern = signers
+                ?.mapNotNull { sig -> sig?.toByteArray()?.let { sha256Of(it) } }
+                ?.toSet()
+                .orEmpty()
+            if (modern.isNotEmpty()) return modern
+        }
+        @Suppress("DEPRECATION")
+        return info.signatures
             ?.mapNotNull { sig -> sig?.toByteArray()?.let { sha256Of(it) } }
             ?.toSet()
             .orEmpty()
-        return digests.ifEmpty { null }
     }
 
     private fun sha256Of(bytes: ByteArray): String =
