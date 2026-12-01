@@ -27,7 +27,7 @@ android {
     defaultConfig {
         applicationId = "com.mineserve.mobile"
         minSdk = 26
-        targetSdk = 28
+        targetSdk = 36
         versionCode = 69
         versionName = "1.5.8"
 
@@ -99,22 +99,16 @@ android {
     }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1,DEPENDENCIES}" }
-        // 与 AndroidManifest 的 extractNativeLibs="true" 配对。
-        // jniLibs 里随包附带的 Termux 依赖库必须被解压成真实文件
-        // （nativeLibraryDir/*.so），NativeLibraryBundler 才能复制到 Termux 库目录。
-        // 不显式声明的话，未来 Gradle/AGP 升级可能默认改成"压缩存放"，
-        // 这些库就只会以 mmap 形式存在，复制不出来，apt/dpkg 又会回到链接失败。
+        // jniLibs 解压存放（useLegacyPackaging = true）：使 libshell.so / libproot.so /
+        // libphploader.so / liblaunch.so / libfrpcloader.so 以独立可执行文件形式落在
+        // nativeLibraryDir，受 SELinux apk_data_file 执行域白名单保护，满足 targetSdk >= 29 W^X。
         jniLibs {
             useLegacyPackaging = true
-            // 这些是第三方预编译库（取自 Termux bootstrap rootfs），本就已经 strip 过；
-            // 再 strip 一次没有收益，却会让构建依赖 NDK 的 llvm-strip（CI 不装 NDK）。
-            // 跳过 strip 后，打包结果与 rootfs 里的库逐字节一致，便于比对与排查。
             keepDebugSymbols += "**/*.so"
         }
     }
     lint {
         abortOnError = false
-        disable += "ExpiredTargetSdkVersion"
     }
     testOptions {
         unitTests {

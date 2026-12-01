@@ -74,7 +74,7 @@ target_include_directories(proot_loader PRIVATE "${PROOT_DIR}")
 target_compile_options(proot_loader PRIVATE -fPIC -ffreestanding -O2)
 target_link_options(proot_loader PRIVATE
         -static -nostdlib
-        -Wl,--build-id=none,-Ttext=0x5400000000,--rosegment,-z,noexecstack,-z,max-page-size=16384
+        -Wl,--no-gc-sections,-u,pokedata_workaround,--build-id=none,-Ttext=0x5400000000,--rosegment,-z,noexecstack,-z,max-page-size=16384
 )
 
 get_filename_component(NDK_TOOLCHAIN_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
