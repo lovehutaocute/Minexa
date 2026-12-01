@@ -309,18 +309,14 @@ internal class McpToolRunner(
     }
 
     private suspend fun installDependencies(args: JsonObject?): McpToolResult {
-        if (!termux.isReady()) return notReady()
-        // 服务端运行中一律拒绝：apt 要在同一个 rootfs 里跑重活，实测会把正在跑的 MC 进程
-        // SIGKILL 掉（应用日志 `[crash] 检测到异常退出(exit=137)`，startupPhase 变 Failed），
-        // 而 AI 只会看到 job succeeded，完全不知道服务端已经倒了。与 remove_dependencies 同规则。
         if (termux.isMcRunning()) {
             return bad(
                 "The server is running; stop it before installing dependencies " +
-                    "(apt runs in the same rootfs and has been observed to kill the MC process with exit=137)."
+                    "(runtime files cannot be updated while MC is running)."
             )
         }
         return runJob(args, "install_dependencies") { job ->
-            job.log("Installing runtime dependencies (fonts / frp / proot) via apt...")
+            job.log("Installing runtime dependencies (fonts / native proot)...")
             val ok = controller.installDependencies()
             if (!ok) {
                 dumpAppLog(job)
@@ -331,35 +327,27 @@ internal class McpToolRunner(
     }
 
     private suspend fun removeDependencies(args: JsonObject?): McpToolResult {
-        requireConfirm(args, "remove the installed Termux dependencies (fonts / frp / proot)")?.let { return it }
+        requireConfirm(args, "remove the installed runtime dependencies (fonts / proot)")?.let { return it }
         if (termux.isMcRunning()) return bad("The server is running; stop it before removing dependencies.")
         val removed = termux.deleteDependencies()
         return McpToolResult("Dependency removal finished ($removed entries touched). Verify with get_runtime_info.")
     }
 
     private suspend fun installAptPackage(args: JsonObject?): McpToolResult {
-        if (!termux.isReady()) return notReady()
         if (termux.isMcRunning()) return serverBusyError("installing apt packages")
         val packages = McpArgs.stringList(args, "packages")
         if (packages.isEmpty()) return bad("Missing required argument: packages (string or array of apt package names)")
         val invalid = packages.firstOrNull { !APT_PACKAGE_RE.matches(it) }
         if (invalid != null) {
-            // 这些名字会被拼进 /system/bin/sh -c 的命令行：不含空格的参数不做引号包裹，
-            // 所以 `pkg;id` 这种没有空格的注入串会直接生效。必须在入口按字符白名单挡住。
             return bad("Invalid package name '$invalid'. Allowed: letters, digits, '.', '+', '-', '_' (max 64 chars).")
         }
         return runJob(args, "install_apt_package:${packages.joinToString("+")}") { job ->
-            job.log("apt: preparing ${packages.joinToString(" ")}")
-            if (!termux.prepareAptPackages(*packages.toTypedArray())) {
-                throw IllegalStateException("apt update failed for ${packages.joinToString(" ")}; try set_apt_mirror or repair_runtime {\"target\":\"apt\"}")
+            job.log("apt(kotlin): resolving & installing ${packages.joinToString(" ")}")
+            val res = termux.installAptPackagesNative(packages) { msg -> job.log(msg) }
+            if (!res.success) {
+                throw IllegalStateException(res.error ?: "Native APT installation failed; try set_apt_mirror")
             }
-            val code = termux.execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y",
-                *packages.toTypedArray()
-            )
-            if (code != 0) throw IllegalStateException("apt-get install failed (exit=$code)")
-            termux.repairInstalledCommands()
-            "installed ${packages.joinToString(", ")}"
+            "installed ${res.installedPackages.joinToString(", ")} (${res.filesWritten} files)"
         }
     }
 

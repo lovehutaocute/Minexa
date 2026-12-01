@@ -705,9 +705,7 @@ class McServerController(
                 val code = when (step) {
                     InstallStep.Jdk -> 0
                     InstallStep.Fonts -> if (termux.installFontsNative()) 0 else 1
-                    InstallStep.Proot -> if (termux.isReady() && termux.prepareAptPackages("proot")) {
-                        termux.execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y", "proot")
-                    } else 1
+                    InstallStep.Proot -> if (termux.isDependencyInstalled(InstallStep.Proot)) 0 else 1
                 }
                 if (code == 0) {
                     if (step == InstallStep.Fonts) {

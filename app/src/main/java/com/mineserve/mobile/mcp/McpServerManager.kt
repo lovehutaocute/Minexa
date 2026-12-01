@@ -474,8 +474,8 @@ class McpServerManager(
         val timeoutSec = (McpProtocol.intArg(args, "timeout_sec") ?: 60).coerceIn(5, 300)
         val maxOutputLines = 800
         termuxMutex.withLock {
-            // 与 UI 终端一致：执行前修复环境（幂等，毫秒级）
-            withContext(Dispatchers.IO) { app.termuxRuntime.refreshTermux() }
+            // 确保原生 shell rc 环境就绪
+            withContext(Dispatchers.IO) { app.termuxRuntime.ensureShellRcFile() }
             val output = Collections.synchronizedList(ArrayList<String>())
             val latch = CountDownLatch(1)
             var exitCode = Int.MIN_VALUE

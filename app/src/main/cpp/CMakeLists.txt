@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18.1)
 
-project("mineserve_frp" C)
+project("mineserve_frp" C ASM)
 
 set(CMAKE_C_STANDARD 11)
 
@@ -38,7 +38,7 @@ target_link_libraries(frpcloader dl log)
 add_library(minexapty SHARED pty_bridge.c)
 target_link_libraries(minexapty log)
 
-# ─── liblaunch.so ─── PIE JVM 启动器（dlopen FCL JRE 的 libjli.so） ──────────
+# ─── liblaunch.so ─── PIE JVM 启动器（dlopen FCL / Termux JRE 的 libjli.so） ──
 add_executable(launch jvm_launcher.c)
 set_target_properties(launch PROPERTIES
         PREFIX "lib"
@@ -47,3 +47,162 @@ set_target_properties(launch PROPERTIES
 target_compile_options(launch PRIVATE -fPIE)
 target_link_options(launch PRIVATE -fPIE -pie -Wl,-z,max-page-size=16384)
 target_link_libraries(launch dl log)
+
+# ─── libphploader.so ─── 用户态静态 ELF 加载器（targetSdk 36 运行 AndroidPHP） ──
+add_executable(phploader phploader.c)
+set_target_properties(phploader PROPERTIES
+        PREFIX "lib"
+        SUFFIX ".so"
+        OUTPUT_NAME "phploader")
+target_compile_options(phploader PRIVATE -fPIE)
+target_link_options(phploader PRIVATE -fPIE -pie -Wl,-z,max-page-size=16384)
+target_link_libraries(phploader log)
+
+# ─── libproot-loader.so + libproot.so ─── NDK 原生 PRoot（静态链接 talloc，16KB 对齐）
+set(PROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/proot")
+set(TALLOC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/talloc")
+
+add_executable(proot_loader
+        "${PROOT_DIR}/loader/loader.c"
+        "${PROOT_DIR}/loader/assembly.S"
+)
+set_target_properties(proot_loader PROPERTIES
+        PREFIX "lib"
+        SUFFIX ".so"
+        OUTPUT_NAME "proot-loader")
+target_include_directories(proot_loader PRIVATE "${PROOT_DIR}")
+target_compile_options(proot_loader PRIVATE -fPIC -ffreestanding -O2)
+target_link_options(proot_loader PRIVATE
+        -static -nostdlib
+        -Wl,--build-id=none,-Ttext=0x5400000000,--rosegment,-z,noexecstack,-z,max-page-size=16384
+)
+
+get_filename_component(NDK_TOOLCHAIN_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
+find_program(LLVM_NM_TOOL NAMES llvm-nm llvm-nm.exe HINTS "${NDK_TOOLCHAIN_BIN}" REQUIRED)
+set(PROOT_LOADER_INFO_C "${CMAKE_CURRENT_BINARY_DIR}/loader-info.c")
+add_custom_command(
+        OUTPUT "${PROOT_LOADER_INFO_C}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLLVM_NM=${LLVM_NM_TOOL}"
+            "-DLOADER_BIN=$<TARGET_FILE:proot_loader>"
+            "-DOUTPUT_FILE=${PROOT_LOADER_INFO_C}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/gen_loader_info.cmake"
+        DEPENDS proot_loader "${CMAKE_CURRENT_SOURCE_DIR}/gen_loader_info.cmake"
+        COMMENT "Generating PRoot loader-info.c"
+)
+
+add_executable(proot_bin
+        "${TALLOC_DIR}/talloc.c"
+        "${PROOT_LOADER_INFO_C}"
+        "${PROOT_DIR}/cli/cli.c"
+        "${PROOT_DIR}/cli/proot.c"
+        "${PROOT_DIR}/cli/note.c"
+        "${PROOT_DIR}/execve/enter.c"
+        "${PROOT_DIR}/execve/exit.c"
+        "${PROOT_DIR}/execve/shebang.c"
+        "${PROOT_DIR}/execve/elf.c"
+        "${PROOT_DIR}/execve/ldso.c"
+        "${PROOT_DIR}/execve/auxv.c"
+        "${PROOT_DIR}/execve/aoxp.c"
+        "${PROOT_DIR}/path/binding.c"
+        "${PROOT_DIR}/path/glue.c"
+        "${PROOT_DIR}/path/canon.c"
+        "${PROOT_DIR}/path/f2fs-bug.c"
+        "${PROOT_DIR}/path/path.c"
+        "${PROOT_DIR}/path/proc.c"
+        "${PROOT_DIR}/path/temp.c"
+        "${PROOT_DIR}/syscall/seccomp.c"
+        "${PROOT_DIR}/syscall/syscall.c"
+        "${PROOT_DIR}/syscall/chain.c"
+        "${PROOT_DIR}/syscall/enter.c"
+        "${PROOT_DIR}/syscall/exit.c"
+        "${PROOT_DIR}/syscall/sysnum.c"
+        "${PROOT_DIR}/syscall/socket.c"
+        "${PROOT_DIR}/syscall/heap.c"
+        "${PROOT_DIR}/syscall/rlimit.c"
+        "${PROOT_DIR}/syscall/pipe_shadow.c"
+        "${PROOT_DIR}/syscall/netlink_fds.c"
+        "${PROOT_DIR}/tracee/tracee.c"
+        "${PROOT_DIR}/tracee/mem.c"
+        "${PROOT_DIR}/tracee/reg.c"
+        "${PROOT_DIR}/tracee/event.c"
+        "${PROOT_DIR}/tracee/seccomp.c"
+        "${PROOT_DIR}/tracee/statx.c"
+        "${PROOT_DIR}/ptrace/ptrace.c"
+        "${PROOT_DIR}/ptrace/user.c"
+        "${PROOT_DIR}/ptrace/wait.c"
+        "${PROOT_DIR}/extension/extension.c"
+        "${PROOT_DIR}/extension/ashmem_memfd/ashmem_memfd.c"
+        "${PROOT_DIR}/extension/kompat/kompat.c"
+        "${PROOT_DIR}/extension/fake_id0/chown.c"
+        "${PROOT_DIR}/extension/fake_id0/getsockopt.c"
+        "${PROOT_DIR}/extension/fake_id0/sendmsg.c"
+        "${PROOT_DIR}/extension/fake_id0/socket.c"
+        "${PROOT_DIR}/extension/fake_id0/open.c"
+        "${PROOT_DIR}/extension/fake_id0/unlink.c"
+        "${PROOT_DIR}/extension/fake_id0/rename.c"
+        "${PROOT_DIR}/extension/fake_id0/chmod.c"
+        "${PROOT_DIR}/extension/fake_id0/utimensat.c"
+        "${PROOT_DIR}/extension/fake_id0/access.c"
+        "${PROOT_DIR}/extension/fake_id0/exec.c"
+        "${PROOT_DIR}/extension/fake_id0/link.c"
+        "${PROOT_DIR}/extension/fake_id0/symlink.c"
+        "${PROOT_DIR}/extension/fake_id0/mk.c"
+        "${PROOT_DIR}/extension/fake_id0/stat.c"
+        "${PROOT_DIR}/extension/fake_id0/helper_functions.c"
+        "${PROOT_DIR}/extension/fake_id0/fake_id0.c"
+        "${PROOT_DIR}/extension/hidden_files/hidden_files.c"
+        "${PROOT_DIR}/extension/mountinfo/mountinfo.c"
+        "${PROOT_DIR}/extension/port_switch/port_switch.c"
+        "${PROOT_DIR}/extension/sysvipc/sysvipc.c"
+        "${PROOT_DIR}/extension/sysvipc/sysvipc_msg.c"
+        "${PROOT_DIR}/extension/sysvipc/sysvipc_sem.c"
+        "${PROOT_DIR}/extension/sysvipc/sysvipc_shm.c"
+        "${PROOT_DIR}/extension/link2symlink/link2symlink.c"
+        "${PROOT_DIR}/extension/fix_symlink_size/fix_symlink_size.c"
+)
+set_target_properties(proot_bin PROPERTIES
+        PREFIX "lib"
+        SUFFIX ".so"
+        OUTPUT_NAME "proot")
+target_include_directories(proot_bin PRIVATE "${PROOT_DIR}" "${TALLOC_DIR}")
+target_compile_definitions(proot_bin PRIVATE
+        _FILE_OFFSET_BITS=64
+        _GNU_SOURCE
+        PROOT_UNBUNDLE_LOADER="/system/bin"
+)
+target_compile_options(proot_bin PRIVATE -fPIE -O2 -Wno-unused-parameter -Wno-sign-compare -Wno-deprecated-declarations)
+target_link_options(proot_bin PRIVATE -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384)
+
+# ─── libshell.so ─── NDK 原生 mksh 交互式终端与脚本执行器（16KB 对齐） ──────
+set(MKSH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mksh")
+add_executable(shell_bin
+        "${MKSH_DIR}/edit.c"
+        "${MKSH_DIR}/eval.c"
+        "${MKSH_DIR}/exec.c"
+        "${MKSH_DIR}/expr.c"
+        "${MKSH_DIR}/funcs.c"
+        "${MKSH_DIR}/histrap.c"
+        "${MKSH_DIR}/jobs.c"
+        "${MKSH_DIR}/lalloc.c"
+        "${MKSH_DIR}/lex.c"
+        "${MKSH_DIR}/main.c"
+        "${MKSH_DIR}/misc.c"
+        "${MKSH_DIR}/shf.c"
+        "${MKSH_DIR}/strlcpy.c"
+        "${MKSH_DIR}/syn.c"
+        "${MKSH_DIR}/tree.c"
+        "${MKSH_DIR}/ulimit.c"
+        "${MKSH_DIR}/var.c"
+)
+set_target_properties(shell_bin PROPERTIES
+        PREFIX "lib"
+        SUFFIX ".so"
+        OUTPUT_NAME "shell")
+target_include_directories(shell_bin PRIVATE "${MKSH_DIR}")
+target_compile_definitions(shell_bin PRIVATE
+        MKSH_USE_AUTOCONF_H
+        MKSH_ASSUME_UTF8=1
+)
+target_compile_options(shell_bin PRIVATE -fPIE -O2 -Wno-unused-parameter -Wno-sign-compare)
+target_link_options(shell_bin PRIVATE -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384)

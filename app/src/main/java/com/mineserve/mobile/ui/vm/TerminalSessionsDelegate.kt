@@ -101,7 +101,8 @@ internal class TerminalSessionsDelegate(
     fun isPtyAvailable(): Boolean = PtyNative.isAvailable()
 
     fun ensureTermuxInteractiveShell(id: String) {
-        if (!isBootstrapped.value || !PtyNative.isAvailable()) return
+        if (!PtyNative.isAvailable()) return
+        if (!isBootstrapped.value && !termuxRuntime.hasNativeShell()) return
         val session = _terminalSessions.value.firstOrNull { it.id == id } ?: return
         if (session.type != TerminalSessionType.Termux) return
         val existing = ptyShells[id]

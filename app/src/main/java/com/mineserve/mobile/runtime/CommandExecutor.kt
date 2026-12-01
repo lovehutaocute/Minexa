@@ -45,31 +45,53 @@ class CommandExecutor(
         _consoleFlow.tryEmit(line)
     }
 
-    /** 使用 Android 系统 sh 执行，避免 app_data_file 执行限制 */
+    private fun nativeShellBinary(): File? =
+        extraLibraryDir?.takeIf { it.isNotBlank() }
+            ?.let { File(it, NativeLibraryBundler.SHELL_LIB) }
+            ?.takeIf { it.isFile && it.canExecute() }
+
+    private fun isBundledNativeExecutable(path: String): Boolean {
+        val dir = extraLibraryDir?.takeIf { it.isNotBlank() } ?: return false
+        return runCatching { File(path).canonicalPath.startsWith(File(dir).canonicalPath + File.separator) }
+            .getOrDefault(false)
+    }
+
+    /** 构建命令执行参数：优先直连 nativeLibraryDir 二进制或原生 libshell.so，摆脱 app_data_file 执行限制 */
     private fun buildExecCommand(command: List<String>): List<String> {
-        val sh = "/system/bin/sh"
+        val first = command.firstOrNull()
+        if (first != null && isBundledNativeExecutable(first)) {
+            return command
+        }
+        val nativeShell = nativeShellBinary()
+        val sh = nativeShell?.absolutePath ?: "/system/bin/sh"
         val prefix = installer.rootDir.absolutePath
-        // 显式设置 PATH 和 LD_LIBRARY_PATH，确保 /system/bin/sh 能找到 Termux 命令
-        // ProcessBuilder.environment() 在某些 Android 版本上可能不正确传递 PATH
-        // LD_LIBRARY_PATH 需包含 usr/lib/（Termux compat 实际解压路径），否则 proot 找不到 libtalloc.so.2
+        val nativeRuntime = File(installer.rootDir.parentFile, "native-runtime")
         val compatUsr = "$prefix/data/data/com.termux/files/usr"
         val compatUsrLib = "$compatUsr/lib"
-        // java.io.tmpdir 在 Android 上是 app 私有 cache 目录，用于暴露打包进来的 Termux 共享库
         val bundledLib = extraLibraryDir
         val libPath = buildList {
+            if (nativeRuntime.isDirectory) {
+                add("${nativeRuntime.absolutePath}/lib")
+                add("${nativeRuntime.absolutePath}/usr/lib")
+            }
             add("$prefix/lib")
             add(compatUsrLib)
             add("$prefix/usr/lib")
             bundledLib?.let { add(it) }
             add("/system/lib64")
-        }.joinToString(":")
+        }.distinct().joinToString(":")
+        val fontConf = File(nativeRuntime, "etc/fonts/fonts.conf").takeIf { it.isFile }
+            ?: File(prefix, "etc/fonts/fonts.conf")
+        val rcFile = File(nativeRuntime, "etc/minexa.mkshrc").takeIf { it.isFile }
+        val rcPrefix = if (nativeShell != null && rcFile != null) ". ${shellQuote(rcFile.absolutePath)}; " else ""
         val envSetup = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/bin/applets:$prefix/libexec:/system/bin:/system/xbin'; " +
             "export LD_LIBRARY_PATH='$libPath'; " +
-            "export FONTCONFIG_PATH='$prefix/etc/fonts'; " +
-            "export FONTCONFIG_FILE='$prefix/etc/fonts/fonts.conf'; " +
-            "export PREFIX='$prefix'; " +
+            "export FONTCONFIG_PATH='${fontConf.parentFile?.absolutePath ?: "$prefix/etc/fonts"}'; " +
+            "export FONTCONFIG_FILE='${fontConf.absolutePath}'; " +
+            "export PREFIX='${if (nativeRuntime.isDirectory) nativeRuntime.absolutePath else prefix}'; " +
             "export HOME='$prefix/home'; " +
-            "export TMPDIR='$prefix/tmp'; "
+            "export TMPDIR='${File(installer.rootDir.parentFile, "cache/tmp").apply { mkdirs() }.absolutePath}'; " +
+            rcPrefix
         val cmdStr = command.joinToString(" ") { arg ->
             if (isSafeShellWord(arg)) arg else shellQuote(arg)
         }

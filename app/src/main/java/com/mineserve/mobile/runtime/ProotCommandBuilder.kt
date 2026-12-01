@@ -176,13 +176,18 @@ object ProotCommandBuilder {
         return args
     }
 
-    /** 取一个已存在的 proot 可执行文件；找不到就抛（原 4 处的统一行为） */
-    fun resolveProot(rootDir: java.io.File): java.io.File =
-        listOf(
+    /** 取一个已存在的 proot 可执行文件；优先使用随 APK 打包在 nativeLibraryDir 的原生 libproot.so */
+    fun resolveProot(rootDir: java.io.File, nativeLibDir: String? = null): java.io.File {
+        val bundled = nativeLibDir?.takeIf { it.isNotBlank() }?.let {
+            java.io.File(it, NativeLibraryBundler.PROOT_LIB)
+        }?.takeIf { it.isFile && it.canExecute() }
+        if (bundled != null) return bundled
+        return listOf(
             java.io.File(rootDir, "bin/proot"),
             java.io.File(rootDir, "usr/bin/proot"),
         ).firstOrNull { it.isFile && it.canExecute() }
             ?: throw RuntimeException("proot is not available")
+    }
 
     /**
      * 拼成 `/system/bin/sh -c` 用的字符串。

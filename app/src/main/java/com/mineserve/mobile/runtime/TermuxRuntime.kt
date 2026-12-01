@@ -84,6 +84,101 @@ class TermuxRuntime(context: Context) {
      */
     internal val fclJre = FclJreInstaller(context)
 
+    private fun bundledExec(name: String): File? =
+        bundledLibDir?.takeIf { it.isNotBlank() }
+            ?.let { File(it, name) }
+            ?.takeIf { it.isFile && it.canExecute() }
+
+    private fun nativeProotBinary(): File? = bundledExec(NativeLibraryBundler.PROOT_LIB)
+    private fun nativeProotLoader(): File? =
+        bundledLibDir?.takeIf { it.isNotBlank() }
+            ?.let { File(it, NativeLibraryBundler.PROOT_LOADER_LIB) }
+            ?.takeIf { it.isFile }
+    private fun nativePhpLoader(): File? = bundledExec(NativeLibraryBundler.PHP_LOADER_LIB)
+    private fun nativeShellBinary(): File? = bundledExec(NativeLibraryBundler.SHELL_LIB)
+
+    fun hasNativeShell(): Boolean = nativeShellBinary() != null
+
+    suspend fun installAptPackagesNative(
+        packages: List<String>,
+        onLog: (String) -> Unit = {}
+    ): TermuxAptClient.InstallResult {
+        val res = TermuxAptClient.installPackages(
+            rootPackages = packages,
+            targetDir = nativeRuntimeDir,
+            cacheDir = appContext.cacheDir,
+            preferredMirror = preferredAptMirror,
+            includeTur = packages.any { it.contains("11") },
+            excludedDeps = emptySet(),
+            onLog = {
+                emitLog(it)
+                onLog(it)
+            }
+        )
+        runCatching { ensureShellRcFile() }
+        return res
+    }
+
+    /** 生成内置 `libshell.so` (mksh) 启动配置文件，将 `java`/`proot`/`php`/`frpc` 映射到 `nativeLibraryDir`。 */
+    fun ensureShellRcFile(): File {
+        val etcDir = File(nativeRuntimeDir, "etc").apply { mkdirs() }
+        val rc = File(etcDir, "minexa.mkshrc")
+        val homeDir = File(appContext.filesDir, "home").apply { mkdirs() }
+        val tmpDir = File(appContext.cacheDir, "tmp").apply { mkdirs() }
+        val fontConf = nativeFontConfigFile()
+        val nativeLib = bundledLibDir.orEmpty()
+        val javaHomeDir = listOf(JavaVersion.Java25, JavaVersion.Java21, JavaVersion.Java17, JavaVersion.Java11)
+            .firstNotNullOfOrNull { v ->
+                jdkHome(v)?.takeIf { FclLaunchSpecBuilder.findLibJli(it) != null }
+                    ?: fclJre.takeIf { it.isInstalled(v) }?.javaBinary(v)?.parentFile?.parentFile
+            }
+        val libJli = javaHomeDir?.let { FclLaunchSpecBuilder.findLibJli(it) }
+        val extraLibs = (listOfNotNull(
+            javaHomeDir?.let { File(it, "lib").absolutePath },
+            javaHomeDir?.let { File(it, "lib/jli").takeIf(File::isDirectory)?.absolutePath },
+            javaHomeDir?.let { File(it, "lib/server").takeIf(File::isDirectory)?.absolutePath }
+        ) + nativeRuntimeLibDirs().map { it.absolutePath } + "/system/lib64").distinct().joinToString(":")
+        val phpBin = phpBinaryFor(PhpVersion.Default)
+        val phpIni = File(phpBin.parentFile, "php.ini")
+
+        val script = buildString {
+            appendLine("# Minexa native shell rc (targetSdk 36 / libshell.so)")
+            appendLine("export PREFIX='${nativeRuntimeDir.absolutePath}'")
+            appendLine("export HOME='${homeDir.absolutePath}'")
+            appendLine("export TMPDIR='${tmpDir.absolutePath}'")
+            appendLine("export MINEXA_NATIVE_LIB='$nativeLib'")
+            appendLine("export FONTCONFIG_PATH='${fontConf.parentFile?.absolutePath ?: ""}'")
+            appendLine("export FONTCONFIG_FILE='${fontConf.absolutePath}'")
+            appendLine("export PATH='${nativeRuntimeDir.absolutePath}/bin:/system/bin:/system/xbin'")
+            appendLine("export PS1='\u001b[32mminexa\u001b[0m:\u001b[34m\$PWD\u001b[0m\\$ '")
+            if (javaHomeDir != null && nativeLib.isNotEmpty()) {
+                appendLine("export JAVA_HOME='${javaHomeDir.absolutePath}'")
+                val ipv6Preload = ipv6FixLibPath()?.let { "LD_PRELOAD='$it' " }.orEmpty()
+                appendLine(
+                    "java() { ${ipv6Preload}JAVA_HOME='${javaHomeDir.absolutePath}' " +
+                        (libJli?.let { "EC_LIBJLI='${it.absolutePath}' " }.orEmpty()) +
+                        "LD_LIBRARY_PATH='$extraLibs' " +
+                        "'$nativeLib/${NativeLibraryBundler.LAUNCHER_LIB}' -Djdk.lang.Process.launchMechanism=FORK \"\$@\"; }"
+                )
+            }
+            if (nativeLib.isNotEmpty()) {
+                appendLine(
+                    "proot() { PROOT_LOADER='$nativeLib/${NativeLibraryBundler.PROOT_LOADER_LIB}' " +
+                        "PROOT_TMP_DIR='${tmpDir.absolutePath}' " +
+                        "'$nativeLib/${NativeLibraryBundler.PROOT_LIB}' \"\$@\"; }"
+                )
+                if (phpBin.isFile) {
+                    appendLine(
+                        "php() { PHPRC='${phpIni.absolutePath}' " +
+                            "'$nativeLib/${NativeLibraryBundler.PHP_LOADER_LIB}' '${phpBin.absolutePath}' \"\$@\"; }"
+                    )
+                }
+            }
+        }
+        runCatching { rc.writeText(script) }
+        return rc
+    }
+
     /**
      * 随 APK 打包的 Termux 共享库在设备上的可读路径（nativeLibraryDir）。
      *
@@ -331,7 +426,7 @@ class TermuxRuntime(context: Context) {
         _mcTerminalVersion.value = mcTerminalBuffer.version
     }
 
-    /** 为 Termux 标签页拉起持久交互式 PTY Shell（bash -i，失败回退 /system/bin/sh -i）。 */
+    /** 为终端标签页拉起持久交互式 PTY Shell（优先内置 libshell.so，退回 bash / /system/bin/sh）。 */
     fun startInteractiveShell(
         cols: Int,
         rows: Int,
@@ -339,23 +434,30 @@ class TermuxRuntime(context: Context) {
         onExit: (Int) -> Unit
     ): PtyProcess? {
         if (!PtyNative.isAvailable()) return null
-        val prefix = installer.rootDir.absolutePath
-        val homeDir = File(installer.rootDir, "home").apply { mkdirs() }
+        val homeDir = File(appContext.filesDir, "home").apply { mkdirs() }
+        val rcFile = runCatching { ensureShellRcFile() }.getOrNull()
+        val nativeSh = nativeShellBinary()
         val bash = File(installer.rootDir, "bin/bash")
         val bashRc = File(homeDir, ".bashrc")
-        val shellCmd = if (bash.isFile && bash.canExecute()) {
-            listOf(
+        val shellCmd = when {
+            nativeSh != null -> listOf(nativeSh.absolutePath, "-i")
+            bash.isFile && bash.canExecute() -> listOf(
                 bash.absolutePath,
                 "--noprofile",
                 "--rcfile",
                 if (bashRc.isFile) bashRc.absolutePath else "/dev/null",
                 "-i"
             )
-        } else {
-            listOf("/system/bin/sh", "-i")
+            else -> listOf("/system/bin/sh", "-i")
         }
-        val env = LinkedHashMap(ServerProcessRunner.buildUnifiedEnv(executor.termuxEnv()))
-        env["PS1"] = "\\[\\e[32m\\]minexa\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ "
+        val env = LinkedHashMap(ServerProcessRunner.buildUnifiedEnv(executor.termuxEnv())).apply {
+            if (nativeSh != null && rcFile != null) {
+                put("ENV", rcFile.absolutePath)
+            }
+            put("HOME", homeDir.absolutePath)
+            put("TMPDIR", File(appContext.cacheDir, "tmp").apply { mkdirs() }.absolutePath)
+            put("PS1", "\\[\\e[32m\\]minexa\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ ")
+        }
         val proc = runCatching {
             PtyProcess.start(shellCmd, env, homeDir, cols.coerceAtLeast(20), rows.coerceAtLeast(6))
         }.getOrNull() ?: return null
@@ -1177,7 +1279,7 @@ class TermuxRuntime(context: Context) {
 
     /** 指定 PHP 版本是否已就绪 */
     fun isPhpInstalled(version: PhpVersion = PhpVersion.Default): Boolean =
-        phpBinaryFor(version).let { it.isFile && it.canExecute() }
+        phpBinaryFor(version).let { it.isFile && (nativePhpLoader() != null || it.canExecute()) }
 
     /** 已安装的 PHP 版本集合（两处 UI 共用同一探测来源） */
     fun installedPhpVersions(): Set<PhpVersion> =
@@ -1270,8 +1372,10 @@ class TermuxRuntime(context: Context) {
             return false
         }
         tarball.delete()
-        applyExecutablePermissions(File(runtimeDir, "bin"))
-        File(runtimeDir, "php").let { if (it.isFile) runCatching { Os.chmod(it.absolutePath, 0b111_101_101) } }
+        // targetSdk >= 29 下 libphploader.so 通过 mmap 映射运行，设 0444 只读以满足 W^X 安全策略；
+        // 无 loader 的旧环境保留 0755。
+        val phpMode = if (nativePhpLoader() != null) 0b100_100_100 else 0b111_101_101
+        File(runtimeDir, "php").let { if (it.isFile) runCatching { Os.chmod(it.absolutePath, phpMode) } }
         val ok = isPhpInstalled(version)
         onLog(
             if (ok) "[php] ${version.displayName} 运行环境就绪"
@@ -1408,16 +1512,29 @@ class TermuxRuntime(context: Context) {
         return when (step) {
             InstallStep.Jdk -> isJavaInstalled(JavaVersion.Java17)
             InstallStep.Fonts -> nativeFontConfigFile().isFile && (hasFontFile() || File("/system/fonts").isDirectory)
-            InstallStep.Proot -> hasExecutable("bin/proot", "usr/bin/proot")
+            InstallStep.Proot -> (nativeProotBinary() != null && nativeProotLoader() != null) ||
+                hasExecutable("bin/proot", "usr/bin/proot")
         }
     }
 
     fun isCommandInstalled(command: String): Boolean {
+        val nativeMapped = when (command) {
+            "sh", "bash", "mksh" -> nativeShellBinary() ?: File("/system/bin/sh").takeIf { it.isFile }
+            "proot" -> nativeProotBinary()
+            "java" -> FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
+                ?.takeIf { installedJavaRuntimes().any { rt -> rt.vendor != JavaVendor.Proot } }
+            "php" -> nativePhpLoader()?.takeIf { isPhpInstalled() }
+            "frpc" -> bundledExec(NativeLibraryBundler.FRPC_LOADER_LIB)
+            else -> null
+        }
+        if (nativeMapped != null && nativeMapped.isFile && nativeMapped.canExecute()) return true
         val prefix = installer.rootDir
         return listOf(
+            File(nativeRuntimeDir, "bin/$command"),
             File(prefix, "bin/$command"),
             File(prefix, "usr/bin/$command"),
-            File(prefix, "data/data/com.termux/files/usr/bin/$command")
+            File(prefix, "data/data/com.termux/files/usr/bin/$command"),
+            File("/system/bin/$command")
         ).any { it.isFile && it.canExecute() }
     }
 
@@ -1884,24 +2001,26 @@ class TermuxRuntime(context: Context) {
         profile: ProotContainerProfile = legacyJava8Profile,
         onRootfsProgress: ((Int) -> Unit)? = null
     ): Boolean {
-        if (!prepareAptPackages("proot")) {
-            emitLog("[proot] ${profile.displayName} 前置依赖 proot 无法从 Termux 软件源获取")
-            return false
+        if (nativeProotBinary() == null || nativeProotLoader() == null) {
+            if (!prepareAptPackages("proot")) {
+                emitLog("[proot] ${profile.displayName} 前置依赖 proot 无法获取")
+                return false
+            }
+            emitLog("[proot] 正在安装 proot 与容器胶水文件")
+            val code = execOnce(
+                "apt-get", "-o", "DPkg::Lock::Timeout=60", "install",
+                "--allow-unauthenticated", "-y", "proot"
+            )
+            if (code != 0) return false
+            fixUsrBin()
+            fixScriptsOnce()
+            ensureRootfsExecutable()
+            repairProotLibraries()
+            installProotLauncher()
+            ensureRootfsExecutable()
         }
-        emitLog("[proot] 正在安装 proot 与容器胶水文件")
-        var code = execOnce(
-            "apt-get", "-o", "DPkg::Lock::Timeout=60", "install",
-            "--allow-unauthenticated", "-y", "proot"
-        )
-        if (code != 0) return false
-        fixUsrBin()
-        fixScriptsOnce()
-        ensureRootfsExecutable()
-        repairProotLibraries()
-        installProotLauncher()
-        ensureRootfsExecutable()
         if (!verifyProot()) return false
-        emitLog("[proot] proot 已就位")
+        emitLog("[proot] 原生 PRoot 已就位")
 
         // 已有可用 rootfs 时才值得花钱自检：rootfs 根本不存在时这一步必然失败，
         // 白白等一个超时、还会在控制台刷一堆 proot 报错，让人以为出了大问题。
@@ -2105,23 +2224,17 @@ class TermuxRuntime(context: Context) {
 
     private fun prootEnvironment(tuning: ProotLaunchTuning = ProotLaunchTuning()): Map<String, String> {
         val prefix = installer.rootDir.absolutePath
-        val tmp = File(installer.rootDir, "tmp").apply { mkdirs() }.absolutePath
+        val tmpRoot = if (nativeProotBinary() != null) nativeRuntimeDir else installer.rootDir
+        val tmp = File(tmpRoot, "tmp").apply { mkdirs() }.absolutePath
+        val loaderPath = nativeProotLoader()?.absolutePath ?: "$prefix/libexec/proot/loader"
         return buildMap {
             put("PROOT_TMP_DIR", tmp)
             put("TMPDIR", tmp)
-            put("TERMUX_PREFIX", prefix)
-            put("TERMUX_HOME", "$prefix/home")
-            put("TERMUX__PREFIX", prefix)
-            put("TERMUX__HOME", "$prefix/home")
+            put("PROOT_LOADER", loaderPath)
+            put("PROOT_LOADER_32", "$prefix/libexec/proot/loader32")
             put("TERMUX_APP_PACKAGE", "com.mineserve.mobile")
             put("TERMUX_APP__PACKAGE_NAME", "com.mineserve.mobile")
-            put("PROOT_LOADER", "$prefix/libexec/proot/loader")
-            put("PROOT_LOADER_32", "$prefix/libexec/proot/loader32")
             put("TERMUX_VERSION", "mineServe")
-            // 关掉 proot 自带的 seccomp 加速器：部分厂商内核的 seccomp 过滤规则与
-            // proot 的加速路径不兼容，proot 会在处理某个 syscall 时自己 SIGSEGV
-            // （日志 `proot warning: signal 11 received from process -1`）。
-            // 退化成纯 ptrace 模式后 syscall 逐个代理，慢一些但不会崩。
             if (tuning.noSeccomp) put("PROOT_NO_SECCOMP", "1")
         }
     }
@@ -2178,12 +2291,10 @@ class TermuxRuntime(context: Context) {
                 profile.hostResolvConf(installer.rootDir),
                 "${profile.distro.dirName}-resolv.conf"
             )
+            val prootExec = nativeProotBinary()?.absolutePath ?: "proot"
             val args = ProotCommandBuilder.build(
                 ProotCommandBuilder.Spec(
-                    // 注意这里传的是字面量 "proot" 而不是绝对路径：
-                    // 这条路径靠 prootEnvironment() 注入的 PATH 来解析，历史上就是这样，
-                    // 换成绝对路径会改变命令内容（见 ProotCommandBuilderTest 的对应用例）。
-                    prootPath = "proot",
+                    prootPath = prootExec,
                     rootfs = rootfs.absolutePath,
                     sharedMemoryPath = shm.absolutePath,
                     resolvConfPath = resolver.absolutePath,
@@ -2963,7 +3074,8 @@ class TermuxRuntime(context: Context) {
     }
 
     private fun verifyProot(): Boolean {
-        val code = execOnce("proot", "--version")
+        val prootExec = nativeProotBinary()?.absolutePath ?: "proot"
+        val code = execOnce(prootExec, "--version")
         if (code == 0) {
             emitLog("[bootstrap] proot 启动校验通过")
         }
@@ -3352,8 +3464,12 @@ class TermuxRuntime(context: Context) {
      * （readline/ncurses 等）不在 LD_LIBRARY_PATH 内会导致启动失败（退出码 126）。
      * MC 服务器启动链（startMc）从不经过 Termux bash，因此能正常运行。
      */
-    fun execTermux(command: String, onLine: (String) -> Unit): Int =
-        executor.execWithOutput("/system/bin/sh", "-c", command, onLine = onLine)
+    fun execTermux(command: String, onLine: (String) -> Unit): Int {
+        val sh = nativeShellBinary()?.absolutePath ?: "/system/bin/sh"
+        val rc = runCatching { ensureShellRcFile() }.getOrNull()
+        val wrapped = if (rc != null) ". ${shellQuote(rc.absolutePath)}; $command" else command
+        return executor.execWithOutput(sh, "-c", wrapped, onLine = onLine)
+    }
 
     fun sendTermuxInput(input: String): Boolean = executor.sendInteractiveInput(input)
 
@@ -4661,6 +4777,11 @@ class TermuxRuntime(context: Context) {
         val sb = StringBuilder()
         sb.append("[诊断] 环境就绪: ${installer.isReady()}")
         sb.append("\n  内存页大小: " + pageSize())
+        sb.append("\n  原生 Shell: ${nativeShellBinary()?.let { fileInfo(it) } ?: "缺失"}")
+        sb.append("\n  原生 PRoot: ${nativeProotBinary()?.let { fileInfo(it) } ?: "缺失"}")
+        sb.append("\n  原生 PRoot Loader: ${nativeProotLoader()?.let { fileInfo(it) } ?: "缺失"}")
+        sb.append("\n  原生 PHP Loader: ${nativePhpLoader()?.let { fileInfo(it) } ?: "缺失"}")
+        sb.append("\n  原生 JVM 启动器: ${FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)?.let { fileInfo(it) } ?: "缺失"}")
         val first = cmd.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() }
         if (first != null) {
             sb.append("\n  bin/$first: ${fileInfo(File(prefix, "bin/$first"))}")
@@ -5159,7 +5280,7 @@ class TermuxRuntime(context: Context) {
             profile.hostResolvConf(installer.rootDir),
             "${profile.distro.dirName}-resolv.conf"
         )
-        val proot = ProotCommandBuilder.resolveProot(installer.rootDir)
+        val proot = ProotCommandBuilder.resolveProot(installer.rootDir, bundledLibDir)
         val shellArgs = ProotCommandBuilder.build(
             ProotCommandBuilder.Spec(
                 prootPath = proot.absolutePath,
@@ -5190,12 +5311,14 @@ class TermuxRuntime(context: Context) {
         emitLog("[startMc] java 路径: ${profile.displayName} → $javaBin")
         emitLog("[startMc] 正在启动 ${profile.displayName} 服务端...")
         val env = LinkedHashMap(executor.termuxEnv()).apply {
+            putAll(prootEnvironment())
             put("PROOT_TMP_DIR", prootTmp.absolutePath)
             put("TMPDIR", prootTmp.absolutePath)
         }
+        val useDirectProot = nativeProotBinary()?.absolutePath == proot.absolutePath
         return launchManagedServerProcess(
             label = "mc-ubuntu",
-            command = listOf(
+            command = if (useDirectProot) shellArgs else listOf(
                 "/system/bin/sh",
                 "-c",
                 ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { shellQuote(it) }
@@ -5842,6 +5965,23 @@ class TermuxRuntime(context: Context) {
         val logFile = prepareMcLogFile(serverDir)
         killOrphanMcProcess(serverDir)
 
+        val phpLoader = nativePhpLoader()
+        val env = LinkedHashMap(executor.termuxEnv()).apply {
+            put("PHPRC", phpIniPath)
+            put("HOME", File(appContext.filesDir, "home").apply { mkdirs() }.absolutePath)
+            put("TMPDIR", File(appContext.cacheDir, "tmp").apply { mkdirs() }.absolutePath)
+        }
+        if (phpLoader != null) {
+            Log.i(TAG, "startPhp via libphploader.so: $phpBinaryPath ${File(pharPath).name}")
+            return launchManagedServerProcess(
+                label = "php-native",
+                command = listOf(phpLoader.absolutePath, phpBinaryPath, File(pharPath).name, "--no-wizard"),
+                env = env,
+                serverDir = serverDir,
+                logFile = logFile,
+                onExit = onExit
+            )
+        }
         val compatUsr = "$prefix/data/data/com.termux/files/usr"
         val phpCmd = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:/system/bin:/system/xbin'; " +
             "export HOME='$prefix/home'; " +
@@ -5849,7 +5989,6 @@ class TermuxRuntime(context: Context) {
             "cd '$serverDir' && exec '$phpBinaryPath' '${File(pharPath).name}' --no-wizard"
 
         Log.i(TAG, "startPhp command: $phpCmd")
-        val env = LinkedHashMap(executor.termuxEnv()).apply { put("PHPRC", phpIniPath) }
         return launchManagedServerProcess(
             label = "php",
             command = listOf("/system/bin/sh", "-c", phpCmd),
@@ -6183,7 +6322,7 @@ class TermuxRuntime(context: Context) {
                 "SSL_CERT_DIR=/etc/ssl/certs"
             )
         } else emptyList()
-        val proot = ProotCommandBuilder.resolveProot(prefix)
+        val proot = ProotCommandBuilder.resolveProot(prefix, bundledLibDir)
         val bdsRoot = com.mineserve.mobile.server.BdsRuntime.rootDir(prefix)
         val shellArgs = ProotCommandBuilder.build(
             ProotCommandBuilder.Spec(
@@ -6213,12 +6352,14 @@ class TermuxRuntime(context: Context) {
         emitLog("[bds] 正在以 box64 转译启动 BDS ${version}（首次启动较慢，转译执行性能低于原生）")
         emitLog("[bds] 若见到 box64 的 Loading needed libs 提示可忽略，以出现 Starting Server 为准")
         val env = LinkedHashMap(executor.termuxEnv()).apply {
+            putAll(prootEnvironment())
             put("PROOT_TMP_DIR", prootTmp.absolutePath)
             put("TMPDIR", prootTmp.absolutePath)
         }
+        val useDirectProot = nativeProotBinary()?.absolutePath == proot.absolutePath
         return launchManagedServerProcess(
             label = "bds-box64",
-            command = listOf(
+            command = if (useDirectProot) shellArgs else listOf(
                 "/system/bin/sh",
                 "-c",
                 ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { shellQuote(it) }
@@ -6252,8 +6393,9 @@ class TermuxRuntime(context: Context) {
         if (!containerRootfsReady(profile)) {
             return@withContext listOf("容器未就绪：请先在「依赖与环境管理 → BDS」初始化环境")
         }
-        val proot = listOf(File(prefix, "bin/proot"), File(prefix, "usr/bin/proot"))
-            .firstOrNull { it.isFile && it.canExecute() }
+        val proot = nativeProotBinary()
+            ?: listOf(File(prefix, "bin/proot"), File(prefix, "usr/bin/proot"))
+                .firstOrNull { it.isFile && it.canExecute() }
             ?: return@withContext listOf("proot 不可用：请重新初始化 BDS 环境")
 
         val prootTmp = profile.prootTmpDir(prefix).apply { mkdirs() }
@@ -6324,12 +6466,15 @@ class TermuxRuntime(context: Context) {
         )
 
         val process = try {
-            ProcessBuilder(
+            val useDirect = nativeProotBinary()?.absolutePath == proot.absolutePath
+            val cmdList = if (useDirect) args else listOf(
                 "/system/bin/sh", "-c",
                 ProotCommandBuilder.toShellScript(args, prootTmp.absolutePath) { shellQuote(it) }
-            ).apply {
+            )
+            ProcessBuilder(cmdList).apply {
                 redirectErrorStream(true)
                 environment().putAll(executor.termuxEnv())
+                environment().putAll(prootEnvironment())
                 environment()["PROOT_TMP_DIR"] = prootTmp.absolutePath
                 environment()["TMPDIR"] = prootTmp.absolutePath
             }.start()
@@ -6441,33 +6586,38 @@ class TermuxRuntime(context: Context) {
 
         killOrphanMcProcess(serverDir)
 
+        val rcFile = runCatching { ensureShellRcFile() }.getOrNull()
+        val nativeShell = nativeShellBinary()
         val compatUsr = "$prefix/data/data/com.termux/files/usr"
-        // 自定义命令由用户自己写 java 路径，因此这里不解析 JDK 落点；只有预加载库
-        // 需要按来源区分（FCL 的 JRE 自带 IPv6 支持，不需要兼容层）。
-        val fullCmd = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/libexec:/system/bin:/system/xbin'; " +
-            "export LD_LIBRARY_PATH='$prefix/lib:$compatUsr/lib:$prefix/usr/lib:/system/lib64'; " +
-            preloadEnv(jvmFlavor, javaVendor) +
-            "export FONTCONFIG_PATH='$prefix/etc/fonts'; " +
-            "export FONTCONFIG_FILE='$prefix/etc/fonts/fonts.conf'; " +
-            "export PREFIX='$prefix'; " +
-            "export HOME='$prefix/home'; " +
-            "export TMPDIR='$prefix/tmp'; " +
-            "cd '$serverDir' && $command"
-
-        Log.i(TAG, "startMcCustom full command: $fullCmd")
-        // 自定义命令由用户自己写（如 `java -jar server.jar`），既不会有 `exec `，
-        // 也不保证出现 `-jar`/`-cp` 标记 —— 只保留「执行段存在且非空」这一项检查，
-        // 用来兜住「字符串拼接漏了 `+` 导致 `cd … && $command` 整段消失」。
-        assertLaunchCommandComplete(
-            fullCmd,
-            "startMcCustom",
-            requireExecPrefix = false,
-            requireLauncherMarker = false
-        )
+        val customCmd = if (nativeShell != null && rcFile != null) {
+            listOf(
+                nativeShell.absolutePath,
+                "-c",
+                ". ${shellQuote(rcFile.absolutePath)}; cd '$serverDir' && $command"
+            )
+        } else {
+            val fullCmd = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/libexec:/system/bin:/system/xbin'; " +
+                "export LD_LIBRARY_PATH='$prefix/lib:$compatUsr/lib:$prefix/usr/lib:/system/lib64'; " +
+                preloadEnv(jvmFlavor, javaVendor) +
+                "export FONTCONFIG_PATH='$prefix/etc/fonts'; " +
+                "export FONTCONFIG_FILE='$prefix/etc/fonts/fonts.conf'; " +
+                "export PREFIX='$prefix'; " +
+                "export HOME='$prefix/home'; " +
+                "export TMPDIR='$prefix/tmp'; " +
+                "cd '$serverDir' && $command"
+            Log.i(TAG, "startMcCustom full command: $fullCmd")
+            assertLaunchCommandComplete(
+                fullCmd,
+                "startMcCustom",
+                requireExecPrefix = false,
+                requireLauncherMarker = false
+            )
+            listOf("/system/bin/sh", "-c", fullCmd)
+        }
         emitLog("[startMc] 自定义启动命令: $command")
         return launchManagedServerProcess(
             label = "mc-custom",
-            command = listOf("/system/bin/sh", "-c", fullCmd),
+            command = customCmd,
             env = executor.termuxEnv(),
             serverDir = serverDir,
             logFile = logFile,

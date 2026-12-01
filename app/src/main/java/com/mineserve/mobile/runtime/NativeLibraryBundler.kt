@@ -72,6 +72,13 @@ object NativeLibraryBundler {
      * `.github/workflows/build-ipv6fix.yml` 重新生成，否则改动不生效。
      */
     const val IPV6_FIX_LIB = "libipv6fix.so"
+    const val LAUNCHER_LIB = "liblaunch.so"
+    const val PROOT_LIB = "libproot.so"
+    const val PROOT_LOADER_LIB = "libproot-loader.so"
+    const val PHP_LOADER_LIB = "libphploader.so"
+    const val SHELL_LIB = "libshell.so"
+    const val FRPC_LOADER_LIB = "libfrpcloader.so"
+    const val PTY_LIB = "libminexapty.so"
 
     /**
      * 打包进 APK 的库清单：**打包文件名 → 运行时的真实文件名（SONAME）**。
