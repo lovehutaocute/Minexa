@@ -50,6 +50,10 @@ internal object PtyNative {
     @JvmStatic
     external fun waitForProcess(pid: Int): Int
 
+    /** 非阻塞探测/回收子进程：仍在运行返回 -2；已退出返回归一化退出码；出错返回 -1。 */
+    @JvmStatic
+    external fun pollProcessExit(pid: Int): Int
+
     @JvmStatic
     external fun closeFd(masterFd: Int)
 }

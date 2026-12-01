@@ -938,6 +938,17 @@ private fun ChunkOptimizeDialog(
                         color = Indigo,
                         fontWeight = FontWeight.Medium
                     )
+                    if (activeResult.failedRegions > 0 || activeResult.skippedChunks > 0) {
+                        Text(
+                            stringResource(
+                                R.string.wl_chunk_skipped_note,
+                                activeResult.failedRegions,
+                                activeResult.skippedChunks
+                            ),
+                            fontSize = 11.sp,
+                            color = Coral
+                        )
+                    }
                 }
             }
         },

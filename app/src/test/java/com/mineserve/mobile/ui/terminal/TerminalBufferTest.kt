@@ -36,4 +36,15 @@ class TerminalBufferTest {
         assertArrayEquals("\u001B[1;5A".toByteArray(), TerminalKeyMap.encodeSpecialKey(TerminalSpecialKey.Up, ctrl = true))
         assertArrayEquals(byteArrayOf(0x09), TerminalKeyMap.encodeSpecialKey(TerminalSpecialKey.Tab))
     }
+
+    @Test
+    fun tracksDoubleWidthCjkColumnsWithoutSplittingGlyphAtMargin() {
+        val buf = TerminalBuffer(initialCols = 20, initialRows = 6)
+        // Fill 19 columns with ASCII + 1 wide CJK char (must wrap to next row rather than split)
+        buf.feedText("1234567890123456789中A")
+        val snap = buf.snapshot()
+        assertEquals("1234567890123456789", snap.lines[0].plainText)
+        assertEquals("中A", snap.lines[1].plainText)
+        assertEquals(3, snap.cursorCol)
+    }
 }

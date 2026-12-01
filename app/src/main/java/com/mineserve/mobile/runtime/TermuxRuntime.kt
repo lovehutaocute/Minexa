@@ -345,13 +345,13 @@ class TermuxRuntime(context: Context) {
         } else {
             listOf("/system/bin/sh", "-i")
         }
-        val env = LinkedHashMap(executor.termuxEnv())
+        val env = LinkedHashMap(ServerProcessRunner.buildUnifiedEnv(executor.termuxEnv()))
         env["PS1"] = "\\[\\e[32m\\]minexa\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ "
         val proc = runCatching {
             PtyProcess.start(shellCmd, env, homeDir, cols.coerceAtLeast(20), rows.coerceAtLeast(6))
         }.getOrNull() ?: return null
 
-        Thread({
+        val readerThread = Thread({
             val buf = ByteArray(4096)
             val input = proc.inputStream
             runCatching {
@@ -361,10 +361,11 @@ class TermuxRuntime(context: Context) {
                     onRawBytes(buf, read)
                 }
             }
-        }, "termux-pty-reader").start()
+        }, "termux-pty-reader").apply { start() }
 
         Thread({
             val code = runCatching { proc.waitFor() }.getOrElse { 1 }
+            runCatching { readerThread.join(1_000L) }
             proc.closeMaster()
             onExit(code)
         }, "termux-pty-watch").start()

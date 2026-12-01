@@ -826,7 +826,7 @@ class McForegroundService : Service() {
             return
         }
 
-        val target = StandbyPingManager.targetFor(config)
+        val target = StandbyPingManager.targetFor(config, termux)
         if (target == null) {
             StandbyPingManager.stopAll()
             repo.updateServerState { st ->
@@ -834,6 +834,10 @@ class McForegroundService : Service() {
                 else st.copy(standbyActive = false, standbyPort = null)
             }
             updateStandbyNotification(null)
+            return
+        }
+
+        if (StandbyPingManager.isStandbyActive(target.dirName) && StandbyPingManager.activeTarget() == target) {
             return
         }
 

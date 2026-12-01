@@ -2680,6 +2680,8 @@
     <string name="wl_chunk_failed">Chunk optimization failed</string>
     <string name="wl_chunk_preview_summary">Scanned %1$d regions (%2$d chunks): %3$d prunable chunks, %4$d empty regions, ~%5$s reclaimable.</string>
     <string name="wl_chunk_done_msg">Pruned %1$d chunks, reclaimed %2$s</string>
+    <string name="wl_chunk_done_with_skipped_msg">Pruned %1$d chunks (%2$s reclaimed); kept %3$d corrupt regions (%4$d chunks) untouched</string>
+    <string name="wl_chunk_skipped_note">Note: %1$d abnormal regions (%2$d chunks) were kept untouched for safety.</string>
     <string name="auto_standby_title">Low-power standby auto-wake</string>
     <string name="auto_standby_hint">Keep a lightweight listener on the server port after shutdown; wakes the server automatically when players ping or join.</string>
     <string name="auto_standby_listening">Standby active on port %1$d</string>

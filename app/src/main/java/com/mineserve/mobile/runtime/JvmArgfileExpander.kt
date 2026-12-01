@@ -29,14 +29,30 @@ object JvmArgfileExpander {
         return result
     }
 
-    /** 把字符串命令行拆成独立参数（支持单/双引号包裹路径），用于从 launchArgs 转为 argv。 */
+    /** 把字符串命令行拆成独立参数（支持引号、行尾/行内反斜杠转义与续行），贴近 JVM `@argfile` 词法规范。 */
     fun splitCommandTokens(commandLine: String): List<String> {
         val tokens = ArrayList<String>()
         val current = StringBuilder()
         var quote: Char? = null
         var hasToken = false
+        var escaped = false
         for (ch in commandLine) {
             when {
+                escaped -> {
+                    val mapped = when (ch) {
+                        'n' -> '\n'
+                        'r' -> '\r'
+                        't' -> '\t'
+                        else -> ch
+                    }
+                    current.append(mapped)
+                    hasToken = true
+                    escaped = false
+                }
+                ch == '\\' && quote != '\'' -> {
+                    escaped = true
+                    hasToken = true
+                }
                 quote != null -> {
                     if (ch == quote) {
                         quote = null
@@ -61,6 +77,9 @@ object JvmArgfileExpander {
                 }
             }
         }
+        if (escaped) {
+            current.append('\\')
+        }
         if (hasToken || current.isNotEmpty()) {
             tokens += current.toString()
         }
@@ -76,7 +95,8 @@ object JvmArgfileExpander {
         val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
         if (!visited.add(canonical)) return
         val lines = runCatching { file.readLines() }.getOrNull() ?: return
-        for (rawLine in lines) {
+        val logicalLines = joinContinuedLines(lines)
+        for (rawLine in logicalLines) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
             for (token in splitCommandTokens(trimmed)) {
@@ -92,6 +112,44 @@ object JvmArgfileExpander {
                 }
             }
         }
+    }
+
+    private fun joinContinuedLines(lines: List<String>): List<String> {
+        val out = ArrayList<String>(lines.size)
+        val pending = StringBuilder()
+        var continuing = false
+        for (line in lines) {
+            val part = if (continuing) line.trimStart() else line
+            val hasContinuation = hasTrailingUnescapedBackslash(part)
+            if (hasContinuation) {
+                pending.append(part.substring(0, part.length - 1))
+                continuing = true
+            } else {
+                if (continuing) {
+                    pending.append(part)
+                    out += pending.toString()
+                    pending.setLength(0)
+                    continuing = false
+                } else {
+                    out += part
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            out += pending.toString()
+        }
+        return out
+    }
+
+    private fun hasTrailingUnescapedBackslash(s: String): Boolean {
+        if (!s.endsWith("\\")) return false
+        var count = 0
+        var i = s.length - 1
+        while (i >= 0 && s[i] == '\\') {
+            count++
+            i--
+        }
+        return count % 2 == 1
     }
 
     private fun resolvePath(raw: String, workDir: File): File {

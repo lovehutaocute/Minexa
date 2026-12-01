@@ -227,13 +227,22 @@ internal class WorldMaintenanceDelegate(
                             backupPath = outcome.backupPath
                         )
                         if (res != null) {
-                            reportMessage(
+                            val msg = if (res.failedRegions > 0 || res.skippedChunks > 0) {
+                                str(
+                                    R.string.wl_chunk_done_with_skipped_msg,
+                                    res.prunedChunks,
+                                    formatBytesMb(res.savedBytes),
+                                    res.failedRegions,
+                                    res.skippedChunks
+                                )
+                            } else {
                                 str(
                                     R.string.wl_chunk_done_msg,
                                     res.prunedChunks,
                                     formatBytesMb(res.savedBytes)
                                 )
-                            )
+                            }
+                            reportMessage(msg)
                         }
                         loadWorlds()
                     }

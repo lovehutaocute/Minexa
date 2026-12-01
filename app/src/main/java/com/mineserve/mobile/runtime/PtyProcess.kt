@@ -4,7 +4,6 @@ import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
@@ -25,13 +24,18 @@ class PtyProcess private constructor(
     val pid: Int
 ) : Process() {
 
+    // ParcelFileDescriptor owns the underlying native fd lifecycle cleanly via closeMaster().
     private val pfd: ParcelFileDescriptor = ParcelFileDescriptor.adoptFd(masterFd)
     private val inStream = FileInputStream(pfd.fileDescriptor)
     private val outStream = FileOutputStream(pfd.fileDescriptor)
 
     private val closed = AtomicBoolean(false)
     private val exitCode = AtomicInteger(EXIT_UNSET)
-    private val waitLock = Object()
+    private val stateLock = Object()
+    @Volatile
+    private var lastCols: Int = -1
+    @Volatile
+    private var lastRows: Int = -1
 
     override fun getOutputStream(): OutputStream = outStream
 
@@ -42,13 +46,19 @@ class PtyProcess private constructor(
     override fun waitFor(): Int {
         val cached = exitCode.get()
         if (cached != EXIT_UNSET) return cached
-        synchronized(waitLock) {
-            val again = exitCode.get()
-            if (again != EXIT_UNSET) return again
-            val code = PtyNative.waitForProcess(pid)
-            val normalized = if (code < 0) 1 else code
-            exitCode.set(normalized)
-            return normalized
+        val raw = PtyNative.waitForProcess(pid)
+        if (raw >= 0) {
+            return recordExitCode(raw)
+        }
+        // If another caller reaped pid via pollProcessExit concurrently, wait briefly for exitCode visibility.
+        synchronized(stateLock) {
+            val deadline = System.currentTimeMillis() + 100L
+            while (exitCode.get() == EXIT_UNSET) {
+                val rem = deadline - System.currentTimeMillis()
+                if (rem <= 0L) break
+                runCatching { stateLock.wait(rem) }
+            }
+            return exitCode.get().takeIf { it != EXIT_UNSET } ?: recordExitCode(1)
         }
     }
 
@@ -60,7 +70,6 @@ class PtyProcess private constructor(
             if (remMs <= 0L) return !isAlive
             Thread.sleep(minOf(remMs, 25L))
         }
-        waitFor()
         return true
     }
 
@@ -68,12 +77,22 @@ class PtyProcess private constructor(
         val code = exitCode.get()
         if (code != EXIT_UNSET) return code
         if (isAlive) throw IllegalThreadStateException("process has not exited: pid=$pid")
-        return waitFor()
+        return exitCode.get().takeIf { it != EXIT_UNSET } ?: waitFor()
     }
 
     override fun isAlive(): Boolean {
         if (exitCode.get() != EXIT_UNSET) return false
-        return PtyNative.sendSignalGroup(pid, 0) == 0 && File("/proc/$pid").exists()
+        return when (val status = PtyNative.pollProcessExit(pid)) {
+            POLL_STILL_RUNNING -> true
+            in 0..Int.MAX_VALUE -> {
+                recordExitCode(status)
+                false
+            }
+            else -> {
+                // Reaped concurrently by waitFor(); if still unset, child no longer exists.
+                exitCode.get() == EXIT_UNSET && PtyNative.sendSignalGroup(pid, 0) == 0
+            }
+        }
     }
 
     override fun destroy() {
@@ -91,9 +110,11 @@ class PtyProcess private constructor(
     }
 
     fun resize(cols: Int, rows: Int) {
-        if (!closed.get() && cols > 0 && rows > 0) {
-            PtyNative.setWindowSize(masterFd, cols, rows)
-        }
+        if (closed.get() || cols <= 0 || rows <= 0) return
+        if (cols == lastCols && rows == lastRows) return
+        lastCols = cols
+        lastRows = rows
+        PtyNative.setWindowSize(masterFd, cols, rows)
     }
 
     fun writeRaw(bytes: ByteArray) {
@@ -110,14 +131,22 @@ class PtyProcess private constructor(
 
     fun closeMaster() {
         if (closed.compareAndSet(false, true)) {
-            runCatching { outStream.close() }
-            runCatching { inStream.close() }
             runCatching { pfd.close() }
+        }
+    }
+
+    private fun recordExitCode(code: Int): Int {
+        val normalized = if (code < 0) 1 else code
+        synchronized(stateLock) {
+            exitCode.compareAndSet(EXIT_UNSET, normalized)
+            stateLock.notifyAll()
+            return exitCode.get()
         }
     }
 
     companion object {
         private const val EXIT_UNSET = Int.MIN_VALUE
+        private const val POLL_STILL_RUNNING = -2
         private const val SIGTERM = 15
         private const val SIGKILL = 9
 
@@ -148,9 +177,13 @@ class PtyProcess private constructor(
                 outPid = outPid
             )
             if (fd < 0 || outPid[0] <= 0) {
-                throw IOException("PtyNative.createSubprocess failed (fd=$fd, pid=${outPid[0]})")
+                if (fd >= 0) PtyNative.closeFd(fd)
+                return null
             }
-            return PtyProcess(fd, outPid[0])
+            return PtyProcess(fd, outPid[0]).apply {
+                lastCols = cols.coerceAtLeast(20)
+                lastRows = rows.coerceAtLeast(6)
+            }
         }
     }
 }

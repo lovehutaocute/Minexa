@@ -44,6 +44,7 @@ internal class TerminalSessionsDelegate(
     private val ptyDims = ConcurrentHashMap<String, Pair<Int, Int>>()
     private val ptyRenderedVersions = ConcurrentHashMap<String, Long>()
     @Volatile private var lastMcBufferVersion = -1L
+    private val nextSessionCounter = java.util.concurrent.atomic.AtomicInteger(2)
 
     private val _mcTerminalSnapshot = MutableStateFlow(termuxRuntime.mcTerminalBuffer.snapshot())
     val mcTerminalSnapshot: StateFlow<TerminalSnapshot> = _mcTerminalSnapshot.asStateFlow()
@@ -62,7 +63,7 @@ internal class TerminalSessionsDelegate(
     val activeTerminalSessionId: StateFlow<String> = _activeTerminalSessionId.asStateFlow()
 
     fun createTerminalSession() {
-        val next = (_terminalSessions.value.count { it.type == TerminalSessionType.Termux } + 1)
+        val next = nextSessionCounter.getAndIncrement()
         val id = "termux-${System.nanoTime()}"
         _terminalSessions.update { it + TerminalSession(id, "Termux $next", TerminalSessionType.Termux) }
         _activeTerminalSessionId.value = id

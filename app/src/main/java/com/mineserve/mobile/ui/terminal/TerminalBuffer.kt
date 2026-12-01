@@ -129,6 +129,7 @@ class TerminalBuffer(
 
             for (i in 0 until used) {
                 val c = cells[i]
+                if (c.ch == WIDE_CONTINUATION) continue
                 plain.append(c.ch)
                 if (c.fgArgb != curFg || c.bgArgb != curBg || c.bold != curBold) {
                     if (run.isNotEmpty()) {
@@ -276,7 +277,7 @@ class TerminalBuffer(
                 '\u001B' -> state = ParserState.OscEsc
             }
             ParserState.OscEsc -> {
-                state = if (ch == '\\') ParserState.Ground else ParserState.Ground
+                state = ParserState.Ground
             }
         }
     }
@@ -302,14 +303,28 @@ class TerminalBuffer(
     }
 
     private fun putPrintable(ch: Char) {
-        if (cursorCol >= cols) {
+        val width = charWidth(ch)
+        if (cursorCol >= cols || (width == 2 && cursorCol >= cols - 1)) {
             cursorCol = 0
             lineFeed()
         }
         val row = screen[cursorRow]
-        row.ensureCol(cursorCol)
+        row.ensureCol(cursorCol + width - 1)
+        // Clear any wide glyph left/right half being overwritten
+        if (row.cells[cursorCol].ch == WIDE_CONTINUATION && cursorCol > 0) {
+            row.cells[cursorCol - 1] = Cell()
+        }
+        if (cursorCol + 1 < row.cells.size && row.cells[cursorCol + 1].ch == WIDE_CONTINUATION) {
+            row.cells[cursorCol + 1] = Cell()
+        }
         row.cells[cursorCol] = Cell(ch, curFg, curBg, curBold)
-        cursorCol++
+        if (width == 2) {
+            if (cursorCol + 2 < row.cells.size && row.cells[cursorCol + 2].ch == WIDE_CONTINUATION) {
+                row.cells[cursorCol + 2] = Cell()
+            }
+            row.cells[cursorCol + 1] = Cell(WIDE_CONTINUATION, curFg, curBg, curBold)
+        }
+        cursorCol += width
     }
 
     private fun lineFeed() {
@@ -446,5 +461,35 @@ class TerminalBuffer(
         }
         val gray = ((idx - 232) * 10 + 8).coerceIn(0, 255)
         return (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray
+    }
+
+    companion object {
+        private const val WIDE_CONTINUATION = '\u0000'
+
+        fun charWidth(ch: Char): Int {
+            val code = ch.code
+            return if (
+                code in 0x1100..0x115F ||
+                code in 0x2E80..0x303E ||
+                code in 0x3041..0x33FF ||
+                code in 0x3400..0x4DBF ||
+                code in 0x4E00..0x9FFF ||
+                code in 0xA960..0xA97F ||
+                code in 0xAC00..0xD7AF ||
+                code in 0xF900..0xFAFF ||
+                code in 0xFE10..0xFE19 ||
+                code in 0xFE30..0xFE6F ||
+                code in 0xFF01..0xFF60 ||
+                code in 0xFFE0..0xFFE6
+            ) 2 else 1
+        }
+
+        fun displayWidth(text: String): Int {
+            var total = 0
+            for (ch in text) {
+                if (ch != WIDE_CONTINUATION) total += charWidth(ch)
+            }
+            return total
+        }
     }
 }

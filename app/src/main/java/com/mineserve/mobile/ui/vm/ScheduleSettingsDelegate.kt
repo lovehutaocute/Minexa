@@ -8,7 +8,8 @@ import com.mineserve.mobile.data.ScheduleManager
 internal class ScheduleSettingsDelegate(
     private val app: Context,
     private val updateAndSaveConfig: ((McConfig) -> McConfig) -> McConfig,
-    private val reportError: (String) -> Unit
+    private val reportError: (String) -> Unit,
+    private val onStandbyChanged: (Boolean) -> Unit = {}
 ) {
     fun setDailyStartEnabled(enabled: Boolean) =
         updateScheduleConfig { it.copy(dailyStartEnabled = enabled) }
@@ -22,6 +23,15 @@ internal class ScheduleSettingsDelegate(
 
     fun setDailyStopTime(hour: Int, minute: Int) = updateScheduleConfig {
         it.copy(dailyStopHour = hour.coerceIn(0, 23), dailyStopMinute = minute.coerceIn(0, 59))
+    }
+
+    fun setStandbyAutoWake(enabled: Boolean) {
+        try {
+            updateAndSaveConfig { it.copy(standbyAutoWakeEnabled = enabled) }
+            onStandbyChanged(enabled)
+        } catch (e: Exception) {
+            reportError(app.getString(R.string.s191, e.message))
+        }
     }
 
     /** 变更定时计划时同步保存并重注册下一次闹钟。 */

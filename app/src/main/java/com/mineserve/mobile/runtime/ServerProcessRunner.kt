@@ -2,6 +2,7 @@ package com.mineserve.mobile.runtime
 
 import android.util.Log
 import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
@@ -11,13 +12,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * 统一的服务端进程启动器与流监控器：
  * - 优先通过 [PtyProcess] 创建带独立会话进程组（setsid）的伪终端进程；
  * - 原生库不可用（纯 JVM 单测等）时无缝回退到 [ProcessBuilder] 管道；
- * - 统一处理 raw 字节回调（供交互式 VT100 终端渲染）、ANSI 清洗后的整行日志落盘
- *   （20 行 / 500ms 刷盘）、`MINEXA_PID=` 探针拦截、BDS 退出卡死兜底与退出监听。
+ * - 统一环境变量（均继承宿主环境并覆盖 `req.env`）、raw 字节回调（供交互式 VT100 终端渲染）、
+ *   ANSI 清洗后的整行日志落盘（20 行 / 500ms 刷盘）、`MINEXA_PID=` 探针拦截、BDS 退出兜底，
+ *   并在等待 reader 线程读完尾部字节后再关闭 PTY master fd。
  */
 internal object ServerProcessRunner {
 
     private const val TAG = "ServerProcessRunner"
     private const val MAX_LINE_BYTES = 16 * 1024
+    private const val READER_DRAIN_JOIN_MS = 1_500L
 
     data class LaunchRequest(
         val label: String,
@@ -38,25 +41,29 @@ internal object ServerProcessRunner {
         val onExit: (Int) -> Unit
     )
 
+    fun buildUnifiedEnv(overrides: Map<String, String>): Map<String, String> =
+        LinkedHashMap<String, String>(System.getenv()).apply { putAll(overrides) }
+
     fun startAndMonitor(req: LaunchRequest): Process {
+        val mergedEnv = buildUnifiedEnv(req.env)
         val process: Process = PtyProcess.start(
             command = req.command,
-            env = req.env,
+            env = mergedEnv,
             cwd = req.workingDir,
             cols = req.cols,
             rows = req.rows
         ) ?: ProcessBuilder(req.command).apply {
             redirectErrorStream(true)
             directory(req.workingDir)
-            environment().putAll(req.env)
+            environment().putAll(mergedEnv)
         }.start()
 
         req.trackProcess(process, req.workingDir)
         val probedPid = AtomicInteger((process as? PtyProcess)?.pid ?: 0)
 
-        Thread({
+        val readerThread = Thread({
             var writer: BufferedWriter? = null
-            val lineBuf = java.io.ByteArrayOutputStream()
+            val lineBuf = ByteArrayOutputStream()
             var lineCount = 0
             var lastFlushAt = System.currentTimeMillis()
             var quitGuardArmed = false
@@ -101,6 +108,27 @@ internal object ServerProcessRunner {
                 }
             }
 
+            fun feedPlainBytes(bytes: ByteArray, offset: Int, length: Int) {
+                if (length <= 0) return
+                if (offset == 0 && length == bytes.size) {
+                    req.onRawBytes(bytes, length)
+                } else {
+                    val slice = bytes.copyOfRange(offset, offset + length)
+                    req.onRawBytes(slice, slice.size)
+                }
+                for (k in offset until offset + length) {
+                    val b = bytes[k].toInt() and 0xFF
+                    if (b == '\n'.code) {
+                        flushLine()
+                    } else {
+                        lineBuf.write(b)
+                        if (lineBuf.size() >= MAX_LINE_BYTES) {
+                            flushLine()
+                        }
+                    }
+                }
+            }
+
             try {
                 writer = BufferedWriter(
                     OutputStreamWriter(FileOutputStream(req.logFile, true), Charsets.UTF_8),
@@ -113,7 +141,6 @@ internal object ServerProcessRunner {
                     val read = input.read(buf)
                     if (read <= 0) break
                     if (probePending) {
-                        // 首行可能携带内部 PID 探针：等拿到完整首行后再决定是否透传给终端渲染
                         for (i in 0 until read) {
                             val b = buf[i].toInt() and 0xFF
                             if (b == '\n'.code) {
@@ -130,17 +157,7 @@ internal object ServerProcessRunner {
                                 }
                                 probePending = false
                                 val restStart = i + 1
-                                if (restStart < read) {
-                                    val rest = buf.copyOfRange(restStart, read)
-                                    req.onRawBytes(rest, rest.size)
-                                    for (j in rest.indices) {
-                                        val rb = rest[j].toInt() and 0xFF
-                                        if (rb == '\n'.code) flushLine() else {
-                                            lineBuf.write(rb)
-                                            if (lineBuf.size() >= MAX_LINE_BYTES) flushLine()
-                                        }
-                                    }
-                                }
+                                feedPlainBytes(buf, restStart, read - restStart)
                                 break
                             } else {
                                 lineBuf.write(b)
@@ -149,38 +166,37 @@ internal object ServerProcessRunner {
                                     req.onRawBytes(chunk, chunk.size)
                                     flushLine()
                                     probePending = false
+                                    val restStart = i + 1
+                                    feedPlainBytes(buf, restStart, read - restStart)
+                                    break
                                 }
                             }
                         }
                         continue
                     }
-                    req.onRawBytes(buf, read)
-                    for (i in 0 until read) {
-                        val b = buf[i].toInt() and 0xFF
-                        if (b == '\n'.code) {
-                            flushLine()
-                        } else {
-                            lineBuf.write(b)
-                            if (lineBuf.size() >= MAX_LINE_BYTES) {
-                                flushLine()
-                            }
-                        }
-                    }
+                    feedPlainBytes(buf, 0, read)
                 }
                 flushLine()
                 synchronized(req.sessionLogLock) { writer?.flush() }
             } catch (e: Exception) {
                 Log.w(TAG, "${req.label} stdout reader error: ${e.message}")
             } finally {
-                runCatching { writer?.close() }
+                runCatching {
+                    synchronized(req.sessionLogLock) {
+                        writer?.flush()
+                        writer?.close()
+                    }
+                }
             }
-        }, "${req.label}-stdout-reader").start()
+        }, "${req.label}-stdout-reader").apply { start() }
 
         Thread({
             val code = runCatching { process.waitFor() }.getOrElse { 1 }
             Log.w(TAG, "${req.label} exited code=$code")
-            req.onAbortCheck?.invoke(probedPid.get(), code)
+            // Let reader drain remaining PTY buffer & flush latest.log before closing master fd or reading logs.
+            runCatching { readerThread.join(READER_DRAIN_JOIN_MS) }
             (process as? PtyProcess)?.closeMaster()
+            req.onAbortCheck?.invoke(probedPid.get(), code)
             if (req.clearIfCurrent(process)) {
                 req.onExit(code)
             }

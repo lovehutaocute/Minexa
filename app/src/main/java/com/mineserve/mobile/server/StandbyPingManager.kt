@@ -1,7 +1,9 @@
 package com.mineserve.mobile.server
 
 import com.mineserve.mobile.data.McConfig
+import com.mineserve.mobile.data.ServerCore
 import com.mineserve.mobile.data.ServerPort
+import com.mineserve.mobile.runtime.TermuxRuntime
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -11,16 +13,52 @@ object StandbyPingManager {
 
     private val listeners = ConcurrentHashMap<String, StandbyPingListener>()
 
-    fun targetFor(config: McConfig): StandbyTarget? {
+    fun targetFor(config: McConfig, termux: TermuxRuntime? = null): StandbyTarget? {
         val active = config.installedCores.find { it.name == config.activeCoreName } ?: return null
         val transport = if (active.core.isBedrock) StandbyTransport.BEDROCK_UDP else StandbyTransport.JAVA_TCP
         val port = config.localPort.takeIf { it in 1..65535 } ?: ServerPort.defaultFor(active.core)
+        val rawVersion = active.version.takeIf { it.isNotBlank() && it != "latest" }
+            ?: config.mcVersion.takeIf { it.isNotBlank() && it != "latest" }
+            ?: if (active.core.isBedrock) "1.21.50" else "1.21.4"
+        val maxPlayers = readConfiguredMaxPlayers(active.core, active.dirName, termux) ?: 20
         return StandbyTarget(
             dirName = active.dirName,
             serverName = active.name,
             port = port,
-            transport = transport
+            transport = transport,
+            maxPlayers = maxPlayers,
+            gameVersion = rawVersion,
+            bedrockProtocol = bedrockProtocolFor(rawVersion)
         )
+    }
+
+    private fun readConfiguredMaxPlayers(core: ServerCore, dirName: String, termux: TermuxRuntime?): Int? {
+        if (termux == null) return null
+        return runCatching {
+            val raw = if (core == ServerCore.PowerNukkitX) {
+                PowerNukkitXConfigManager(termux).read(dirName)["max-players"]
+            } else {
+                ServerPropertiesManager(termux).readProperties(dirName)["max-players"]
+            }
+            raw?.trim()?.toIntOrNull()?.takeIf { it in 1..10000 }
+        }.getOrNull()
+    }
+
+    private fun bedrockProtocolFor(version: String): Int {
+        val parts = Regex("\\d+").findAll(version).mapNotNull { it.value.toIntOrNull() }.toList()
+        val major = parts.getOrElse(0) { 1 }
+        val minor = parts.getOrElse(1) { 21 }
+        val patch = parts.getOrElse(2) { 0 }
+        return when {
+            major > 1 -> 776
+            minor >= 21 && patch >= 60 -> 776
+            minor >= 21 && patch >= 50 -> 766
+            minor >= 21 && patch >= 20 -> 712
+            minor >= 21 -> 685
+            minor == 20 && patch >= 80 -> 671
+            minor == 20 -> 649
+            else -> 589
+        }
     }
 
     fun startStandby(

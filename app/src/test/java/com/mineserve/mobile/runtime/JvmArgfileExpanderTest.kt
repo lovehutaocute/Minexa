@@ -65,4 +65,19 @@ class JvmArgfileExpanderTest {
         val expanded = JvmArgfileExpander.expand(listOf("@a.txt"), work)
         assertEquals(listOf("-Da=1", "-Db=2"), expanded)
     }
+
+    @Test
+    fun supportsBackslashLineContinuationAndEscapedQuotes() {
+        val work = tmp.newFolder("escape")
+        val cfg = File(work, "args.txt")
+        cfg.writeText(
+            """
+            -Dfirst=1 \
+              -Dsecond=2
+            "-Dmsg=\"hello world\""
+            """.trimIndent()
+        )
+        val expanded = JvmArgfileExpander.expand(listOf("@args.txt"), work)
+        assertEquals(listOf("-Dfirst=1", "-Dsecond=2", "-Dmsg=\"hello world\""), expanded)
+    }
 }

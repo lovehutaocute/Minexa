@@ -18,25 +18,28 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.nio.ByteBuffer
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class StandbyTransport {
     JAVA_TCP,
-    BEDROCK_UDP,
-    GEYSER_BOTH
+    BEDROCK_UDP
 }
 
 data class StandbyTarget(
     val dirName: String,
     val serverName: String,
     val port: Int,
-    val transport: StandbyTransport
+    val transport: StandbyTransport,
+    val maxPlayers: Int = 20,
+    val gameVersion: String = "1.21.4",
+    val bedrockProtocol: Int = 748
 )
 
 /**
  * Low-power standby socket listener.
  *
- * Binds lightweight TCP (Java SLP) and/or UDP (Bedrock RakNet Unconnected Ping)
+ * Binds lightweight TCP (Java SLP) or UDP (Bedrock RakNet Unconnected Ping)
  * listeners on the stopped server's port, responds with a standby MOTD, and triggers
  * [onWakeRequested] when a Minecraft client queries or connects.
  */
@@ -68,6 +71,10 @@ class StandbyPingListener(
     private var udpSocket: DatagramSocket? = null
     private val job = Job()
     private val scope = CoroutineScope(Dispatchers.IO + job)
+    private val serverGuid: Long by lazy {
+        val bits = UUID.nameUUIDFromBytes(target.dirName.toByteArray(Charsets.UTF_8)).mostSignificantBits
+        if (bits == 0L) 0x123456789ABCDEF0L else bits
+    }
 
     fun isRunning(): Boolean = running.get()
 
@@ -76,11 +83,9 @@ class StandbyPingListener(
     fun start() {
         if (!running.compareAndSet(false, true)) return
 
-        if (target.transport == StandbyTransport.JAVA_TCP || target.transport == StandbyTransport.GEYSER_BOTH) {
-            scope.launch { startTcpListener() }
-        }
-        if (target.transport == StandbyTransport.BEDROCK_UDP || target.transport == StandbyTransport.GEYSER_BOTH) {
-            scope.launch { startUdpListener() }
+        when (target.transport) {
+            StandbyTransport.JAVA_TCP -> scope.launch { startTcpListener() }
+            StandbyTransport.BEDROCK_UDP -> scope.launch { startUdpListener() }
         }
     }
 
@@ -170,7 +175,7 @@ class StandbyPingListener(
                                     if (reqLen > 0) {
                                         val reqId = readVarInt(input)
                                         if (reqId == 0x00) {
-                                            val motdJson = buildStatusJson(target.serverName)
+                                            val motdJson = buildStatusJson()
                                             sendPacket(output, 0x00) { packetOut ->
                                                 writeString(packetOut, motdJson)
                                             }
@@ -274,13 +279,15 @@ class StandbyPingListener(
                     System.currentTimeMillis()
                 }
                 val cleanName = target.serverName.replace(";", "")
-                val motd = "MCPE;§e⚡ $cleanName (Standby);589;1.21.0;0;20;${target.dirName};Minexa;Survival;1;$bedrockPort;$bedrockPort;"
+                val safeVersion = target.gameVersion.replace(";", "")
+                val maxPlayers = target.maxPlayers.coerceAtLeast(1)
+                val motd = "MCPE;§e⚡ $cleanName (Standby);${target.bedrockProtocol};$safeVersion;0;$maxPlayers;$serverGuid;Minexa;Survival;1;$bedrockPort;$bedrockPort;"
                 val motdBytes = motd.toByteArray(Charsets.UTF_8)
 
                 val pongBuffer = ByteBuffer.allocate(1 + 8 + 8 + 16 + 2 + motdBytes.size)
                 pongBuffer.put(0x1c.toByte())
                 pongBuffer.putLong(clientTime)
-                pongBuffer.putLong(0x0000000012345678L)
+                pongBuffer.putLong(serverGuid)
                 pongBuffer.put(RAKNET_MAGIC)
                 pongBuffer.putShort(motdBytes.size.toShort())
                 pongBuffer.put(motdBytes)
@@ -313,13 +320,17 @@ class StandbyPingListener(
         udpBound.set(false)
     }
 
-    private fun buildStatusJson(serverName: String): String {
-        val escaped = serverName
+    private fun buildStatusJson(): String {
+        val escapedName = target.serverName
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
             .replace("\n", " ")
             .replace("\r", " ")
-        return """{"version":{"name":"Minexa Standby","protocol":-1},"players":{"max":20,"online":0,"sample":[]},"description":{"text":"§e⚡ $escaped (Standby)\n§aPinging wakes the server..."}}"""
+        val escapedVer = target.gameVersion
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val maxPlayers = target.maxPlayers.coerceAtLeast(1)
+        return """{"version":{"name":"Minexa Standby ($escapedVer)","protocol":-1},"players":{"max":$maxPlayers,"online":0,"sample":[]},"description":{"text":"§e⚡ $escapedName (Standby)\n§aPinging wakes the server..."}}"""
     }
 
     private fun readVarInt(input: InputStream): Int {

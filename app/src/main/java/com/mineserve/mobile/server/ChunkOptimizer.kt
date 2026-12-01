@@ -1,5 +1,6 @@
 package com.mineserve.mobile.server
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,13 +25,24 @@ import kotlin.math.ceil
  * Scans chunk `InhabitedTime` tags via a streaming NBT reader (no full NBT DOM allocation)
  * and strips chunks whose `InhabitedTime <= thresholdTicks`, compacting remaining sectors
  * atomically via temporary `.opt` files.
+ *
+ * Fail-safe contract:
+ * - Chunks missing `InhabitedTime`, using unsupported compression (e.g., LZ4/external `.mcc`),
+ *   or failing NBT parsing are always preserved (`null` return).
+ * - Region files with any corrupt/out-of-bounds/oversized chunk entry are left untouched
+ *   (never compacted or deleted) and accounted for in [OptimizeResult.failedRegions] /
+ *   [OptimizeResult.skippedChunks].
  */
 object ChunkOptimizer {
 
+    private const val TAG = "ChunkOptimizer"
     private const val SECTOR_SIZE = 4096
     private const val HEADER_SIZE = 8192
     private const val CHUNK_COUNT = 1024
     private const val MAX_NBT_DEPTH = 20
+    private const val MAX_CHUNK_PAYLOAD_BYTES = 16 * 1024 * 1024
+    private const val MAX_SECTORS_PER_CHUNK = 255
+    private const val INHABITED_TIME_NOT_FOUND = Long.MIN_VALUE
 
     enum class PrunePreset(val ticks: Long) {
         UNINHABITED(0L),
@@ -47,7 +59,9 @@ object ChunkOptimizer {
         val deletedRegions: Int,
         val bytesBefore: Long,
         val bytesAfter: Long,
-        val dryRun: Boolean = false
+        val dryRun: Boolean = false,
+        val skippedChunks: Int = 0,
+        val failedRegions: Int = 0
     ) {
         val savedBytes: Long get() = (bytesBefore - bytesAfter).coerceAtLeast(0L)
     }
@@ -90,7 +104,9 @@ object ChunkOptimizer {
         var scannedRegions = 0
         var totalScannedChunks = 0
         var totalPrunedChunks = 0
+        var totalSkippedChunks = 0
         var deletedRegions = 0
+        var failedRegions = 0
         var estimatedDryRunBytesAfter = 0L
 
         for ((index, mcaFile) in mcaFiles.withIndex()) {
@@ -103,6 +119,10 @@ object ChunkOptimizer {
                 scannedRegions++
                 totalScannedChunks += stats.scannedChunks
                 totalPrunedChunks += stats.prunedChunks
+                totalSkippedChunks += stats.skippedChunks
+                if (stats.failedRegion) {
+                    failedRegions++
+                }
                 if (stats.wasDeleted) {
                     deletedRegions++
                     if (!dryRun) {
@@ -114,7 +134,9 @@ object ChunkOptimizer {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                failedRegions++
+                logWarn("Failed optimizing region ${mcaFile.name}: ${e.message}")
                 if (dryRun) {
                     estimatedDryRunBytesAfter += mcaFile.length()
                 }
@@ -139,13 +161,17 @@ object ChunkOptimizer {
             deletedRegions = deletedRegions,
             bytesBefore = totalBytesBefore,
             bytesAfter = totalBytesAfter,
-            dryRun = dryRun
+            dryRun = dryRun,
+            skippedChunks = totalSkippedChunks,
+            failedRegions = failedRegions
         )
     }
 
     private data class RegionOptimizeResult(
         val scannedChunks: Int,
         val prunedChunks: Int,
+        val skippedChunks: Int,
+        val failedRegion: Boolean,
         val wasDeleted: Boolean,
         val estimatedBytesAfter: Long
     )
@@ -164,13 +190,14 @@ object ChunkOptimizer {
     ): RegionOptimizeResult {
         val originalLength = mcaFile.length()
         if (!mcaFile.exists() || originalLength < HEADER_SIZE) {
-            return RegionOptimizeResult(0, 0, false, originalLength)
+            return RegionOptimizeResult(0, 0, 0, failedRegion = true, wasDeleted = false, estimatedBytesAfter = originalLength)
         }
 
         val headerBuffer = ByteArray(HEADER_SIZE)
         val chunksToKeep = ArrayList<ChunkData>(256)
         var scannedCount = 0
         var prunedCount = 0
+        var skippedCount = 0
         var keptSectors = 0
 
         RandomAccessFile(mcaFile, "r").use { raf ->
@@ -186,12 +213,18 @@ object ChunkOptimizer {
 
                 scannedCount++
                 val chunkBytePos = sectorOffset.toLong() * SECTOR_SIZE
-                if (chunkBytePos + 5 > originalLength) continue
+                if (sectorOffset < 2 || chunkBytePos + 5L > originalLength) {
+                    skippedCount++
+                    continue
+                }
 
                 raf.seek(chunkBytePos)
                 val length = raf.readInt()
                 val compressionType = raf.readByte()
-                if (length < 1 || chunkBytePos + 4L + length > originalLength) continue
+                if (length < 1 || length > MAX_CHUNK_PAYLOAD_BYTES || chunkBytePos + 4L + length > originalLength) {
+                    skippedCount++
+                    continue
+                }
 
                 val payload = if (length > 1) {
                     ByteArray(length - 1).also { raf.readFully(it) }
@@ -206,32 +239,50 @@ object ChunkOptimizer {
                 if (inhabitedTime != null && inhabitedTime <= thresholdTicks) {
                     prunedCount++
                 } else {
+                    val neededBytes = payload.size + 5
+                    val neededSectors = ceil(neededBytes.toDouble() / SECTOR_SIZE).toInt()
+                    if (neededSectors !in 1..MAX_SECTORS_PER_CHUNK) {
+                        skippedCount++
+                        continue
+                    }
                     val tsOffset = 4096 + (i * 4)
                     val timestamp = ((headerBuffer[tsOffset].toInt() and 0xFF) shl 24) or
                         ((headerBuffer[tsOffset + 1].toInt() and 0xFF) shl 16) or
                         ((headerBuffer[tsOffset + 2].toInt() and 0xFF) shl 8) or
                         (headerBuffer[tsOffset + 3].toInt() and 0xFF)
-                    val neededBytes = payload.size + 5
-                    keptSectors += ceil(neededBytes.toDouble() / SECTOR_SIZE).toInt()
+                    keptSectors += neededSectors
                     chunksToKeep.add(ChunkData(i, timestamp, compressionType, payload))
                 }
             }
+        }
+
+        // Fail-safe: any corrupt/out-of-bounds/oversized entry aborts rewrite & delete so original region is preserved.
+        if (skippedCount > 0) {
+            logWarn("Skipping ${mcaFile.name}: $skippedCount corrupt/oversized chunk(s) preserved fail-safe")
+            return RegionOptimizeResult(
+                scannedChunks = scannedCount,
+                prunedChunks = 0,
+                skippedChunks = skippedCount,
+                failedRegion = true,
+                wasDeleted = false,
+                estimatedBytesAfter = originalLength
+            )
         }
 
         if (scannedCount == 0 || chunksToKeep.isEmpty()) {
             if (!dryRun && mcaFile.exists()) {
                 mcaFile.delete()
             }
-            return RegionOptimizeResult(scannedCount, prunedCount, wasDeleted = true, estimatedBytesAfter = 0L)
+            return RegionOptimizeResult(scannedCount, prunedCount, 0, failedRegion = false, wasDeleted = true, estimatedBytesAfter = 0L)
         }
 
         if (prunedCount == 0) {
-            return RegionOptimizeResult(scannedCount, 0, wasDeleted = false, estimatedBytesAfter = originalLength)
+            return RegionOptimizeResult(scannedCount, 0, 0, failedRegion = false, wasDeleted = false, estimatedBytesAfter = originalLength)
         }
 
         val estimatedBytesAfter = HEADER_SIZE.toLong() + keptSectors.toLong() * SECTOR_SIZE
         if (dryRun) {
-            return RegionOptimizeResult(scannedCount, prunedCount, wasDeleted = false, estimatedBytesAfter = estimatedBytesAfter)
+            return RegionOptimizeResult(scannedCount, prunedCount, 0, failedRegion = false, wasDeleted = false, estimatedBytesAfter = estimatedBytesAfter)
         }
 
         val tempFile = File(mcaFile.parentFile, "${mcaFile.name}.opt")
@@ -246,12 +297,15 @@ object ChunkOptimizer {
                     val rawLength = chunk.payload.size + 1
                     val neededBytes = rawLength + 4
                     val neededSectors = ceil(neededBytes.toDouble() / SECTOR_SIZE).toInt()
+                    check(neededSectors in 1..MAX_SECTORS_PER_CHUNK) {
+                        "Chunk sector overflow ($neededSectors) in ${mcaFile.name}"
+                    }
 
                     val locOffset = chunk.index * 4
                     newHeader[locOffset] = ((currentSector shr 16) and 0xFF).toByte()
                     newHeader[locOffset + 1] = ((currentSector shr 8) and 0xFF).toByte()
                     newHeader[locOffset + 2] = (currentSector and 0xFF).toByte()
-                    newHeader[locOffset + 3] = (neededSectors and 0xFF).toByte()
+                    newHeader[locOffset + 3] = neededSectors.toByte()
 
                     val tsOffset = 4096 + (chunk.index * 4)
                     newHeader[tsOffset] = ((chunk.timestamp shr 24) and 0xFF).toByte()
@@ -272,6 +326,8 @@ object ChunkOptimizer {
 
                 outRaf.seek(0)
                 outRaf.write(newHeader)
+                outRaf.channel.force(true)
+                outRaf.fd.sync()
             }
 
             if (tempFile.exists()) {
@@ -284,7 +340,7 @@ object ChunkOptimizer {
                     }
                 }
             }
-            return RegionOptimizeResult(scannedCount, prunedCount, wasDeleted = false, estimatedBytesAfter = mcaFile.length())
+            return RegionOptimizeResult(scannedCount, prunedCount, 0, failedRegion = false, wasDeleted = false, estimatedBytesAfter = mcaFile.length())
         } catch (e: Exception) {
             if (tempFile.exists()) tempFile.delete()
             throw e
@@ -293,7 +349,7 @@ object ChunkOptimizer {
 
     /**
      * Extracts `InhabitedTime` (ticks) from a compressed chunk payload; returns `null` when
-     * compression is unsupported or NBT parsing fails so callers fail-safe and keep the chunk.
+     * missing, compression is unsupported, or NBT parsing fails so callers fail-safe and keep the chunk.
      */
     fun extractInhabitedTimeOrNull(payload: ByteArray, compressionType: Int): Long? {
         return try {
@@ -318,7 +374,8 @@ object ChunkOptimizer {
             val rootNameLen = dis.readUnsignedShort()
             if (rootNameLen > 0) skipFully(dis, rootNameLen)
             val result = scanCompound(dis, depth = 0) ?: return null
-            if (result == -1L) 0L else result
+            if (result == INHABITED_TIME_NOT_FOUND) return null
+            result
         } catch (_: Exception) {
             null
         }
@@ -328,7 +385,7 @@ object ChunkOptimizer {
         if (depth > MAX_NBT_DEPTH) return null
         while (true) {
             val tagType = dis.readUnsignedByte()
-            if (tagType == 0) return -1L
+            if (tagType == 0) return INHABITED_TIME_NOT_FOUND
 
             val nameLen = dis.readUnsignedShort()
             val nameBytes = ByteArray(nameLen)
@@ -339,8 +396,8 @@ object ChunkOptimizer {
                 return dis.readLong()
             }
             if (tagType == 10) {
-                val found = scanCompound(dis, depth + 1)
-                if (found != -1L) return found
+                val found = scanCompound(dis, depth + 1) ?: return null
+                if (found != INHABITED_TIME_NOT_FOUND) return found
             } else {
                 skipTagPayload(dis, tagType, depth)
             }
@@ -428,5 +485,9 @@ object ChunkOptimizer {
         val fileName = regionFile.name
         File(dimDir, "entities/$fileName").takeIf { it.exists() }?.delete()
         File(dimDir, "poi/$fileName").takeIf { it.exists() }?.delete()
+    }
+
+    private fun logWarn(msg: String) {
+        runCatching { Log.w(TAG, msg) }
     }
 }

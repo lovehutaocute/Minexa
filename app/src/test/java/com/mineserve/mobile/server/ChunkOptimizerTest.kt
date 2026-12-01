@@ -111,6 +111,50 @@ class ChunkOptimizerTest {
         assertEquals(0, secondRun.prunedChunks)
     }
 
+    @Test
+    fun chunkMissingInhabitedTimeReturnsNullAndIsPreservedFailSafe() = runBlocking {
+        val noInhabitedPayload = zlibNbt(rootName = "") { out ->
+            out.writeByte(8) // TAG_String
+            out.writeUTF("Status")
+            out.writeUTF("minecraft:structure_starts")
+            out.writeByte(0)
+        }
+        assertNull(ChunkOptimizer.extractInhabitedTimeOrNull(noInhabitedPayload, 2))
+
+        val worldDir = tempFolder.newFolder("world_missing_tag")
+        val regionDir = File(worldDir, "region").apply { mkdirs() }
+        val mca = File(regionDir, "r.0.0.mca")
+        writeMca(mca, listOf(0 to Triple(111, 2.toByte(), noInhabitedPayload)))
+
+        val res = ChunkOptimizer.optimizeWorld(listOf(worldDir), thresholdTicks = 10_000L, dryRun = false)
+        assertEquals(1, res.scannedRegions)
+        assertEquals(1, res.scannedChunks)
+        assertEquals(0, res.prunedChunks)
+        assertEquals(0, res.deletedRegions)
+        assertTrue(mca.exists())
+    }
+
+    @Test
+    fun corruptRegionWithOutOfBoundsOffsetsIsPreservedFailSafeAndReported() = runBlocking {
+        val worldDir = tempFolder.newFolder("world_corrupt")
+        val regionDir = File(worldDir, "region").apply { mkdirs() }
+        val mca = File(regionDir, "r.0.0.mca")
+        // Write 8KB header pointing chunk 0 to out-of-bounds sector 99999
+        RandomAccessFile(mca, "rw").use { raf ->
+            val hdr = ByteArray(8192)
+            hdr[0] = 0x01; hdr[1] = 0x86.toByte(); hdr[2] = 0x9F.toByte(); hdr[3] = 0x01
+            raf.write(hdr)
+        }
+
+        val res = ChunkOptimizer.optimizeWorld(listOf(worldDir), thresholdTicks = 10_000L, dryRun = false)
+        assertEquals(1, res.scannedRegions)
+        assertEquals(1, res.skippedChunks)
+        assertEquals(1, res.failedRegions)
+        assertEquals(0, res.deletedRegions)
+        assertEquals(0, res.prunedChunks)
+        assertTrue(mca.exists())
+    }
+
     private fun zlibChunk(inhabitedTicks: Long, timestamp: Int): Triple<Int, Byte, ByteArray> {
         val payload = zlibNbt(rootName = "") { out ->
             out.writeByte(4)

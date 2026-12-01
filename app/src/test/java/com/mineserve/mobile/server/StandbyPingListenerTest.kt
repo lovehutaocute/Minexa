@@ -87,7 +87,15 @@ class StandbyPingListenerTest {
     @Test
     fun bedrockUdpPingRespondsWithRakNetPongAndWakesTarget() = runBlocking {
         val port = findFreeUdpPort()
-        val target = StandbyTarget("server-bds", "BedrockRealm", port, StandbyTransport.BEDROCK_UDP)
+        val target = StandbyTarget(
+            dirName = "server-bds",
+            serverName = "BedrockRealm",
+            port = port,
+            transport = StandbyTransport.BEDROCK_UDP,
+            maxPlayers = 42,
+            gameVersion = "1.21.60",
+            bedrockProtocol = 776
+        )
         val latch = CountDownLatch(1)
         val woke = AtomicReference<StandbyTarget?>(null)
 
@@ -125,6 +133,7 @@ class StandbyPingListenerTest {
             val str = String(respPacket.data, 0, respPacket.length, Charsets.UTF_8)
             assertTrue(str.contains("MCPE;"))
             assertTrue(str.contains("BedrockRealm"))
+            assertTrue(str.contains(";776;1.21.60;0;42;"))
         }
 
         assertTrue("Expected UDP wake callback to fire", latch.await(3, TimeUnit.SECONDS))

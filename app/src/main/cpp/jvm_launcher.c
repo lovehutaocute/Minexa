@@ -147,8 +147,9 @@ int main(int argc, char **argv) {
 
     struct sigaction clean_sa;
     memset(&clean_sa, 0, sizeof(clean_sa));
+    clean_sa.sa_handler = SIG_DFL;
     for (int sigid = SIGHUP; sigid < NSIG; sigid++) {
-        clean_sa.sa_handler = (sigid == SIGSEGV) ? SIG_IGN : SIG_DFL;
+        if (sigid == SIGKILL || sigid == SIGSTOP) continue;
         sigaction(sigid, &clean_sa, NULL);
     }
 

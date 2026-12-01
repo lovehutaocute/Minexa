@@ -2707,6 +2707,8 @@
     <string name="wl_chunk_failed">区块清理失败</string>
     <string name="wl_chunk_preview_summary">已扫描 %1$d 个区域（%2$d 个区块），可清理 %3$d 个区块，删除 %4$d 个空区域，预计释放 %5$s。</string>
     <string name="wl_chunk_done_msg">已清理 %1$d 个区块，释放 %2$s</string>
+    <string name="wl_chunk_done_with_skipped_msg">已清理 %1$d 个区块（释放 %2$s）；已安全保留 %3$d 个异常区域（%4$d 个区块）</string>
+    <string name="wl_chunk_skipped_note">注意：检测到 %1$d 个异常区域（%2$d 个区块），已自动原样保留以避免损档。</string>
     <string name="auto_standby_title">低功耗待机唤醒</string>
     <string name="auto_standby_hint">停服后释放服务端内存并保持轻量端口监听，有玩家刷新服务器列表或尝试连入时自动拉起服务器</string>
     <string name="auto_standby_listening">当前待机监听端口：%1$d</string>

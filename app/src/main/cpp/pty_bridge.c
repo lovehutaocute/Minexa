@@ -190,6 +190,12 @@ Java_com_mineserve_mobile_runtime_PtyNative_sendSignalGroup(
     return -errno;
 }
 
+static jint decode_wait_status(int status) {
+    if (WIFEXITED(status)) return (jint) WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return (jint) (128 + WTERMSIG(status));
+    return -1;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_mineserve_mobile_runtime_PtyNative_waitForProcess(
     JNIEnv *env,
@@ -208,9 +214,28 @@ Java_com_mineserve_mobile_runtime_PtyNative_waitForProcess(
         }
         break;
     }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return -1;
+    return decode_wait_status(status);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_mineserve_mobile_runtime_PtyNative_pollProcessExit(
+    JNIEnv *env,
+    jobject thiz,
+    jint pid
+) {
+    (void) env;
+    (void) thiz;
+    if (pid <= 0) return -1;
+    int status = 0;
+    for (;;) {
+        pid_t r = waitpid((pid_t) pid, &status, WNOHANG);
+        if (r == 0) return -2; /* STILL_RUNNING */
+        if (r == -1) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        return decode_wait_status(status);
+    }
 }
 
 JNIEXPORT void JNICALL

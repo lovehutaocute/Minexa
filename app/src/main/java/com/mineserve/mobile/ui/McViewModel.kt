@@ -1034,7 +1034,14 @@ class McViewModel(
         ScheduleSettingsDelegate(
             app = app,
             updateAndSaveConfig = repo::updateAndSaveConfig,
-            reportError = { _errorFlow.tryEmit(it) }
+            reportError = { _errorFlow.tryEmit(it) },
+            onStandbyChanged = { enabled ->
+                if (!enabled) {
+                    com.mineserve.mobile.server.StandbyPingManager.stopAll()
+                    repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
+                }
+                com.mineserve.mobile.service.McForegroundService.syncStandby(app)
+            }
         )
     }
 
@@ -1048,7 +1055,7 @@ class McViewModel(
 
     fun setStopAutoBackup(v: Boolean) = backupSettingsDelegate.setStopAutoBackup(v)
 
-    fun setStandbyAutoWake(v: Boolean) = backupSettingsDelegate.setStandbyAutoWake(v)
+    fun setStandbyAutoWake(v: Boolean) = scheduleSettingsDelegate.setStandbyAutoWake(v)
 
     // ── 自动化定时任务（更多 → 自动化） ──────────────────────────
 
@@ -2148,16 +2155,7 @@ class McViewModel(
     // ── 定时备份配置 ────────────────────────────────────────────────
 
     private val backupSettingsDelegate by lazy {
-        BackupSettingsDelegate(
-            updateConfig = ::updateConfig,
-            onStandbyChanged = { enabled ->
-                if (!enabled) {
-                    com.mineserve.mobile.server.StandbyPingManager.stopAll()
-                    repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
-                }
-                com.mineserve.mobile.service.McForegroundService.syncStandby(app)
-            }
-        )
+        BackupSettingsDelegate(updateConfig = ::updateConfig)
     }
 
     fun setAutoBackupInterval(min: Int) = backupSettingsDelegate.setAutoBackupInterval(min)

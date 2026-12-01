@@ -2311,6 +2311,8 @@ class McServerController(
                 app.getString(R.string.notif_server_stopped_text),
                 ServerEventNotifier.ID_STOPPED, 1
             )
+            // Cover console `stop` / in-game stop / widget / scheduled exits uniformly.
+            kotlinx.coroutines.runBlocking { syncStandbyAfterStop() }
         }
         if (abnormalExit) {
             // stdout writer 在进程退出哨兵后完成 flush，稍候再读文件避免报告缺失尾部。

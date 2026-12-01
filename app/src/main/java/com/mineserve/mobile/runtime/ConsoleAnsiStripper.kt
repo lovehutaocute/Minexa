@@ -13,13 +13,14 @@ object ConsoleAnsiStripper {
         val noOsc = OSC_REGEX.replace(raw, "")
         val noCsi = CSI_REGEX.replace(noOsc, "")
         val noEsc = ESC_SINGLE_REGEX.replace(noCsi, "")
-        // 终端进度条常用 '\r' 回到行首覆盖前面内容：保留最后一个有效覆盖段
-        val lastCr = noEsc.lastIndexOf('\r')
-        val effective = if (lastCr >= 0 && lastCr < noEsc.length - 1) {
-            noEsc.substring(lastCr + 1)
-        } else {
-            noEsc.replace("\r", "")
+        val filtered = noEsc.filter { ch ->
+            ch == '\r' || ch == '\t' || (ch.code >= 0x20 && ch.code != 0x7F)
         }
-        return effective.filter { ch -> ch == '\t' || ch.code >= 0x20 }
+        // 终端进度条常用 '\r' 回到行首覆盖前面内容（含末尾携带 '\r' 的行）：取最后一个非空覆盖段
+        return if ('\r' in filtered) {
+            filtered.split('\r').lastOrNull { it.isNotEmpty() }.orEmpty()
+        } else {
+            filtered
+        }
     }
 }

@@ -725,18 +725,28 @@ private fun buildTerminalAnnotatedLine(
             background = span.bgArgb?.let { Color(it) } ?: Color.Unspecified,
             fontWeight = if (span.bold) FontWeight.Bold else null
         )
+        val spanCols = com.mineserve.mobile.ui.terminal.TerminalBuffer.displayWidth(span.text)
         val startCol = colOffset
-        val endCol = colOffset + span.text.length
+        val endCol = colOffset + spanCols
         if (showCursor && cursorCol in startCol until endCol) {
-            val localIdx = cursorCol - startCol
-            if (localIdx > 0) {
-                withStyle(style) { append(span.text.substring(0, localIdx)) }
+            var cPos = startCol
+            var splitIdx = span.text.length - 1
+            for (idx in span.text.indices) {
+                val w = com.mineserve.mobile.ui.terminal.TerminalBuffer.charWidth(span.text[idx])
+                if (cursorCol < cPos + w) {
+                    splitIdx = idx
+                    break
+                }
+                cPos += w
+            }
+            if (splitIdx > 0) {
+                withStyle(style) { append(span.text.substring(0, splitIdx)) }
             }
             withStyle(style.copy(background = pal.accent.copy(alpha = 0.75f), color = pal.onAccent)) {
-                append(span.text[localIdx])
+                append(span.text[splitIdx])
             }
-            if (localIdx + 1 < span.text.length) {
-                withStyle(style) { append(span.text.substring(localIdx + 1)) }
+            if (splitIdx + 1 < span.text.length) {
+                withStyle(style) { append(span.text.substring(splitIdx + 1)) }
             }
         } else {
             withStyle(style) { append(span.text) }
