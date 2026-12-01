@@ -237,8 +237,10 @@ class McApplication : Application(), Configuration.Provider {
         // 因此启动时一次性迁移成定时任务，并用迁移后的配置重注册/取消旧闹钟。
         scope().launch {
             runCatching {
-                val migrated = com.mineserve.mobile.data.AutomationMigration.migrate(repository.currentConfig())
-                if (migrated == repository.currentConfig()) return@runCatching
+                val current = repository.currentConfig()
+                termuxRuntime.setAptMirror(current.aptMirror)
+                val migrated = com.mineserve.mobile.data.AutomationMigration.migrate(current)
+                if (migrated == current) return@runCatching
                 val saved = repository.updateAndSaveConfig { com.mineserve.mobile.data.AutomationMigration.migrate(it) }
                 com.mineserve.mobile.data.ScheduleManager.register(this@McApplication, saved)
                 com.mineserve.mobile.data.AutomationScheduler.register(

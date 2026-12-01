@@ -400,41 +400,22 @@ class McServerController(
                     lastTail = if (tailAfter != tailBefore) tailAfter else ""
                     code
                 }
-                // FCL 的 java 不在 Termux PATH 里（在 filesDir/jvm-fcl），execOnce("java")
-                // 只会 127；必须走带 Fcl 专用环境（LD_LIBRARY_PATH 不含 Termux 目录）的命令。
-                // 信任库只在 FCL 自带 cacerts 不可读时才注入并集库：并集库可能缺新根证书
-                // （ISRG/USERTrust 之类），拿它顶替 FCL 的完整 cacerts 反而更差。
-                javaVendor == JavaVendor.Fcl -> {
-                    val injected = if (termux.fclHasUsableCacerts(javaVersion)) {
+                else -> {
+                    val injected = if (javaVendor == JavaVendor.Fcl && termux.fclHasUsableCacerts(javaVersion)) {
                         emptyArray()
                     } else {
                         props().also {
-                            if (attempt == 1 && it.isNotEmpty()) {
+                            if (attempt == 1 && it.isNotEmpty() && javaVendor == JavaVendor.Fcl) {
                                 termux.emitLog("[install] Pojav JRE 自带证书库不可用，已注入并集信任库")
                             }
                         }
                     }
-                    val result = termux.runFclJavaCommandCapturing(
-                        javaVersion, serverDir,
-                        listOf(*injected, "-jar", jarPath, "--installServer", serverDir.absolutePath, *mirrorArgs),
+                    val result = termux.runHostJavaCommandCapturing(
+                        vendor = javaVendor,
+                        javaVersion = javaVersion,
+                        serverDir = serverDir,
+                        args = listOf(*injected, "-jar", jarPath, "--installServer", serverDir.absolutePath, *mirrorArgs),
                         timeoutMs = attemptTimeoutMs
-                    )
-                    lastTail = result.tail
-                    result.code
-                }
-                else -> {
-                    // 显式喂一份「并集」信任库：installer 下载 libraries 走 HTTPS，
-                    // JDK 自带 cacerts 缺失/残缺时它会全部握手失败（PKIX / trustAnchors）。
-                    // 属性能给就给，给不了（库不够好）就退回默认行为。
-                    //
-                    // 必须走带超时的版本：旧的 execOnce 收尾是裸 `process.waitFor()`，
-                    // installer 卡在拉某个慢库时会一直挂着，界面永远停在「安装中」，
-                    // 用户只能杀 App（PRoot/FCL 两条分支一直有 900s，唯独最常见的宿主没有）。
-                    val result = termux.execOnceWithTimeoutCapture(
-                        attemptTimeoutMs,
-                        "java", "-Djava.io.tmpdir=${tempDir.absolutePath}",
-                        *props(),
-                        "-jar", jarPath, "--installServer", serverDir.absolutePath, *mirrorArgs
                     )
                     lastTail = result.tail
                     result.code
@@ -718,32 +699,21 @@ class McServerController(
             }
         }
         try {
-            // 先确保 Termux 环境已初始化
-            if (!termux.isReady()) {
-                throw RuntimeException("Termux 环境未初始化，请等待初始化完成")
-            }
-            termux.fixRootfsPermissions()
-            if (!termux.prepareAptPackages("fontconfig", "ttf-dejavu")) {
-                return@withContext false
-            }
             val steps = InstallStep.values().filter { it != InstallStep.Jdk }
             steps.forEachIndexed { idx, step ->
                 repo.markStep(step, StepStatus.Active, idx * (100 / steps.size))
                 val code = when (step) {
                     InstallStep.Jdk -> 0
-                    // 名字虽叫「字体运行库」，装的确实是字体而不是下载工具：Forge/NeoForge
-                    // 启动时 AWT 要 fontconfig 才能初始化。wget 不再捎带安装（应用内下载
-                    // 全走 MultiThreadDownloader，wget 运行时零调用）。
-                    InstallStep.Fonts -> termux.execOnce(
-                        "apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y",
-                        "fontconfig", "ttf-dejavu"
-                    )
-                    InstallStep.Proot -> if (termux.prepareAptPackages("proot")) termux.execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y", "proot") else 1
+                    InstallStep.Fonts -> if (termux.installFontsNative()) 0 else 1
+                    InstallStep.Proot -> if (termux.isReady() && termux.prepareAptPackages("proot")) {
+                        termux.execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y", "proot")
+                    } else 1
                 }
                 if (code == 0) {
-                    termux.repairInstalledCommands()
                     if (step == InstallStep.Fonts) {
                         termux.repairFontRuntime()
+                    } else {
+                        termux.repairInstalledCommands()
                     }
                 }
                 if (code == 0 && termux.isDependencyInstalled(step)) {
@@ -1002,31 +972,23 @@ class McServerController(
                             if (tailAfter != tailBefore) tailAfter else "",
                             timeoutMinutes
                         )
-                    } else if (normalizedConfig.selectedJavaVendor == JavaVendor.Fcl) {
-                        // FCL：java 不在 Termux PATH（filesDir/jvm-fcl），同 Forge/NeoForge
-                        // 一样必须走 Fcl 专用命令；Quilt installer 参数与 Termux 路径一致。
-                        // 自带 cacerts 可读时不注入（并集库可能缺新根证书，顶替反而更差）。
-                        val injected = if (termux.fclHasUsableCacerts(normalizedConfig.selectedJavaVersion)) {
+                    } else {
+                        val injected = if (normalizedConfig.selectedJavaVendor == JavaVendor.Fcl &&
+                            termux.fclHasUsableCacerts(normalizedConfig.selectedJavaVersion)
+                        ) {
                             emptyList()
                         } else {
                             termux.installerTrustStoreProps(normalizedConfig.selectedJavaVersion).toList()
                         }
-                        val result = termux.runFclJavaCommandCapturing(
-                            normalizedConfig.selectedJavaVersion, serverDir,
-                            injected + listOf(
+                        val result = termux.runHostJavaCommandCapturing(
+                            vendor = normalizedConfig.selectedJavaVendor,
+                            javaVersion = normalizedConfig.selectedJavaVersion,
+                            serverDir = serverDir,
+                            args = injected + listOf(
                                 "-jar", jarPath, "install", "server", normalizedConfig.mcVersion,
                                 "--install-dir=${serverDir.absolutePath}", "--download-server"
                             ),
                             timeoutMs = quiltTimeoutMs
-                        )
-                        InstallerOutcome(result.code, result.tail, timeoutMinutes)
-                    } else {
-                        val result = termux.execOnceWithTimeoutCapture(
-                            quiltTimeoutMs,
-                            "java", "-Djava.io.tmpdir=${installerTempDir.absolutePath}",
-                            *termux.installerTrustStoreProps(normalizedConfig.selectedJavaVersion),
-                            "-jar", jarPath, "install", "server", normalizedConfig.mcVersion,
-                            "--install-dir=${serverDir.absolutePath}", "--download-server"
                         )
                         InstallerOutcome(result.code, result.tail, timeoutMinutes)
                     }
@@ -2527,16 +2489,12 @@ class McServerController(
     }
 
     private fun isForgeInstallerJar(file: File, serverDir: File, javaVersion: JavaVersion): Boolean {
-        if (javaVersion == JavaVersion.Java8) {
-            if (hasForgeInstallerMainClass(file)) return true
-            val guestJar = "${TermuxRuntime.GUEST_SERVER_DIR}/${file.relativeTo(serverDir).invariantSeparatorsPath}"
-            return termux.runJava8Command(
-                serverDir,
-                "jar tf '$guestJar' 2>/dev/null | grep -q 'net/minecraftforge/installer/SimpleInstaller.class'",
-                60_000
-            ) == 0
-        }
-        return hasForgeInstallerMainClass(file)
+        if (hasForgeInstallerMainClass(file)) return true
+        return runCatching {
+            java.util.zip.ZipFile(file).use { zip ->
+                zip.getEntry("net/minecraftforge/installer/SimpleInstaller.class") != null
+            }
+        }.getOrDefault(false)
     }
 
     /**

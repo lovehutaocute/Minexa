@@ -1,8 +1,10 @@
 package com.mineserve.mobile.runtime
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import android.system.Os
+import android.system.OsConstants
 import com.mineserve.mobile.runtime.NativeLibraryBundler.PACKAGED_LIBRARIES
 import com.mineserve.mobile.data.InstallStep
 import com.mineserve.mobile.data.MultiSourceDownload
@@ -66,6 +68,13 @@ class TermuxRuntime(context: Context) {
 
     private val appContext = context.applicationContext
     internal val installer = BootstrapInstaller(context)
+
+    /** 独立原生运行时根目录（脱离 Termux bootstrap，供纯 Kotlin APT 解包的 JDK/依赖库/字体配置使用）。 */
+    internal val nativeRuntimeDir: File = File(appContext.filesDir, "native-runtime")
+
+    /** 当前生效的 APT 镜像源（与配置同步，不依赖 Termux sources.list 是否存在）。 */
+    @Volatile
+    private var preferredAptMirror: AptMirror = AptMirror.Tuna
 
     /**
      * FCL 来源的 JDK（FoldCraftLauncher 血统的原生 JRE）安装器。
@@ -877,8 +886,10 @@ class TermuxRuntime(context: Context) {
             // 历史遗留：Termux 来源的 Java 8 一直跑在 focal 容器里。
             java8UbuntuReady()
         } else {
-            javaCandidates(version).any {
-                File(it, "bin/java").exists() && File(it, "bin/java").canExecute()
+            javaCandidates(version).any { dirPath ->
+                val jvmDir = File(dirPath)
+                FclLaunchSpecBuilder.findLibJli(jvmDir) != null ||
+                    (File(jvmDir, "bin/java").isFile && File(jvmDir, "lib/libjava.so").isFile)
             }
         }
         // Proot 来源：**只要某个发行版里装好了这个版本**就算已安装。
@@ -1259,7 +1270,8 @@ class TermuxRuntime(context: Context) {
             return false
         }
         tarball.delete()
-        execOnce("chmod", "-R", "755", runtimeDir.absolutePath)
+        applyExecutablePermissions(File(runtimeDir, "bin"))
+        File(runtimeDir, "php").let { if (it.isFile) runCatching { Os.chmod(it.absolutePath, 0b111_101_101) } }
         val ok = isPhpInstalled(version)
         onLog(
             if (ok) "[php] ${version.displayName} 运行环境就绪"
@@ -1364,6 +1376,8 @@ class TermuxRuntime(context: Context) {
             paths.forEach { rel ->
                 val f = File(prefix, rel)
                 if (f.exists() && f.delete()) hit = true
+                val nf = File(nativeRuntimeDir, rel)
+                if (nf.exists() && nf.delete()) hit = true
             }
             if (hit) removed++
         }
@@ -1379,24 +1393,21 @@ class TermuxRuntime(context: Context) {
         fun hasExecutable(vararg paths: String) = paths.any { path ->
             File(prefix, path).let { it.isFile && it.canExecute() }
         }
-        // 字体本体：ttf-dejavu 的落点随 deb 解包方式而变（直接解开 → share/fonts，
-        // 走 compat 符号链接 → usr/share/fonts），三者都查。只要求「目录里有 ttf」，
-        // 不钉死文件名 —— 上游换一批字体文件时不该让用户看到「未安装」。
-        fun hasFontFile(): Boolean = listOf(
-            "share/fonts",
-            "usr/share/fonts",
-            "data/data/com.termux/files/usr/share/fonts"
-        ).any { rel ->
-            runCatching {
-                File(prefix, rel).walkTopDown()
-                    .any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
-            }.getOrDefault(false)
+        fun hasFontFile(): Boolean = listOf(nativeRuntimeDir, prefix).any { root ->
+            listOf(
+                "share/fonts",
+                "usr/share/fonts",
+                "data/data/com.termux/files/usr/share/fonts"
+            ).any { rel ->
+                runCatching {
+                    File(root, rel).walkTopDown()
+                        .any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
+                }.getOrDefault(false)
+            }
         }
         return when (step) {
             InstallStep.Jdk -> isJavaInstalled(JavaVersion.Java17)
-            // 两步都要：只有 fonts.conf 没有字体文件时，fontconfig 会报
-            // "no fonts available"，Forge 一样崩在 AWT 初始化。
-            InstallStep.Fonts -> File(prefix, "etc/fonts/fonts.conf").isFile && hasFontFile()
+            InstallStep.Fonts -> nativeFontConfigFile().isFile && (hasFontFile() || File("/system/fonts").isDirectory)
             InstallStep.Proot -> hasExecutable("bin/proot", "usr/bin/proot")
         }
     }
@@ -1507,43 +1518,60 @@ class TermuxRuntime(context: Context) {
      * 或自行按 vendor 分支。这里保留 `require` 是为了挡住误用，
      * 因为这种误用不会崩，只会静默给出错误答案。
      */
+    private fun nativeRuntimeLibDirs(): List<File> = listOf(
+        File(nativeRuntimeDir, "lib"),
+        File(nativeRuntimeDir, "usr/lib"),
+        File(installer.rootDir, "lib"),
+        File(installer.rootDir, "data/data/com.termux/files/usr/lib"),
+        File(installer.rootDir, "usr/lib")
+    ).filter { it.isDirectory }
+
+    private fun nativeFontConfigFile(): File {
+        val nativeConf = File(nativeRuntimeDir, "etc/fonts/fonts.conf")
+        val legacyConf = File(installer.rootDir, "etc/fonts/fonts.conf")
+        return when {
+            nativeConf.isFile -> nativeConf
+            legacyConf.isFile -> legacyConf
+            else -> nativeConf
+        }
+    }
+
+    private fun applyExecutablePermissions(dir: File) {
+        if (!dir.exists()) return
+        runCatching {
+            dir.walkTopDown().forEach { f ->
+                if (f.isFile) runCatching { Os.chmod(f.absolutePath, 0b111_101_101) }
+            }
+        }
+    }
+
     fun fontRuntimeReady(version: JavaVersion): Boolean {
         require(!isProotGuestRuntime(JavaVendor.Termux, version)) {
             "$version 走来宾容器链路，字体在容器内；请改用容器内的检查（见 autoRepairRuntime）"
         }
-        return File(installer.rootDir, "etc/fonts/fonts.conf").isFile && isCommandInstalled("fc-cache")
-    }
-
-    /** Rebuild fontconfig with the resolved executable path rather than PATH lookup. */
-    private fun rebuildTermuxFontCache(): Boolean {
-        val prefix = installer.rootDir
-        val cache = listOf(
-            File(prefix, "bin/fc-cache"),
-            File(prefix, "usr/bin/fc-cache"),
-            File(prefix, "data/data/com.termux/files/usr/bin/fc-cache")
-        ).firstOrNull { it.isFile && it.canExecute() } ?: run {
-            emitLog("[repair] 字体缓存命令 fc-cache 未安装或不可执行")
-            return false
-        }
-        val code = execOnce(cache.absolutePath, "-f")
-        val ready = code == 0 && File(prefix, "etc/fonts/fonts.conf").isFile
-        emitLog(if (ready) "[repair] 字体缓存已生成" else "[repair] 字体缓存生成失败(exit=$code)，请在运行诊断中查看命令状态")
-        return ready
+        return nativeFontConfigFile().isFile
     }
 
     fun repairFontRuntime(): Boolean {
-        if (!isReady()) return false
-        val prefix = installer.rootDir
-        if (!File(prefix, "etc/fonts/fonts.conf").isFile || !isCommandInstalled("fc-cache")) {
-            emitLog("[repair] 正在补齐字体运行库...")
-            if (!prepareAptPackages("fontconfig", "ttf-dejavu")) return false
-            execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "install",
-                "--allow-unauthenticated", "-y", "fontconfig", "ttf-dejavu"
-            )
-            repairInstalledCommands()
-        }
-        return rebuildTermuxFontCache()
+        val conf = runCatching { TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir) }.getOrNull()
+        val ready = conf?.isFile == true
+        emitLog(if (ready) "[repair] 原生字体配置已就绪 (${conf?.absolutePath})" else "[repair] 原生字体配置生成失败")
+        return ready
+    }
+
+    suspend fun installFontsNative(onProgress: ((Int) -> Unit)? = null): Boolean {
+        val res = TermuxAptClient.installPackages(
+            rootPackages = listOf("fontconfig", "ttf-dejavu"),
+            targetDir = nativeRuntimeDir,
+            cacheDir = appContext.cacheDir,
+            preferredMirror = preferredAptMirror,
+            includeTur = false,
+            excludedDeps = emptySet(),
+            onProgress = { pct -> onProgress?.invoke(pct) },
+            onLog = { emitLog(it) }
+        )
+        TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir)
+        return res.success
     }
 
     /**
@@ -1602,31 +1630,34 @@ class TermuxRuntime(context: Context) {
             }
             return@withContext installProotJava(profile, onProgress)
         }
-        if (!isReady()) throw RuntimeException("Termux 环境未初始化")
-        // 「Termux + Java 8」与「Proot + 任意版本」走**同一条**来宾安装路径。
-        // 之前这里是单独的一次 installJava8Ubuntu() 调用，仅仅因为 Java 8 是
-        // 最早唯一的容器用途；现在两者在语义上完全等价（都是 focal + Java 8），
-        // 保留两条分支只会让「日志措辞不同、就绪判定不同」这类分歧有可乘之机。
         if (isProotGuestRuntime(vendor, version)) {
+            if (!isReady()) throw RuntimeException("Termux 环境未初始化")
             val profile = resolveProotProfile(vendor, version)
             return@withContext installProotJava(profile, onProgress)
         }
-        emitLog("[java] 正在安装 ${version.displayName}")
-        emitLog("[java] ${version.displayName} 正在下载并配置，首次安装可能需要数分钟")
-        if (version == JavaVersion.Java11 && !ensureTurRepo()) {
-            emitLog("[java] ${version.displayName} 安装失败：TUR 社区软件源不可用，请检查网络后重试")
+        emitLog("[java] 正在通过原生 APT 客户端安装 ${version.displayName}...")
+        val result = TermuxAptClient.installPackages(
+            rootPackages = listOf(version.packageName),
+            targetDir = nativeRuntimeDir,
+            cacheDir = appContext.cacheDir,
+            preferredMirror = preferredAptMirror,
+            includeTur = (version == JavaVersion.Java11),
+            excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
+            onProgress = { pct -> onProgress?.invoke(pct) },
+            onLog = { emitLog(it) }
+        )
+        if (!result.success) {
+            emitLog("[java] ${version.displayName} 安装失败：${result.error ?: "请检查网络或切换软件源后重试"}")
             return@withContext false
         }
-        if (!prepareAptPackages(version.packageName)) {
-            emitLog("[java] ${version.displayName} 安装失败：Termux 软件源或包索引不可用")
-            return@withContext false
+        runCatching { TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir) }
+        val installed = isJavaInstalled(version, JavaVendor.Termux)
+        if (installed) {
+            runCatching { fixJavaSymlinks(version) }
+            emitLog("[java] ${version.displayName} 安装完成（已脱耦 Termux Shell，走 liblaunch.so 启动）")
+        } else {
+            emitLog("[java] ${version.displayName} 解包完成但未检测到完整 JDK（libjli.so / libjava.so）")
         }
-        // 安装前再次校验 apt 可执行（防 dpkg 操作后权限被改）
-        ensureAptWorking()
-        val code = execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y", version.packageName)
-        if (code == 0) fixJavaSymlinks(version)
-        val installed = code == 0 && isJavaInstalled(version)
-        emitLog(if (installed) "[java] ${version.displayName} 安装完成" else "[java] ${version.displayName} 安装失败")
         installed
     }
 
@@ -2279,14 +2310,24 @@ class TermuxRuntime(context: Context) {
         ).distinctBy { it.absolutePath }
     }
 
-    private fun readAndroidDns(property: String): String = runCatching {
-        val process = ProcessBuilder("/system/bin/getprop", property)
-            .redirectErrorStream(true)
-            .start()
-        val value = process.inputStream.bufferedReader().use { it.readText().trim() }
-        if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
-        value
-    }.getOrDefault("")
+    private fun readAndroidDns(property: String): String {
+        if (property == "net.dns1") {
+            val activeDns = runCatching {
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val link = cm?.activeNetwork?.let { cm.getLinkProperties(it) }
+                link?.dnsServers?.firstOrNull()?.hostAddress
+            }.getOrNull()
+            if (!activeDns.isNullOrBlank()) return activeDns
+        }
+        return runCatching {
+            val process = ProcessBuilder("/system/bin/getprop", property)
+                .redirectErrorStream(true)
+                .start()
+            val value = process.inputStream.bufferedReader().use { it.readText().trim() }
+            if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+            value
+        }.getOrDefault("")
+    }
 
     /** Restore executable bits lost while a rootfs layer is applied. */
     private fun repairUbuntuRootfs(profile: ProotContainerProfile = legacyJava8Profile): Boolean {
@@ -2523,18 +2564,45 @@ class TermuxRuntime(context: Context) {
         serverDir: File,
         args: List<String>,
         timeoutMs: Long = 900_000
+    ): CommandExecutor.ExecResult = runHostJavaCommandCapturing(
+        vendor = JavaVendor.Fcl,
+        javaVersion = javaVersion,
+        serverDir = serverDir,
+        args = args,
+        timeoutMs = timeoutMs
+    )
+
+    /**
+     * 统一通过 `liblaunch.so` 启动宿主侧 JVM（支持 [JavaVendor.Fcl] 与 [JavaVendor.Termux]），
+     * 彻底摆脱 `targetSdk >= 29` 禁止对 `filesDir` 二进制 `execve` 的限制。
+     */
+    fun runHostJavaCommandCapturing(
+        vendor: JavaVendor,
+        javaVersion: JavaVersion,
+        serverDir: File,
+        args: List<String>,
+        timeoutMs: Long = 900_000,
+        jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk
     ): CommandExecutor.ExecResult {
-        val javaBin = fclJre.javaBinary(javaVersion)
-        if (!fclJre.isInstalled(javaVersion)) {
-            emitLog("[install] Pojav JRE ${javaVersion.displayName} 未安装，无法执行 installer")
-            return CommandExecutor.ExecResult(127, "Pojav JRE ${javaVersion.displayName} 未安装")
+        val jvmHome: File? = when (vendor) {
+            JavaVendor.Fcl -> fclJre.takeIf { it.isInstalled(javaVersion) }
+                ?.javaBinary(javaVersion)?.parentFile?.parentFile
+            JavaVendor.Termux -> jdkHome(javaVersion)
+            JavaVendor.Proot -> null
         }
-        emitLog("[install] Pojav JRE 路径: $javaBin")
-        val jvmHome = javaBin.parentFile?.parentFile
-            ?: return CommandExecutor.ExecResult(127, "无法解析 Pojav JRE 目录")
-        val jvmLib = File(jvmHome, "lib")
+        if (jvmHome == null || !jvmHome.isDirectory) {
+            val msg = "${vendor.logName} ${javaVersion.displayName} 未安装，无法执行命令"
+            emitLog("[install] $msg")
+            return CommandExecutor.ExecResult(127, msg)
+        }
         val jvmTmp = serverTmpDirFor(serverDir).apply { mkdirs() }
         val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
+        val extraLibDirs = if (vendor == JavaVendor.Termux) nativeRuntimeLibDirs() else emptyList()
+        val extraEnv = if (vendor == JavaVendor.Termux) {
+            buildHostTermuxJvmEnv(jvmFlavor)
+        } else {
+            emptyMap()
+        }
         val pb = if (launcherBin != null) {
             val spec = FclLaunchSpecBuilder.build(
                 launcherBinary = launcherBin,
@@ -2544,9 +2612,11 @@ class TermuxRuntime(context: Context) {
                 tmpDir = jvmTmp,
                 jvmArgs = args,
                 baseEnv = System.getenv(),
-                timeZoneId = systemTimeZoneId()
+                timeZoneId = systemTimeZoneId(),
+                extraLibraryDirs = extraLibDirs,
+                extraEnv = extraEnv
             )
-            emitLog("[install] 使用 liblaunch.so 启动 Pojav JRE")
+            emitLog("[install] 使用 liblaunch.so 启动 ${vendor.logName} ${javaVersion.displayName}")
             ProcessBuilder(spec.argv).apply {
                 redirectErrorStream(true)
                 redirectInput(File("/dev/null"))
@@ -2555,32 +2625,32 @@ class TermuxRuntime(context: Context) {
                 environment().putAll(spec.env)
             }
         } else {
-            val quote = fun(value: String) = "'" + value.replace("'", "'\\''") + "'"
-            val argStr = args.joinToString(" ") { quote(it) }
-            val command = "exec ${quote(javaBin.absolutePath)} " +
-                "-Djava.io.tmpdir=${quote(jvmTmp.absolutePath)} $argStr"
-            ProcessBuilder("/system/bin/sh", "-c", command).apply {
+            val javaBin = File(jvmHome, "bin/java")
+            val jvmLib = File(jvmHome, "lib")
+            val libPaths = (listOf(
+                jvmLib.absolutePath,
+                File(jvmLib, "server").absolutePath,
+                File(jvmLib, "jli").absolutePath
+            ) + extraLibDirs.map { it.absolutePath } + "/system/lib64").distinct().joinToString(":")
+            ProcessBuilder(listOf(javaBin.absolutePath, "-Djava.io.tmpdir=${jvmTmp.absolutePath}") + args).apply {
                 redirectErrorStream(true)
                 redirectInput(File("/dev/null"))
                 directory(serverDir)
                 environment().apply {
                     put("PATH", "${javaBin.parent}:/system/bin:/system/xbin")
-                    put("LD_LIBRARY_PATH", listOf(
-                        jvmLib.absolutePath,
-                        File(jvmLib, "server").absolutePath,
-                        "/system/lib64"
-                    ).joinToString(":"))
+                    put("LD_LIBRARY_PATH", libPaths)
                     put("JAVA_HOME", jvmHome.absolutePath)
                     put("TMPDIR", jvmTmp.absolutePath)
                     put("HOME", serverDir.absolutePath)
+                    putAll(extraEnv)
                 }
             }
         }
         val process = try {
             pb.start()
         } catch (e: Exception) {
-            emitLog("[install] 启动 Pojav JRE 失败：${e.message}")
-            return CommandExecutor.ExecResult(127, "启动 Pojav JRE 失败：${e.message}")
+            emitLog("[install] 启动 ${vendor.logName} JVM 失败：${e.message}")
+            return CommandExecutor.ExecResult(127, "启动 ${vendor.logName} JVM 失败：${e.message}")
         }
         process.outputStream.close()
         val tail = ArrayDeque<String>()
@@ -2599,7 +2669,7 @@ class TermuxRuntime(context: Context) {
         }.also { it.start() }
         val completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!completed) {
-            emitLog("[install] Pojav JRE installer 超时（${timeoutMs / 1000}s），已终止")
+            emitLog("[install] ${vendor.logName} JVM 超时（${timeoutMs / 1000}s），已终止")
             process.destroy()
             if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
             reader.join(2_000)
@@ -2610,6 +2680,16 @@ class TermuxRuntime(context: Context) {
             process.exitValue(),
             synchronized(tail) { tail.joinToString("\n") }
         )
+    }
+
+    private fun buildHostTermuxJvmEnv(jvmFlavor: JvmFlavor): Map<String, String> = buildMap {
+        val fontConf = nativeFontConfigFile()
+        put("FONTCONFIG_PATH", fontConf.parentFile?.absolutePath ?: File(nativeRuntimeDir, "etc/fonts").absolutePath)
+        put("FONTCONFIG_FILE", fontConf.absolutePath)
+        val preloads = preloadLibs(jvmFlavor, JavaVendor.Termux)
+        if (preloads.isNotEmpty()) {
+            put("LD_PRELOAD", preloads.joinToString(":"))
+        }
     }
 
     /** 在容器里执行调用方给定的命令（用于 installer 后续步骤与探测）。 */
@@ -2676,11 +2756,11 @@ class TermuxRuntime(context: Context) {
         if (version == JavaVersion.Java8) {
             return emptyList()
         }
-        val candidates = mutableListOf(
+        return listOf(
+            "${nativeRuntimeDir.absolutePath}/lib/jvm/${version.directoryName}",
             "$prefix/lib/jvm/${version.directoryName}",
             "$prefix/data/data/com.termux/files/usr/lib/jvm/${version.directoryName}"
         )
-        return candidates
     }
 
     /**
@@ -2917,18 +2997,20 @@ class TermuxRuntime(context: Context) {
     }
 
     /** 设备内存页大小（16KB 页设备无法执行 4KB 页对齐的旧 ELF） */
-    fun pageSize(): String = try {
-        val pb = ProcessBuilder("/system/bin/getconf", "PAGE_SIZE").redirectErrorStream(true).start()
-        // 必须先等退出再读输出：`readText()` 要读到 EOF 才返回，子进程不退出时
-        // 这里已经无限阻塞，2 秒超时根本轮不到（而本方法恰恰会在 apt 失败诊断路径上被调用）。
-        val exited = pb.waitFor(2, TimeUnit.SECONDS)
-        if (!exited) {
-            pb.destroyForcibly()
-            "未知"
-        } else {
-            pb.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { "未知" }
-        }
-    } catch (_: Exception) { "未知" }
+    fun pageSize(): String {
+        val sysPage = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrNull()
+        if (sysPage != null && sysPage > 0L) return sysPage.toString()
+        return try {
+            val pb = ProcessBuilder("/system/bin/getconf", "PAGE_SIZE").redirectErrorStream(true).start()
+            val exited = pb.waitFor(2, TimeUnit.SECONDS)
+            if (!exited) {
+                pb.destroyForcibly()
+                "未知"
+            } else {
+                pb.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { "未知" }
+            }
+        } catch (_: Exception) { "未知" }
+    }
 
     /**
      * 直接 exec 探测，捕获精确的 IOException 信息（含 errno），用于区分
@@ -3348,15 +3430,9 @@ class TermuxRuntime(context: Context) {
         // 不存在「缺 libjli、缺字体缓存、靠 apt 补装」这些状态，跑一遍只会白折腾，
         // 更糟的是 apt 在服务端运行时还可能把 JVM 弄崩（apt 与 MC 共用 rootfs）。
         if (vendor == JavaVendor.Fcl) return 0
-        if (!isReady()) return 0
-        val prefix = installer.rootDir
-        // 所有「来宾容器」链路（Termux+Java8、Proot 全部版本）都必须走容器内修复。
-        //
-        // 早先这里只判 `javaVersion == Java8`：选中 Proot 来源 + Java 17 时会掉进
-        // 下面的宿主修复分支 —— 对着**宿主** prefix 跑 apt 补 fontconfig、
-        // 检查宿主 `etc/fonts/fonts.conf`，而来宾用的是容器里的那一套。
-        // 结果是容器缺字体时报告「已就绪」，或往宿主装一堆容器根本用不到的东西。
+        // 所有「来宾容器」链路（Termux+Java8、Proot 全部版本）走容器内修复
         if (isProotGuestRuntime(vendor, javaVersion)) {
+            if (!isReady()) return 0
             val profile = resolveProotProfile(vendor, javaVersion)
             // 直接 await，不要 runBlocking：容器安装最长 900s，runBlocking 会新建独立
             // Job（不继承调用方取消）并占死一个 IO 线程，用户点「停止」要等它整段跑完
@@ -3383,32 +3459,20 @@ class TermuxRuntime(context: Context) {
             }
             return 0
         }
-        listOf(
-            File(prefix, "tmp"),
-            File(prefix, "home"),
-            File(prefix, "usr/bin"),
-            File(prefix, "etc/fonts"),
-            File(prefix, "var/lib/dpkg"),
-            File(prefix, "var/cache/apt/archives")
-        ).forEach { it.mkdirs() }
 
-        var repaired = fixDpkgWrapper() + fixUsrBin() + ensureRootfsExecutable()
-        repaired += fixScriptsOnce() + fixAptSources() + ensureAptConfigs()
-        repaired += ensureJvmComplete(javaVersion)
-        fixJavaSymlinks(javaVersion)
-
+        var repaired = ensureJvmComplete(javaVersion)
         if (needsFonts) {
-            if (!fontRuntimeReady(javaVersion)) {
-                emitLog("[repair] 正在补齐字体运行库...")
-                if (!prepareAptPackages("fontconfig", "ttf-dejavu")) return repaired
-                execOnce(
-                    "apt-get", "-o", "DPkg::Lock::Timeout=60", "install",
-                    "--allow-unauthenticated", "-y", "fontconfig", "ttf-dejavu"
-                )
-                repaired += fixUsrBin() + ensureRootfsExecutable()
+            if (!fontRuntimeReady(javaVersion) && repairFontRuntime()) {
+                repaired++
             }
-            if (repairFontRuntime()) repaired++
-            else emitLog("[repair] 字体缓存生成失败，将继续使用无图形模式启动")
+            val hasFontFiles = listOf(nativeRuntimeDir, installer.rootDir).any { root ->
+                listOf("share/fonts", "usr/share/fonts").any { rel ->
+                    File(root, rel).walkTopDown().any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
+                }
+            }
+            if (!hasFontFiles && installFontsNative()) {
+                repaired++
+            }
         }
 
         if (repaired > 0) emitLog("[repair] 自动修复完成，共处理 $repaired 项")
@@ -3531,13 +3595,13 @@ class TermuxRuntime(context: Context) {
 
     /** Applies the selected domestic APT mirror immediately for later Java/dependency installs. */
     fun setAptMirror(mirror: AptMirror) {
-        if (!installer.isReady()) return
         val effective = if (mirror == AptMirror.Official) AptMirror.Tuna else mirror
-        File(installer.rootDir, "etc/apt/sources.list").apply {
-            parentFile?.mkdirs()
-            writeText("deb ${effective.url} stable main\n")
+        preferredAptMirror = effective
+        val sources = File(installer.rootDir, "etc/apt/sources.list")
+        if (sources.parentFile?.isDirectory == true) {
+            runCatching { sources.writeText("deb ${effective.url} stable main\n") }
         }
-        emitLog("[apt] 已切换至 ${effective.displayName}")
+        emitLog("[apt] 软件源已切换至 ${effective.displayName}")
     }
 
     /**
@@ -3785,15 +3849,13 @@ class TermuxRuntime(context: Context) {
      */
     fun refreshTermux(): Int = syncCompatAndLinks() + fixScriptsOnce()
 
-    /** 判断指定 Java 版本目录是否完整（bin/java + libjli.so 或 libjava.so 存在）。 */
+    /** 判断指定 Java 版本目录是否完整（libjli.so 或 bin/java+libjava.so 存在）。 */
     private fun isJavaComplete(version: JavaVersion): Boolean {
         if (version == JavaVersion.Java8) return java8UbuntuReady()
         return javaCandidates(version).any { path ->
-        val jvmDir = File(path)
-        val binJava = File(jvmDir, "bin/java")
-        val libJli = File(jvmDir, "lib/jli/libjli.so")
-        val libJava = File(jvmDir, "lib/libjava.so")
-        binJava.isFile && (libJli.isFile || libJava.isFile)
+            val jvmDir = File(path)
+            FclLaunchSpecBuilder.findLibJli(jvmDir) != null ||
+                (File(jvmDir, "bin/java").isFile && File(jvmDir, "lib/libjava.so").isFile)
         }
     }
 
@@ -3827,25 +3889,28 @@ class TermuxRuntime(context: Context) {
         if (!isJavaInstalled(version)) return 0
 
         if (!isJavaComplete(version)) {
-            installer.onLog?.invoke("[bootstrap] ${version.displayName} 运行环境不完整，正在修复...")
+            installer.onLog?.invoke("[bootstrap] ${version.displayName} 运行环境不完整，正在通过原生 APT 修复...")
             if (version == JavaVersion.Java8) {
                 val repairedJava8 = installProotJava(legacyJava8Profile)
                 if (repairedJava8) repaired++
                 else installer.onLog?.invoke("[bootstrap] Java 8 Ubuntu ARM64 运行时自动修复失败")
                 return repaired
             }
-            if (!prepareAptPackages(version.packageName, "ca-certificates")) return 0
-            val code = execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--reinstall",
-                "--allow-unauthenticated", "-y", version.packageName, "ca-certificates"
-            )
-            if (code == 0 && isJavaComplete(version)) {
+            val ok = TermuxAptClient.installPackages(
+                rootPackages = listOf(version.packageName, "ca-certificates-java"),
+                targetDir = nativeRuntimeDir,
+                cacheDir = appContext.cacheDir,
+                preferredMirror = preferredAptMirror,
+                includeTur = (version == JavaVersion.Java11),
+                excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
+                onLog = { emitLog(it) }
+            ).success
+            if (ok && isJavaComplete(version)) {
                 repaired++
                 installer.onLog?.invoke("[bootstrap] ${version.displayName} 运行环境已修复")
             } else {
                 installer.onLog?.invoke("[bootstrap] 警告: ${version.displayName} 运行环境修复失败")
             }
-            fixJavaSymlinks()
         }
 
         // JVM 主体完整 ≠ 运行时可用：cacerts（根证书库）缺失/为空/残缺时，
@@ -3864,13 +3929,17 @@ class TermuxRuntime(context: Context) {
             if (repairCacertsLocally(version)) {
                 repaired++
                 installer.onLog?.invoke("[bootstrap] ${version.displayName} 证书库已用本机证书包补齐")
-            } else if (prepareAptPackages(version.packageName, "ca-certificates")) {
-                val code = execOnce(
-                    "apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--reinstall",
-                    "--allow-unauthenticated", "-y", version.packageName, "ca-certificates"
-                )
-                fixJavaSymlinks(version)
-                if (code == 0 && (cacertsHealth(version)?.usable == true)) {
+            } else if (TermuxAptClient.installPackages(
+                    rootPackages = listOf(version.packageName, "ca-certificates-java"),
+                    targetDir = nativeRuntimeDir,
+                    cacheDir = appContext.cacheDir,
+                    preferredMirror = preferredAptMirror,
+                    includeTur = (version == JavaVersion.Java11),
+                    excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
+                    onLog = { emitLog(it) }
+                ).success
+            ) {
+                if (cacertsHealth(version)?.usable == true) {
                     repaired++
                     installer.onLog?.invoke("[bootstrap] ${version.displayName} 证书库已修复")
                 } else {
@@ -4216,6 +4285,34 @@ class TermuxRuntime(context: Context) {
      */
     fun verifyStoreWithJvm(version: JavaVersion, storePath: String): Boolean? {
         val jvmDir = jdkHome(version) ?: return null
+        val storeFile = File(storePath)
+        if (!storeFile.isFile) {
+            emitLog("[ca] 信任库文件不存在: $storePath")
+            return false
+        }
+        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
+        if (launcherBin != null) {
+            val work = File(appContext.cacheDir, "ca-verify").apply { mkdirs() }
+            val verifySrc = File(work, "VerifyTrustStore.java")
+            runCatching { verifySrc.writeText(VERIFY_TRUST_STORE_JAVA) }.getOrNull() ?: return null
+            val res = runJdkViaLauncher(
+                jvmDir = jvmDir,
+                args = listOf(verifySrc.absolutePath, storePath, TrustStoreRepairer.DEFAULT_PASSWORD),
+                timeoutSeconds = 20
+            ) ?: return null
+            if (res.code != 0) {
+                emitLog("[ca] JVM 校验信任库失败（exit=${res.code}）：${res.text.take(200).replace("\n", " ")}")
+                return false
+            }
+            val entries = Regex("""entries=(\d+)""").find(res.text)?.groupValues?.get(1)?.toIntOrNull()
+            if (entries == null) {
+                emitLog("[ca] JVM 校验未返回条目数: ${res.text.take(120)}")
+                return null
+            }
+            val ok = entries >= TrustStoreRepairer.MIN_USABLE_CERTIFICATES
+            emitLog("[ca] JVM 复检 $storePath：$entries 条${if (ok) "，可用" else "，不可用"}")
+            return ok
+        }
         val keytool = File(jvmDir, "bin/keytool")
         if (!keytool.exists()) {
             emitLog("[ca] $keytool 不存在，跳过 JVM 复检")
@@ -4230,7 +4327,6 @@ class TermuxRuntime(context: Context) {
             emitLog("[ca] keytool 读库失败（exit=${result.code}）：${result.text.take(200).replace("\n", " ")}")
             return false
         }
-        // keytool 输出的文案随版本变（"Your keystore contains N entries"），退一步也认条目行。
         val entries = Regex("""contains (\d+) entr""").find(result.text)?.groupValues?.get(1)?.toIntOrNull()
             ?: Regex("""证书条目数[:：]\s*(\d+)""").find(result.text)?.groupValues?.get(1)?.toIntOrNull()
             ?: result.text.lines().count { it.contains(", trustedCertEntry") }
@@ -4250,38 +4346,46 @@ class TermuxRuntime(context: Context) {
      * （Termux 的 JDK 没有 $ORIGIN RPATH），会以 exit=127/1 退出，
      * 于是「明明库是好的」也被判成不可用，白丢一次修复机会。
      */
-    private fun jdkLibPath(jvmDir: File): String = listOf(
+    private fun jdkLibPath(jvmDir: File): String = (listOf(
         File(jvmDir, "lib").absolutePath,
         File(jvmDir, "lib/jli").absolutePath,
-        File(installer.rootDir, "lib").absolutePath,
-        File(installer.rootDir, "usr/lib").absolutePath,
-        "/system/lib64"
-    ).joinToString(":")
+        File(jvmDir, "lib/server").absolutePath
+    ) + nativeRuntimeLibDirs().map { it.absolutePath } + "/system/lib64").distinct().joinToString(":")
 
-    /**
-     * 以 JDK 自己的运行环境执行一次 JDK 工具，返回退出码 + 合并输出。
-     *
-     * 有一处**不能改回去的顺序**：必须**先 waitFor、再收输出**。`readText()` 会一直阻塞到
-     * 管道关闭（即进程退出），原来的「先 readText 再 waitFor(20s)」让超时判定形同虚设 ——
-     * keytool 一旦卡住，整条启动链永久停在这里，界面上是「点启动一直转圈、没有一行日志」。
-     */
-    private fun runJdkTool(
+    private fun runJdkViaLauncher(
         jvmDir: File,
-        executable: File,
         args: List<String>,
         timeoutSeconds: Long = 20
-    ): ExecOutput? = runCatching {
-        val pb = ProcessBuilder(listOf(executable.absolutePath) + args)
-            .redirectErrorStream(true)
-            .apply {
-                environment()["LD_LIBRARY_PATH"] = jdkLibPath(jvmDir)
-                environment()["JAVA_HOME"] = jvmDir.absolutePath
-                // 固定英文输出：条目数文案随 locale 变，中文版「您的密钥库包含 N 个条目」
-                // 会让按英文正则解析的代码读成 0 条（那会把好库判成坏库）。
-                environment()["LANG"] = "en_US.UTF-8"
-                directory(File(installer.rootDir, "home").apply { mkdirs() })
-            }
-            .start()
+    ): ExecOutput? {
+        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir) ?: return null
+        val workDir = File(appContext.filesDir, "home").apply { mkdirs() }
+        val tmpDir = File(appContext.cacheDir, "jdk-tool-tmp").apply { mkdirs() }
+        val spec = FclLaunchSpecBuilder.build(
+            launcherBinary = launcherBin,
+            jvmHome = jvmDir,
+            nativeLibDir = bundledLibDir!!,
+            serverDir = workDir,
+            tmpDir = tmpDir,
+            jvmArgs = args,
+            baseEnv = System.getenv(),
+            timeZoneId = systemTimeZoneId(),
+            extraLibraryDirs = nativeRuntimeLibDirs(),
+            extraEnv = mapOf("LANG" to "en_US.UTF-8")
+        )
+        return runCatching {
+            val pb = ProcessBuilder(spec.argv)
+                .redirectErrorStream(true)
+                .apply {
+                    directory(workDir)
+                    environment().clear()
+                    environment().putAll(spec.env)
+                }
+                .start()
+            collectProcessOutput(pb, timeoutSeconds)
+        }.getOrNull()
+    }
+
+    private fun collectProcessOutput(pb: Process, timeoutSeconds: Long): ExecOutput {
         val out = StringBuilder()
         val reader = Thread {
             runCatching {
@@ -4294,8 +4398,31 @@ class TermuxRuntime(context: Context) {
             runCatching { pb.waitFor(2, TimeUnit.SECONDS) }
         }
         reader.join(2_000)
-        ExecOutput(if (finished) pb.exitValue() else 124, synchronized(out) { out.toString() })
-    }.getOrNull()
+        return ExecOutput(if (finished) pb.exitValue() else 124, synchronized(out) { out.toString() })
+    }
+
+    private fun runJdkTool(
+        jvmDir: File,
+        executable: File,
+        args: List<String>,
+        timeoutSeconds: Long = 20
+    ): ExecOutput? {
+        if (executable.name == "java") {
+            runJdkViaLauncher(jvmDir, args, timeoutSeconds)?.let { return it }
+        }
+        return runCatching {
+            val pb = ProcessBuilder(listOf(executable.absolutePath) + args)
+                .redirectErrorStream(true)
+                .apply {
+                    environment()["LD_LIBRARY_PATH"] = jdkLibPath(jvmDir)
+                    environment()["JAVA_HOME"] = jvmDir.absolutePath
+                    environment()["LANG"] = "en_US.UTF-8"
+                    directory(File(appContext.filesDir, "home").apply { mkdirs() })
+                }
+                .start()
+            collectProcessOutput(pb, timeoutSeconds)
+        }.getOrNull()
+    }
 
     /**
      * 用 **JDK 自己** 重建信任库：写 PEM 目录 → 让 JDK 跑一段小程序生成 PKCS12 → keytool 复检。
@@ -4314,16 +4441,15 @@ class TermuxRuntime(context: Context) {
         certs: List<X509Certificate>
     ): Boolean {
         val jvmDir = jdkHome(version) ?: return false
-        val javaBin = File(jvmDir, "bin/java")
-        if (!javaBin.isFile) {
-            emitLog("[ca] $javaBin 不存在，无法用 JDK 重建信任库")
+        if (FclLaunchSpecBuilder.findLibJli(jvmDir) == null && !File(jvmDir, "bin/java").isFile) {
+            emitLog("[ca] $jvmDir 不完整，无法用 JDK 重建信任库")
             return false
         }
         if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
             emitLog("[ca] 可用证书只有 ${certs.size} 张，不足以重建信任库")
             return false
         }
-        val work = File(installer.rootDir, "var/lib/mineserve/ca/rebuild").apply {
+        val work = File(nativeRuntimeDir, "ca/rebuild").apply {
             runCatching { deleteRecursively() }
             mkdirs()
         }
@@ -4341,24 +4467,19 @@ class TermuxRuntime(context: Context) {
             emitLog("[ca] 写重建脚本失败：${it.message}")
             return false
         }
-        val tmp = File(installer.rootDir, "tmp").apply { mkdirs() }
+        val tmp = File(appContext.cacheDir, "ca-tmp").apply { mkdirs() }
         target.parentFile?.mkdirs()
         val staged = File(target.parentFile, target.name + ".jdk")
         runCatching { staged.delete() }
         emitLog("[ca] 正在用 JDK 重建信任库（$written 张证书），可能要十几秒…")
-        // 单文件源码模式（JEP 330）：一次 JVM 启动就把库写好，比逐张 keytool -importcert
-        // （150 次 fork，PRoot/手机上是分钟级）快两个数量级。
-        val result = runJdkTool(
-            jvmDir,
-            javaBin,
-            listOf(
-                "-Djava.io.tmpdir=${tmp.absolutePath}",
-                source.absolutePath,
-                pemDir.absolutePath,
-                staged.absolutePath
-            ),
-            timeoutSeconds = 180
+        val rebuildArgs = listOf(
+            "-Djava.io.tmpdir=${tmp.absolutePath}",
+            source.absolutePath,
+            pemDir.absolutePath,
+            staged.absolutePath
         )
+        val result = runJdkViaLauncher(jvmDir, rebuildArgs, timeoutSeconds = 180)
+            ?: runJdkTool(jvmDir, File(jvmDir, "bin/java"), rebuildArgs, timeoutSeconds = 180)
         if (result == null) {
             emitLog("[ca] JDK 重建进程起不来")
             return false
@@ -4737,20 +4858,11 @@ class TermuxRuntime(context: Context) {
                 installer.onLog?.invoke("[bootstrap] 警告: 创建 $cmd wrapper 异常: ${e.message}")
             }
         }
-        // 一次性 chmod 所有 wrapper 脚本，避免逐个 fork-exec
         if (createdPaths.isNotEmpty()) {
-            val chmodCmd = "chmod 755 ${createdPaths.joinToString(" ") { "'$it'" }}"
-            val pb = ProcessBuilder("/system/bin/sh", "-c", chmodCmd)
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            val exitCode = proc.waitFor()
-            if (exitCode == 0) {
-                Log.i(TAG, "fixJavaSymlinks: created $created wrappers (batch chmod)")
-            } else {
-                installer.onLog?.invoke("[bootstrap] 警告: batch chmod 失败: $out")
-                Log.w(TAG, "fixJavaSymlinks: batch chmod failed: $out")
+            createdPaths.forEach { path ->
+                runCatching { Os.chmod(path, 0b111_101_101) }
             }
+            Log.i(TAG, "fixJavaSymlinks: created $created wrappers via Os.chmod")
         }
         installer.onLog?.invoke("[bootstrap] ${selectedVersion.displayName} wrapper 脚本已创建完成: $created 个命令已就绪")
         Log.i(TAG, "fixJavaSymlinks: created $created wrappers in $termuxBinDir")
@@ -5543,38 +5655,49 @@ class TermuxRuntime(context: Context) {
             baseJvmProperties(maxHeapMb) +
             "-Xmx${maxHeapMb}m " + (launchArgs ?: "-jar $jarPath") + if (appendNogui) " nogui" else ""
 
-        val launcherBin = if (javaVendor == JavaVendor.Fcl) {
+        val launcherBin = if (javaVendor == JavaVendor.Fcl || javaVendor == JavaVendor.Termux) {
             FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
         } else null
 
         if (launcherBin != null) {
-            val fclHome = File(javaPath).parentFile?.parentFile
-                ?: throw RuntimeException("无法解析 Pojav JRE 根目录: $javaPath")
+            val hostJvmHome = if (javaVendor == JavaVendor.Termux) {
+                jdkHome(javaVersion) ?: File(javaPath).parentFile?.parentFile
+            } else {
+                File(javaPath).parentFile?.parentFile
+            } ?: throw RuntimeException("无法解析 ${javaVendor.logName} JRE 根目录: $javaPath")
             val rawTokens = buildList {
                 if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
+                if (trustStoreArgs.isNotBlank()) {
+                    addAll(JvmArgfileExpander.splitCommandTokens(trustStoreArgs))
+                }
                 addAll(JvmArgfileExpander.splitCommandTokens(baseJvmProperties(maxHeapMb)))
                 add("-Xmx${maxHeapMb}m")
                 val tail = launchArgs ?: "-jar $jarPath"
                 addAll(JvmArgfileExpander.splitCommandTokens(tail))
                 if (appendNogui) add("nogui")
             }
+            val extraLibDirs = if (javaVendor == JavaVendor.Termux) nativeRuntimeLibDirs() else emptyList()
+            val extraEnv = if (javaVendor == JavaVendor.Termux) buildHostTermuxJvmEnv(jvmFlavor) else emptyMap()
             val spec = FclLaunchSpecBuilder.build(
                 launcherBinary = launcherBin,
-                jvmHome = fclHome,
+                jvmHome = hostJvmHome,
                 nativeLibDir = bundledLibDir!!,
                 serverDir = serverDir,
                 tmpDir = jvmTmpDir,
                 jvmArgs = rawTokens,
                 baseEnv = executor.termuxEnv(),
-                timeZoneId = systemTimeZoneId()
+                timeZoneId = systemTimeZoneId(),
+                extraLibraryDirs = extraLibDirs,
+                extraEnv = extraEnv
             )
-            val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=FclLibLaunch " +
-                "java=${launcherBin.name} jre=${fclHome.name} heaptagfix=内置mallopt"
+            val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=LibLaunch($jvmFlavor) " +
+                "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt " +
+                "LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
             lastLaunchEnvSummary = envSummary
             emitLog(envSummary)
             Log.i(TAG, envSummary)
             return launchManagedServerProcess(
-                label = "mc-fcl",
+                label = if (javaVendor == JavaVendor.Fcl) "mc-fcl" else "mc-termux-native",
                 command = spec.argv,
                 env = spec.env,
                 serverDir = serverDir,
@@ -7008,11 +7131,10 @@ class TermuxRuntime(context: Context) {
         // 进而出现「选了 PRoot 却按宿主 JVM 跑」这种极难察觉的行为错位。
         if (vendor == JavaVendor.Proot) return null
         if (version != null) {
-            return javaCandidates(version).map { "$it/bin/java" }
-                .firstOrNull {
-                    val file = File(it)
-                    file.exists() && (version == JavaVersion.Java8 || file.canExecute())
-                }
+            return javaCandidates(version).firstOrNull { dir ->
+                val root = File(dir)
+                FclLaunchSpecBuilder.findLibJli(root) != null || File(root, "bin/java").exists()
+            }?.let { "$it/bin/java" }
         }
         // 候选路径列表（含 compat 目录下的实际路径）
         val candidates = buildList {
@@ -7260,6 +7382,30 @@ public class RebuildTrustStore {
             ks.store(os, pass);
         }
         System.out.println("done");
+    }
+}
+"""
+
+        private const val VERIFY_TRUST_STORE_JAVA = """
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.security.KeyStore;
+
+public class VerifyTrustStore {
+    public static void main(String[] args) throws Exception {
+        String path = args[0];
+        char[] pass = args[1].toCharArray();
+        byte[] head = new byte[4];
+        try (InputStream in = Files.newInputStream(Paths.get(path))) {
+            in.read(head);
+        }
+        String type = ((head[0] & 0xFF) == 0xFE && (head[1] & 0xFF) == 0xED) ? "JKS" : "PKCS12";
+        KeyStore ks = KeyStore.getInstance(type);
+        try (InputStream in = Files.newInputStream(Paths.get(path))) {
+            ks.load(in, pass);
+        }
+        System.out.println("entries=" + ks.size());
     }
 }
 """

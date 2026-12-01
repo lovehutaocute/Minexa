@@ -198,9 +198,8 @@ internal class McpToolRunner(
         val vendor = parseJavaVendor(args) ?: return bad(
             "Unknown vendor. Use one of: " + JavaVendor.entries.joinToString(", ") { it.name }
         )
-        // Termux 那套装在 Termux 前缀里，必须先有环境；
-        // FCL 是 Android 原生二进制，与 Termux 前缀无关，环境没装好也能下。
-        if (vendor == JavaVendor.Termux && !termux.isReady()) return notReady()
+        // FCL 与新的 Termux Java（纯 Kotlin APT + liblaunch.so）均已不再前置依赖 Termux bootstrap。
+        if (vendor == JavaVendor.Proot && !termux.isReady()) return notReady()
         // 与 install_dependencies 同规则：共用一个 rootfs，实测会把正在跑的 MC 进程杀掉
         if (termux.isMcRunning()) return serverBusyError("installing a Java runtime")
         val version = parseJavaVersion(McpArgs.string(args, "version"), vendor)
