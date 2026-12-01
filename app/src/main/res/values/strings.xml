@@ -1492,7 +1492,7 @@
     <string name="env_entry_desc">管理依赖与环境</string>
     <string name="env_tab_java">Java 版本</string>
     <string name="env_tab_deps">依赖</string>
-    <string name="env_tab_termux">Termux</string>
+    <string name="env_tab_termux">原生环境</string>
     <string name="env_tab_php">PHP</string>
     <string name="env_uninstall">卸载</string>
     <string name="env_reinstall">重装</string>
@@ -1513,8 +1513,8 @@
     <string name="env_termux_ready">运行环境已就绪</string>
     <string name="env_termux_missing">未初始化</string>
     <string name="env_termux_error">初始化失败：%1$s</string>
-    <string name="env_termux_uninstall_confirm">将彻底删除 Termux 运行环境与所有依赖（Java 等）文件，世界与配置保留，且不会自动重装。此操作不可撤销。</string>
-    <string name="env_termux_reinstall_confirm">将删除并重新初始化 Termux 运行环境（世界与配置保留）。</string>
+    <string name="env_termux_uninstall_confirm">将彻底清理原生运行环境与所有依赖（Java 等）文件，世界与配置保留，且不会自动重建。此操作不可撤销。</string>
+    <string name="env_termux_reinstall_confirm">将清理并重新初始化原生运行环境（世界与配置保留）。</string>
     <string name="env_running_block">服务器运行中，请先停止再操作</string>
     <string name="env_go_install">前往安装</string>
     <!-- FTP 文件管理 -->

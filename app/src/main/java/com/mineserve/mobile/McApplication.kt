@@ -295,25 +295,33 @@ class McApplication : Application(), Configuration.Provider {
             }
         }
 
-        // 初始化工作移至后台线程，避免阻塞页面创建。
-        //
-        // 环境**不再自动下载**：以前只要 `isReady()` 为 false 就立刻 bootstrap，
-        // 用户一开应用就开始吃流量、占满带宽，而它可能只是想看一下日志。
-        // 现在只探测状态，真正的下载由主界面「开始初始化」按钮触发（startBootstrap）。
+        // 原生运行环境初始化已脱离 Termux Bootstrap，零网络耗时（毫秒级就绪，含旧版数据迁移）。
+        // 除非用户在环境管理中主动卸载，否则启动时即自动就位。
         scope().launch {
             registerBackgroundWork()
             if (termuxRuntime.isReady()) {
                 val steps = termuxRuntime.installedDependencySteps()
                 _isBootstrapped.value = true
                 repository.updateServerState { it.copy(currentProgress = 100, installSteps = steps) }
+            } else if (!termuxRuntime.installer.isExplicitlyUninstalled()) {
+                val ok = runCatching {
+                    termuxRuntime.bootstrap { _, progress ->
+                        repository.updateServerState { it.copy(currentProgress = progress) }
+                    }
+                }.getOrDefault(false)
+                _isBootstrapped.value = ok
+                if (ok) {
+                    val steps = termuxRuntime.installedDependencySteps()
+                    repository.updateServerState { it.copy(currentProgress = 100, installSteps = steps) }
+                }
             } else {
-                android.util.Log.i("McApplication", "Termux 环境未就绪：等待用户手动点击初始化")
+                android.util.Log.i("McApplication", "原生运行环境已被用户卸载：等待手动初始化")
                 _isBootstrapped.value = false
             }
         }
     }
 
-    /** 启动/重试 bootstrap 初始化 */
+    /** 启动/重试原生运行环境初始化 */
     fun startBootstrap() {
         if (_isBootstrapped.value) return
         synchronized(this) {
@@ -323,32 +331,25 @@ class McApplication : Application(), Configuration.Provider {
         scope().launch {
             try {
                 _bootstrapError.value = null
-                // 应用用户选择的下载源偏好（下载前从配置恢复，避免进程重启后丢失）。
                 runCatching { termuxRuntime.setDownloadMirror(repository.currentConfig().downloadMirror) }
                 val ok = try {
-                termuxRuntime.bootstrap { phase, progress ->
-                    android.util.Log.i("McApplication", "bootstrap: ${getString(phase.labelRes)} $progress%")
-                    repository.updateServerState { it.copy(currentProgress = progress) }
+                    termuxRuntime.bootstrap { phase, progress ->
+                        android.util.Log.i("McApplication", "bootstrap: ${getString(phase.labelRes)} $progress%")
+                        repository.updateServerState { it.copy(currentProgress = progress) }
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.e("McApplication", "bootstrap crashed", t)
+                    _bootstrapError.value = t.message ?: getString(R.string.s7)
+                    false
                 }
-            } catch (t: Throwable) {
-                android.util.Log.e("McApplication", "bootstrap crashed", t)
-                _bootstrapError.value = t.message ?: getString(R.string.s7)
-                false
-            }
-            if (ok) {
-                _isBootstrapped.value = true
-                // 新装环境：修复 rootfs 命令可执行权限 + 脚本解释器路径
-                try {
-                    termuxRuntime.fixRootfsPermissions()
-                } catch (e: Exception) {
-                    android.util.Log.w("McApplication", "fixRootfsPermissions after bootstrap failed: ${e.message}")
-                }
-                android.util.Log.i("McApplication", "bootstrap completed")
-                repository.updateServerState {
-                    it.copy(currentProgress = 100, installSteps = termuxRuntime.installedDependencySteps())
-                }
+                if (ok) {
+                    _isBootstrapped.value = true
+                    android.util.Log.i("McApplication", "native runtime initialized")
+                    repository.updateServerState {
+                        it.copy(currentProgress = 100, installSteps = termuxRuntime.installedDependencySteps())
+                    }
                 } else {
-                    android.util.Log.e("McApplication", "bootstrap failed")
+                    android.util.Log.e("McApplication", "native runtime init failed")
                     if (_bootstrapError.value == null) {
                         _bootstrapError.value = getString(R.string.s8)
                     }

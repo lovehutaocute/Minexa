@@ -122,50 +122,18 @@ object NativeLibraryBundler {
      * 于是即使 apt 装过 proot，`libtalloc.so.2` 依然可能不存在。打包时直接写成 SONAME 名的
      * 真实文件，等于把这条符号链接链路整个绕开。
      */
-    val PACKAGED_LIBRARIES: Map<String, String> = linkedMapOf(
-        // ── apt 直接依赖 ──────────────────────────────────────
-        "libandroid-glob.so" to "libandroid-glob.so",
-        "libiconv.so" to "libiconv.so",
-        "libcharset.so" to "libcharset.so",          // libiconv 的兄弟库
-        "libz.so" to "libz.so.1",
-        "libzstd.so" to "libzstd.so.1",
-        "liblzma.so" to "liblzma.so.5",
-        "libbz2.so" to "libbz2.so.1.0",
-        "liblz4.so" to "liblz4.so",
-        "libpcre2-8.so" to "libpcre2-8.so",          // grep / libandroid-selinux 需要
-        // ── dpkg / proot / coreutils 依赖 ─────────────────────
-        "libandroid-support.so" to "libandroid-support.so",
-        "libandroid-selinux.so" to "libandroid-selinux.so",
-        // ── 第二批：实测体检暴露出的缺口 ─────────────────────
-        // 来源：设备日志
-        //   [bootstrap] 警告: apt-get 可能缺少 libapt-private.so, libapt-pkg.so
-        //   [bootstrap] 警告: proot  可能缺少 libandroid-shmem.so
-        //   [bootstrap] 警告: tar    可能缺少 libacl.so
-        // 这批库补齐后，apt-get / proot / tar 才能在设备上真正启动。
-        // 注意 libapt-pkg.so 自身还依赖 libgcrypt / libxxhash / libc++_shared，
-        // 这三者又依赖 libgpg-error —— 整条链一并补齐，避免「补一个又缺一个」。
-        "libapt-pkg.so" to "libapt-pkg.so",
-        "libapt-private.so" to "libapt-private.so",
-        "libacl.so" to "libacl.so",
-        "libattr.so" to "libattr.so",                // libacl 的 SONAME 依赖
-        "libc++_shared.so" to "libc++_shared.so",    // apt 的 C++ 运行时
-        "libgcrypt.so" to "libgcrypt.so",
-        "libgpg-error.so" to "libgpg-error.so",      // libgcrypt 的依赖
-        "libxxhash.so" to "libxxhash.so.0",          // 见下方注释：打包名不能带版本号
-        // ── 第三批：proot 依赖链（Ubuntu 容器 / Java 8 的前置） ──
-        // 来源：设备日志
-        //   CANNOT LINK EXECUTABLE ".../bin/proot.bin": library "libtalloc.so.2" not found
-        // 两个库都已用 ELF 解析核验：libtalloc 的 SONAME = libtalloc.so.2、DT_NEEDED 只有
-        // libc.so；libandroid-shmem 无 SONAME（故打包名 = 运行时名），DT_NEEDED 为
-        // liblog.so + libc.so（系统库，设备上恒在）。
-        "libtalloc.so" to "libtalloc.so.2",
-        "libandroid-shmem.so" to "libandroid-shmem.so"
-    )
+    /**
+     * 随 APK 额外打包、需要复制落盘的第三方 `.so` 清单。
+     *
+     * PRoot（`libproot.so` + `libproot-loader.so`，静态链接 talloc）、PHP 加载器（`libphploader.so`）、
+     * 内置 Shell（`libshell.so`）与 JVM 启动器（`liblaunch.so`）已全部转为 NDK CMake 源码编译直出至
+     * `nativeLibraryDir`，APT/dpkg 也已由纯 Kotlin `TermuxAptClient` + `DebArchiveExtractor` 取代，
+     * 因此不再随 APK 打包任何 Termux 预编译 `.so` 依赖库。
+     */
+    val PACKAGED_LIBRARIES: Map<String, String> = emptyMap()
 
     /**
-     * 返回随 APK 打包的共享库所在目录；目录不存在时返回 null。
-     *
-     * 调用方必须容忍 null —— 降级路径（从 Termux 源 apt 安装）依然可用。
+     * 返回随 APK 打包的原生二进制与共享库所在目录（`nativeLibraryDir`）。
      */
     fun nativeLibraryDir(context: Context): String? {
         val dir = runCatching { context.applicationInfo.nativeLibraryDir }.getOrNull()
@@ -173,52 +141,20 @@ object NativeLibraryBundler {
             Log.w(TAG, "nativeLibraryDir 不可用")
             return null
         }
-        val present = PACKAGED_LIBRARIES.keys.count { File(dir, it).isFile }
+        val nativeBins = listOf(SHELL_LIB, PROOT_LIB, LAUNCHER_LIB, PHP_LOADER_LIB, HEAP_TAG_FIX_LIB, IPV6_FIX_LIB)
+        val present = nativeBins.count { File(dir, it).isFile }
         if (present == 0) {
-            Log.w(TAG, "nativeLibraryDir 下未找到任何打包库：$dir")
+            Log.w(TAG, "nativeLibraryDir 下未找到原生组件：$dir")
             return null
         }
-        Log.i(TAG, "打包库可用：$dir（$present/${PACKAGED_LIBRARIES.size}）")
+        Log.i(TAG, "原生组件可用：$dir（$present/${nativeBins.size}）")
         return dir
     }
 
     /**
-     * 把打包的库复制到 [targetDirs]（只补缺失，不覆盖已有文件）。
-     *
-     * 不覆盖是刻意的：Termux 里若已存在（例如用户已 apt 安装过），说明版本由包管理器
-     * 管辖，App 不应插手。只有缺失时才用打包版本兜底。
-     *
-     * @return 实际落盘的路径列表（空表示无需落盘或源不可用）。
+     * 兼容保留接口：所有运行时二进制均已由 NDK 编译至 `nativeLibraryDir`，无需再拷贝 Termux 共享库。
      */
-    fun provision(bundledDir: String?, targetDirs: List<File>): List<String> {
-        if (bundledDir.isNullOrBlank()) return emptyList()
-        val written = mutableListOf<String>()
-
-        PACKAGED_LIBRARIES.forEach { (packagedName, runtimeName) ->
-            val source = File(bundledDir, packagedName)
-            if (!source.isFile) return@forEach
-
-            targetDirs.forEach { dir ->
-                val dest = File(dir, runtimeName)
-                if (dest.isFile && dest.length() > 0) return@forEach
-                runCatching {
-                    dir.mkdirs()
-                    source.copyTo(dest, overwrite = false)
-                    dest.setReadable(true, false)
-                    // 数据目录默认挂载 nosuid/noexec，可执行位对 ELF 的 *加载* 不是必需，
-                    // 但保留它能让 dlopen/exec 行为更符合直觉，且无副作用。
-                    dest.setExecutable(true, false)
-                    written += dest.absolutePath
-                }.onFailure { e ->
-                    Log.w(TAG, "落盘 $runtimeName -> ${dest.absolutePath} 失败: ${e.message}")
-                }
-            }
-        }
-        if (written.isNotEmpty()) {
-            Log.i(TAG, "已落盘打包库 ${written.size} 个")
-        }
-        return written
-    }
+    fun provision(bundledDir: String?, targetDirs: List<File>): List<String> = emptyList()
 
     /**
      * 读取 [binary] 的 DT_NEEDED 列表（即它在启动时一定要能找到的库）。

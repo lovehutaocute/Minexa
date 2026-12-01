@@ -1049,7 +1049,7 @@
     <string name="env_entry_desc">Manage dependencies &amp; environment</string>
     <string name="env_tab_java">Java</string>
     <string name="env_tab_deps">Dependencies</string>
-    <string name="env_tab_termux">Termux</string>
+    <string name="env_tab_termux">Runtime</string>
     <string name="env_uninstall">Uninstall</string>
     <string name="env_reinstall">Reinstall</string>
     <string name="env_install">Install</string>
@@ -1069,8 +1069,8 @@
     <string name="env_termux_ready">Environment is ready</string>
     <string name="env_termux_missing">Not initialized</string>
     <string name="env_termux_error">Initialization failed: %1$s</string>
-    <string name="env_termux_uninstall_confirm">This deletes the whole Termux runtime and all dependencies (including Java). Worlds and configs are kept, nothing is reinstalled automatically. This cannot be undone.</string>
-    <string name="env_termux_reinstall_confirm">This deletes and re-initializes the Termux runtime (worlds and configs are kept).</string>
+    <string name="env_termux_uninstall_confirm">This clears the native runtime directory and all installed dependencies (including Java). Worlds and configs are kept, nothing is re-initialized automatically. This cannot be undone.</string>
+    <string name="env_termux_reinstall_confirm">This clears and re-initializes the native runtime (worlds and configs are kept).</string>
     <string name="env_running_block">Server is running; stop it before these operations</string>
     <string name="env_go_install">Install now</string>
     <!-- FTP file manager -->

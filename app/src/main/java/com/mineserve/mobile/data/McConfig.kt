@@ -175,6 +175,10 @@ enum class DownloadMirror(
     ),
     GitHub("GitHub 直连", "https://github.com/termux/termux-packages/releases/download");
 
+    /** GitHub 反代前缀（直连为空串，反代如 `"https://gh-proxy.com/"`）。 */
+    val proxyPrefix: String
+        get() = baseUrl.substringBefore("https://github.com/", missingDelimiterValue = "")
+
     companion object {
         /** 参与下载与界面展示的源（Auto 之外、且未失效）。 */
         val active: List<DownloadMirror>

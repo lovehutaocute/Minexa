@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.util.Log
 import android.system.Os
 import android.system.OsConstants
-import com.mineserve.mobile.runtime.NativeLibraryBundler.PACKAGED_LIBRARIES
 import com.mineserve.mobile.data.InstallStep
 import com.mineserve.mobile.data.MultiSourceDownload
 import com.mineserve.mobile.data.UbuntuImageSources
@@ -360,9 +359,7 @@ class TermuxRuntime(context: Context) {
     }
 
     init {
-        // 把打包的 libandroid-glob.so 落到 Termux 库目录，必须在任何命令执行前完成。
-        // 这里只做落盘，具体路径由 repairProotLibraries() 统一汇报。
-        provisionBundledLibraries()
+        // 原生组件由 NDK CMake 直接编入 nativeLibraryDir，无需初始化时搬运 Termux .so。
     }
 
     /** MC 进程的 stdin，用于发送命令 */
@@ -1779,21 +1776,6 @@ class TermuxRuntime(context: Context) {
     }
 
     /**
-     * TUR（Termux User Repository）提供 Termux 原生 openjdk-11；
-     * tur-repo 包本身来自主仓库，安装后写入独立的 sources.list.d 条目。
-     */
-    private fun ensureTurRepo(): Boolean {
-        val marker = File(installer.rootDir, "var/lib/dpkg/status")
-        val hasTur = runCatching { marker.exists() && marker.useLines { lines ->
-            lines.any { it == "Package: tur-repo" }
-        } }.getOrDefault(false)
-        if (hasTur) return true
-        val code = execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--allow-unauthenticated", "-y", "tur-repo")
-        if (code != 0) emitLog("[java] tur-repo 安装失败（TUR 软件源不可用）")
-        return code == 0
-    }
-
-    /**
      * 在 PRoot 容器里用 apt 安装指定 Java 版本。
      *
      * 这是从 `installJava8Ubuntu()` 泛化来的：结构完全一致（恢复未完成事务 →
@@ -2002,22 +1984,21 @@ class TermuxRuntime(context: Context) {
         onRootfsProgress: ((Int) -> Unit)? = null
     ): Boolean {
         if (nativeProotBinary() == null || nativeProotLoader() == null) {
-            if (!prepareAptPackages("proot")) {
-                emitLog("[proot] ${profile.displayName} 前置依赖 proot 无法获取")
+            emitLog("[proot] APK 原生 libproot.so 不可用，尝试通过 APT 客户端补装 PRoot")
+            val result = runCatching {
+                TermuxAptClient.installPackages(
+                    rootPackages = listOf("proot"),
+                    targetDir = nativeRuntimeDir,
+                    cacheDir = File(nativeRuntimeDir, "var/cache/apt"),
+                    preferredMirror = preferredAptMirror,
+                    includeTur = false,
+                    onLog = ::emitLog
+                )
+            }.getOrNull()
+            if (result == null || !result.success) {
+                emitLog("[proot] ${profile.displayName} 前置依赖 PRoot 不可用")
                 return false
             }
-            emitLog("[proot] 正在安装 proot 与容器胶水文件")
-            val code = execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "install",
-                "--allow-unauthenticated", "-y", "proot"
-            )
-            if (code != 0) return false
-            fixUsrBin()
-            fixScriptsOnce()
-            ensureRootfsExecutable()
-            repairProotLibraries()
-            installProotLauncher()
-            ensureRootfsExecutable()
         }
         if (!verifyProot()) return false
         emitLog("[proot] 原生 PRoot 已就位")
@@ -2874,205 +2855,6 @@ class TermuxRuntime(context: Context) {
         )
     }
 
-    /**
-     * Termux 侧被 apt/dpkg/proot 依赖的共享库清单。
-     *
-     * 每一项：库文件名（运行时名）→ 历史曾出现过的落点（按优先级）。
-     * 前者是 Termux 标准库目录，后者是 dpkg-deb -x 解包时 compat 符号链接被覆盖后的实际落点。
-     *
-     * 清单由 [PACKAGED_LIBRARIES] 派生，保证「打包的库」与「修复时就位的库」永远一致，
-     * 不会出现「打包了但没落盘」或「落盘了但没打包」的错位。
-     *
-     * `libtalloc.so.2` / `libandroid-shmem.so` 曾经因为「官方 rootfs 里没有」被排除在外，
-     * 结果设备上 proot 直接链接失败、Ubuntu 容器与 Java 8 全线不可用。现在它们已随 APK
-     * 打包（见 [PACKAGED_LIBRARIES] 第三批），因此这张表里也有它们 ——
-     * 初始化时会照常打印「依赖已就绪: libtalloc.so.2」。
-     */
-    private val termuxLibraryCandidates: Map<String, List<String>> =
-        PACKAGED_LIBRARIES.values.distinct().associateWith { name ->
-            listOf(
-                "usr/lib/$name",
-                "data/data/com.termux/files/usr/lib/$name"
-            )
-        }
-
-    /** 把随 APK 打包的共享库落到 Termux 能加载到的位置（幂等）。 */
-    private fun provisionBundledLibraries(): List<String> {
-        val prefix = installer.rootDir
-        // BootstrapInstaller 会把 `data/data/com.termux/files/usr` 建成指向 rootDir 的
-        // 符号链接（见 BootstrapInstaller 里创建兼容符号链接那段），于是它的 lib/
-        // 就是 rootDir/lib —— 与第一个落点是同一个目录。
-        //
-        // 符号链接已存在时重复落盘毫无意义；而在符号链接建立**之前**执行的话，
-        // 往这个路径写会把它从「链接」变成一个真实目录，回头 BootstrapInstaller
-        // 还得先 deleteRecursively 再重建链接（它已经为此写了兜底逻辑）。
-        // 所以：只有它确实是一个独立目录时才当作落点。
-        val compatUsr = File(prefix, "data/data/com.termux/files/usr")
-        val compatIsSymlink = runCatching {
-            java.nio.file.Files.isSymbolicLink(compatUsr.toPath())
-        }.getOrDefault(false)
-        val targetDirs = buildList {
-            add(File(prefix, "lib"))
-            add(File(prefix, "usr/lib"))
-            if (!compatIsSymlink) add(File(compatUsr, "lib"))
-        }
-        val written = NativeLibraryBundler.provision(bundledDir = bundledLibDir, targetDirs = targetDirs)
-        // 打包的库带着 SONAME 名直接落盘，本不会缺别名；这里补的是**别处**（apt 装进来的 deb）
-        // 留下的库 —— 它们的 `libX.so.2` 是符号链接，解包链路一旦丢掉链接，
-        // 就会出现「apt 说装好了、命令还是 CANNOT LINK」这种最难查的状态。
-        NativeLibraryBundler.ensureSonameAliases(targetDirs)
-        return written
-    }
-
-    private fun repairProotLibraries(): Boolean {
-        val prefix = installer.rootDir
-        // 打包的库先落盘，再走下面统一的就位/汇报逻辑
-        provisionBundledLibraries()
-
-        val allReady = termuxLibraryCandidates.map { (name, relativeCandidates) ->
-            val sources = relativeCandidates.map { File(prefix, it) }
-            val target = File(File(prefix, "lib").apply { mkdirs() }, name)
-
-            // 1. 先补 canonical 位置（proot 启动包装脚本的 LD_LIBRARY_PATH 首项）
-            if (!target.isFile) {
-                sources.firstOrNull { it.isFile }
-                    ?.let { source -> runCatching { source.copyTo(target, overwrite = false) } }
-            }
-            // 2. 再把 canonical 副本回填到各历史落点，保证无论从哪条路径搜索都能命中
-            if (target.isFile) {
-                sources.filterNot { it.absolutePath == target.absolutePath }.forEach { dest ->
-                    if (!dest.isFile) {
-                        runCatching {
-                            dest.parentFile?.mkdirs()
-                            target.copyTo(dest, overwrite = false)
-                        }
-                    }
-                }
-            }
-
-            val ready = target.isFile || sources.any { it.isFile }
-            emitLog(
-                if (ready) "[bootstrap] 依赖已就绪: $name"
-                else "[bootstrap] 警告: 依赖 $name 未找到"
-            )
-            ready
-        }.all { it }
-
-        // apt-get 缺库是硬失败，必须探测出来而不是继续往下走流程
-        auditTermuxLibraries()
-        return allReady
-    }
-
-    /**
-     * 对 Termux 侧关键命令做一次「缺库体检」。
-     *
-     * 背景：`F linker: CANNOT LINK EXECUTABLE ".../apt-get": library "libandroid-glob.so"
-     * not found` 之后，既有兜底链路会把链接失败伪装成「权限问题」，反复输出
-     * Permission denied / exec 探针 / 复制副本执行等无关诊断，把真因完全盖住。
-     * 这里在 apt 真正动手之前，用 linker 自己把每个关键命令的依赖解析一遍，
-     * 缺什么直接列出来 —— 结论明确，不再需要用户猜。
-     *
-     * ## 只警告，不拦截（重要）
-     * 早期版本把这里的返回值当作**门禁**：一旦探测到任何「缺库」就 `return false`，
-     * 直接放弃 apt 安装。这个设计是错的，理由是：
-     *  1. 探测本身可能误报 —— 例如 bash 依赖 `libreadline.so.8`（仅 Tab 补全用），
-     *     但 apt-get 根本不依赖 readline。把非关键命令的瑕疵当成致命错误，
-     *     会让一个**完全正常的环境**被判为不可用。
-     *  2. 探测是在 App 侧拼 LD_LIBRARY_PATH 做的静态解析，与 apt 实际执行时的
-     *     环境（proot / 包装脚本 / shebang 解释器）并不完全一致，本就存在偏差。
-     *  3. 代价极不对称：放行最多是 apt 自己报错（信息更准确）；拦错则整个初始化失败。
-     *
-     * 因此现在**永远返回 true**，仅把结果写进日志。真正的失败交给 apt 自己反馈。
-     *
-     * @return 恒为 true（保留返回值是为了兼容既有调用点）
-     */
-    private fun auditTermuxLibraries(): Boolean {
-        val prefix = installer.rootDir
-        val (blocking, advisory) = NativeLibraryBundler.auditIfEnabled(prefix, bundledLibDir)
-
-        advisory.forEach { (binary, libs) ->
-            // 非致命：这些命令即使缺库也不影响包管理
-            emitLog("[bootstrap] 提示: $binary 依赖 ${libs.joinToString()}（非关键，不影响安装）")
-        }
-        blocking.forEach { (binary, libs) ->
-            emitLog("[bootstrap] 警告: $binary 可能缺少 ${libs.joinToString()}")
-        }
-        if (blocking.isNotEmpty()) {
-            emitLog("[bootstrap] 将继续尝试安装；若确实失败，请把上面的清单连同 apt 报错一起反馈")
-        }
-        return true
-    }
-
-    /**
-     * 在 apt 确实失败后，给出「是否因为缺库」的明确结论。
-     *
-     * 与 [auditTermuxLibraries] 的区别：那个是**事前**猜测（只写日志），
-     * 这个是**事后**归因 —— 已经确认失败了，此时把缺库清单摆出来才有意义，
-     * 也不会再有机会误伤正常流程。
-     */
-    private fun reportLinkingFailure() {
-        runCatching {
-            val missing = NativeLibraryBundler.auditTermuxBinaries(installer.rootDir, bundledLibDir)
-            if (missing.isEmpty()) return
-            emitLog("[apt] 结论: 以下命令的依赖库在设备上找不到，这通常就是失败原因：")
-            missing.forEach { (binary, libs) ->
-                emitLog("[apt]   - $binary 需要 ${libs.joinToString()}")
-            }
-            emitLog("[apt] 这些是随 APK 打包的补充库；若清单里有打包清单未覆盖的项，请反馈这一行")
-        }.onFailure { emitLog("[apt] 缺库归因失败: ${it.message}") }
-    }
-
-    /**
-     * proot-distro sanitizes LD_LIBRARY_PATH before it invokes proot.  The app's
-     * rootfs is relocated, so proot cannot rely on Termux's normal ELF rpath.
-     * Keep the actual binary aside and expose a tiny launcher which restores the
-     * required library path for both direct and proot-distro invocations.
-     */
-    private fun installProotLauncher() {
-        val prefix = installer.rootDir.absolutePath
-        val launcher = File(prefix, "bin/proot")
-        val binary = File(prefix, "bin/proot.bin")
-        if (!launcher.isFile && !launcher.exists()) return
-
-        // A prior install may replace the launcher with the package's ELF again.
-        // Rename only ELF files; never rename our shell launcher on repeated runs.
-        val isElf = runCatching {
-            launcher.inputStream().use { input ->
-                val header = ByteArray(4)
-                input.read(header) == 4 && header.contentEquals(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
-            }
-        }.getOrDefault(false)
-        if (isElf) {
-            if (binary.exists()) binary.delete()
-            if (!launcher.renameTo(binary)) {
-                emitLog("[bootstrap] 警告: 无法创建 proot 启动包装")
-                return
-            }
-        }
-        if (!binary.isFile) return
-        binary.setExecutable(true, false)
-        val compatUsrLib = "$prefix/data/data/com.termux/files/usr/lib"
-        // 打包的库目录一并注入：修复过旧版本的设备上 usr/lib 可能仍缺 libandroid-glob.so
-        val libPath = listOfNotNull(
-            "$prefix/lib",
-            "$prefix/usr/lib",
-            compatUsrLib,
-            bundledLibDir,
-            "/system/lib64"
-        ).joinToString(":")
-        launcher.writeText(
-            "#!/system/bin/sh\n" +
-                "export PROOT_TMP_DIR='$prefix/tmp'\n" +
-                "export TMPDIR='$prefix/tmp'\n" +
-                "export PROOT_LOADER='$prefix/libexec/proot/loader'\n" +
-                "export PROOT_LOADER_32='$prefix/libexec/proot/loader32'\n" +
-                "export LD_LIBRARY_PATH='$libPath'\n" +
-                "exec '$binary' \"${'$'}@\"\n"
-        )
-        launcher.setExecutable(true, false)
-        emitLog("[bootstrap] 已固定 proot 动态库启动环境")
-    }
-
     private fun verifyProot(): Boolean {
         val prootExec = nativeProotBinary()?.absolutePath ?: "proot"
         val code = execOnce(prootExec, "--version")
@@ -3144,35 +2926,8 @@ class TermuxRuntime(context: Context) {
      * 绕过脚本自身 exec 位/标签限制，直接用其 shebang 解释器执行（如 perl apt-get）。
      * 适用于脚本 exec 被拒（Permission denied）但解释器可正常执行的环境。
      */
-    fun execScriptViaInterpreter(script: File, vararg args: String): Int {
-        val head = try { script.bufferedReader().use { it.readLine() } } catch (_: Exception) { null } ?: return 1
-        if (!head.startsWith("#!")) return 1
-        val interpLine = head.removePrefix("#!").trim()
-        val interpPath = interpLine.split(Regex("\\s+")).firstOrNull() ?: return 1
-        val prefix = installer.rootDir.absolutePath
-        val interp = when {
-            interpPath.startsWith(prefix) -> File(interpPath)
-            interpPath.startsWith("/") -> File(prefix, interpPath.removePrefix("/"))
-            else -> File(prefix, "usr/bin/$interpPath")
-        }
-        if (interp.exists() && !interp.canExecute()) runCatching { interp.setExecutable(true, false) }
-        if (interp.exists()) {
-            emitLog("[apt] 改用解释器 ${interp.name} 直接执行 apt-get（绕过脚本 exec 限制）")
-            return execOnce(interp.absolutePath, script.absolutePath, *args)
-        }
-        emitLog("[apt] 解释器 ${interpPath} 不存在，无法绕过执行")
-        return 1
-    }
-
-    fun execOnce(vararg command: String, env: Map<String, String> = emptyMap()): Int {
-        // Some older installations reached apt through a direct internal path
-        // that did not carry -y. Keep the shared apt config non-interactive so
-        // a closed stdin cannot turn a valid install into "Abort".
-        if (command.firstOrNull()?.let { File(it).name } in setOf("apt", "apt-get", "pkg")) {
-            ensureAptConfigs()
-        }
-        return executor.execOnce(*command, env = env)
-    }
+    fun execOnce(vararg command: String, env: Map<String, String> = emptyMap()): Int =
+        executor.execOnce(*command, env = env)
 
     fun execOnceWithTimeout(
         timeoutMs: Long,
@@ -3213,247 +2968,8 @@ class TermuxRuntime(context: Context) {
      * 修复：强制重跑 归位+exec位+shebang 改写 → 校验并重建 bin/apt-get 链接 →
      * 校验解释器存在且可执行 → 仍失败时输出 diagnoseCommand("apt-get") 便于定位。
      */
-    fun ensureAptWorking(): Boolean {
-        val prefix = installer.rootDir.absolutePath
-        // 1. 强制自愈（幂等；顺序：先归位再补权限与 shebang）
-        runCatching { fixUsrBin() }
-        ensureRootfsExecutable()
-        fixScriptsOnce()
-        // 2. 校验并重建 bin/apt-get 链接（目标缺失时从 usr/bin 重建）
-        val link = File(prefix, "bin/apt-get")
-        val real = File(prefix, "usr/bin/apt-get")
-        if (!link.exists() && real.isFile) {
-            runCatching {
-                java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("../usr/bin/apt-get"))
-                emitLog("[apt] 已重建 bin/apt-get 链接")
-            }
-        }
-        // 3. 确保 apt-get 本体与链接目标可执行
-        listOf(link, real).forEach { f ->
-            if (f.exists() && !f.canExecute()) runCatching { f.setExecutable(true, false) }
-        }
-        // 4. 校验 shebang 解释器（缺失时尝试从 compat 路径补全）
-        ensureScriptInterpreter(real)
-        // 5. 先排掉「缺库」这个更靠前的原因：missing lib 会让二进制在任何权限检查前
-        //    就被 linker 拒绝，现象酷似 Permission denied，会把后续兜底链路带偏
-        val missingLibs = if (real.isFile) {
-            NativeLibraryBundler.missingLibrariesFor(real, bundledLibDir)
-        } else emptyList()
-        // 6. 终检：跟随链接判定可执行
-        val ok = link.canExecute()
-        if (!ok) {
-            if (missingLibs.isNotEmpty()) {
-                emitLog("[apt] 根因: apt-get 缺少动态库 ${missingLibs.joinToString()}（非权限问题）")
-            }
-            emitLog("[apt] apt-get 仍不可执行，诊断如下：\n" + diagnoseCommand("apt-get"))
-        } else if (missingLibs.isNotEmpty()) {
-            // canExecute 只看权限位，缺库要到 exec 时才炸，这里提前告警
-            emitLog("[apt] 警告: apt-get 权限正常但缺少动态库 ${missingLibs.joinToString()}，执行会失败")
-        }
-        return ok
-    }
-
-    /** 解析脚本 shebang 并确保解释器存在且可执行（缺失时尝试从 compat 路径补全到 usr/bin） */
-    private fun ensureScriptInterpreter(script: File) {
-        if (!script.exists() || !script.isFile) return
-        val head = try { script.bufferedReader().use { it.readLine() } } catch (_: Exception) { null } ?: return
-        if (!head.startsWith("#!")) return
-        val interp = head.removePrefix("#!").trim().split(Regex("\\s+")).firstOrNull() ?: return
-        val prefix = installer.rootDir.absolutePath
-        val name = File(interp).name
-        val candidates = listOfNotNull(
-            if (interp.startsWith(prefix)) File(interp) else null,
-            if (!interp.startsWith(prefix)) File(prefix, interp.removePrefix("/")) else null,
-            File(prefix, "usr/bin/$name"),
-            File(prefix, "bin/$name"),
-            File(prefix, "data/data/com.termux/files/usr/bin/$name")
-        ).distinct()
-        val found = candidates.firstOrNull { it.exists() }
-        if (found != null) {
-            if (!found.canExecute()) runCatching { found.setExecutable(true, false) }
-            return
-        }
-        // 解释器缺失：从 compat 补全到 usr/bin（保留 exec 位）
-        val compat = File(prefix, "data/data/com.termux/files/usr/bin/$name")
-        val dest = File(prefix, "usr/bin/$name")
-        if (compat.isFile && !dest.exists()) {
-            runCatching { compat.copyTo(dest); dest.setExecutable(true, false) }
-        }
-        if (!File(prefix, "usr/bin/$name").exists()) {
-            emitLog("[apt] shebang 解释器 $interp 缺失（usr/bin/$name 不存在），apt-get 可能仍无法执行")
-        }
-    }
-
-    /** Refresh the package index and verify every requested package before apt install. */
-    fun prepareAptPackages(vararg packages: String): Boolean {
-        if (!isReady()) return false
-        repairInstalledCommands()
-        // 缺库体检：只写日志，不拦截。
-        // 早期版本这里会 return false 中止安装，导致「bash 缺 readline」这种
-        // 无关紧要的瑕疵把整个初始化搞挂。现在先补库、再记录，然后一切照常往下走。
-        auditTermuxLibraries()
-        provisionBundledLibraries()
-        // apt-get 偶发 Permission denied（126）：先强制自愈并校验 bin/usr/bin 下的可执行位与 shebang 解释器
-        if (!ensureAptWorking()) return false
-        // 索引新鲜度：装 JDK、装字体、装 proot 是三次独立的用户操作，
-        // 每次都会把 Packages 索引整份重下一遍（清华源 5–10MB，弱网下几十秒）。
-        // 12 小时内且 apt 源没被改过时索引依然有效，没必要重下。
-        val skippedUpdate = aptIndexFresh()
-        var update = if (skippedUpdate) {
-            emitLog("[apt] 软件包索引仍然有效（12 小时内且未换源），跳过 apt-get update")
-            0
-        } else {
-            execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "update",
-                "--allow-insecure-repositories", "-y"
-            )
-        }
-        if (update != 0) {
-            // 自愈后重试（dpkg/软件源操作可能刚改动了命令权限）
-            emitLog("[apt] 软件源更新失败，正在自愈后重试...")
-            ensureRootfsExecutable()
-            fixScriptsOnce()
-            update = execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "update",
-                "--allow-insecure-repositories", "-y"
-            )
-            if (update != 0) {
-                // 兜底：绕过 bin/ 链接，直接用 usr/bin 真实路径执行（bin 链接异常时可恢复）
-                emitLog("[apt] 仍失败，改用 usr/bin/apt-get 真实路径重试...")
-                val real = java.io.File(installer.rootDir, "usr/bin/apt-get")
-                if (real.isFile || real.canExecute()) {
-                    update = execOnce(
-                        real.absolutePath, "-o", "DPkg::Lock::Timeout=60", "update",
-                        "--allow-insecure-repositories", "-y"
-                    )
-                }
-            }
-            if (update != 0) {
-                // 兜底2：直接用 shebang 解释器（perl/bash 等）执行，绕过脚本 exec 位/SELinux 限制
-                val real2 = java.io.File(installer.rootDir, "usr/bin/apt-get")
-                if (real2.isFile) {
-                    update = execScriptViaInterpreter(
-                        real2, "-o", "DPkg::Lock::Timeout=60", "update",
-                        "--allow-insecure-repositories", "-y"
-                    )
-                }
-            }
-            if (update != 0) {
-                // 兜底3：精确探测 exec 失败原因（errno）
-                emitLog("[apt] 探测: " + probeExecErrno(java.io.File(installer.rootDir, "bin/apt-get").absolutePath))
-                // 兜底4：复制到全新 inode（新 SELinux 标签/去掉可能损坏的元数据）后执行
-                val copy = java.io.File(installer.rootDir, "tmp/apt-get-copy")
-                runCatching {
-                    java.io.File(installer.rootDir, "usr/bin/apt-get").copyTo(copy, overwrite = true)
-                    copy.setExecutable(true, false)
-                }
-                if (copy.isFile && copy.canExecute()) {
-                    emitLog("[apt] 尝试复制副本执行...")
-                    update = execOnce(
-                        copy.absolutePath, "-o", "DPkg::Lock::Timeout=60", "update",
-                        "--allow-insecure-repositories", "-y"
-                    )
-                }
-            }
-            if (update != 0) {
-                // 兜底5：尝试 apt 原生二进制（apt-get 的兄弟命令）
-                emitLog("[apt] 尝试 apt 命令...")
-                update = execOnce(
-                    "apt", "-o", "DPkg::Lock::Timeout=60", "update",
-                    "--allow-insecure-repositories", "-y"
-                )
-            }
-            if (update != 0) {
-                // 决定性诊断：页大小 + 系统二进制副本测试（区分设备策略 vs bootstrap ELF 问题）
-                emitLog("[apt] 内存页大小: " + pageSize() + " (16KB 页设备无法执行 4KB 对齐的旧版 Termux ELF)")
-                emitLog("[apt] 系统二进制副本测试: " + probeSystemCopyExec())
-            }
-        }
-        if (update != 0) {
-            emitLog("[apt] 软件源更新失败，未继续安装；请切换软件源或检查网络后重试")
-            emitLog(diagnoseCommand("apt-get"))
-            // 链接失败（而非网络/权限）时，把缺失库清单直接摆在最后，避免被淹没在上面一长串兜底日志里
-            reportLinkingFailure()
-            return false
-        }
-        val missing = packages.filter {
-            execOnce("apt-cache", "show", it) != 0
-        }
-        if (missing.isNotEmpty() && skippedUpdate) {
-            // 跳过了 update 却查不到包：说明本地索引是陈旧的（上游删了包、或源换了路径），
-            // 这时才付出一次完整的索引下载。
-            emitLog("[apt] 本地索引里没有 ${missing.joinToString()}，强制刷新索引后重试")
-            update = execOnce(
-                "apt-get", "-o", "DPkg::Lock::Timeout=60", "update",
-                "--allow-insecure-repositories", "-y"
-            )
-            if (update == 0) {
-                writeAptIndexStamp()
-                val retryMissing = packages.filter { execOnce("apt-cache", "show", it) != 0 }
-                if (retryMissing.isEmpty()) return true
-                emitLog("[apt] 软件源索引中找不到：${retryMissing.joinToString()}；未继续安装，请切换软件源后重试")
-                return false
-            }
-        }
-        if (update == 0) writeAptIndexStamp()
-        if (missing.isNotEmpty()) {
-            emitLog("[apt] 软件源索引中找不到：${missing.joinToString()}；未继续安装，请切换软件源后重试")
-            return false
-        }
-        return true
-    }
-
-    /** apt 索引缓存标记：`<更新时间戳>|<sources 摘要>`。 */
-    private fun aptIndexStampFile(): File =
-        File(installer.rootDir, "var/lib/apt/lists/.minexa-index-stamp")
-
-    /**
-     * 本地 apt 索引是否还值得用。
-     *
-     * 三个条件同时成立才算新鲜：标记文件存在、源配置没变（摘要一致）、
-     * 距上次成功 update 不超过 [APT_INDEX_TTL_MS]。
-     * 源摘要参与判断是必须的：用户在设置里换了软件源之后，旧索引指向的
-     * 还是上一个源的包路径，拿它去 install 会解析出错误的包或直接找不到。
-     */
-    private fun aptIndexFresh(): Boolean {
-        val stamp = aptIndexStampFile()
-        if (!stamp.isFile) return false
-        val parts = runCatching { stamp.readText().trim().split('|') }.getOrNull() ?: return false
-        if (parts.size != 2) return false
-        val updatedAt = parts[0].toLongOrNull() ?: return false
-        if (parts[1] != aptSourcesHash()) return false
-        val age = System.currentTimeMillis() - updatedAt
-        return age in 0..APT_INDEX_TTL_MS
-    }
-
-    /** 成功 update 后落盘标记（失败静默：它只是加速提示，不能反过来让安装失败）。 */
-    private fun writeAptIndexStamp() {
-        runCatching {
-            aptIndexStampFile().apply { parentFile?.mkdirs() }
-                .writeText("${System.currentTimeMillis()}|${aptSourcesHash()}")
-        }
-    }
-
-    /** 当前 apt 源配置的摘要（sources.list 本体 + sources.list.d 下的所有 .list）。 */
-    private fun aptSourcesHash(): String {
-        val sb = StringBuilder()
-        val main = File(installer.rootDir, "etc/apt/sources.list")
-        if (main.isFile) sb.append(runCatching { main.readText() }.getOrDefault(""))
-        val dir = File(installer.rootDir, "etc/apt/sources.list.d")
-        runCatching {
-            dir.listFiles()?.sortedBy { it.name }?.forEach { f ->
-                if (f.isFile) sb.append(f.name).append(':').append(f.readText())
-            }
-        }
-        return try {
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-            digest.digest(sb.toString().toByteArray()).joinToString("") { b ->
-                "%02x".format(b)
-            }.take(16)
-        } catch (_: Exception) {
-            sb.length.toString()
-        }
-    }
+    /** 宿主包管理已切换为纯 Kotlin [TermuxAptClient]，始终就绪。 */
+    fun ensureAptWorking(): Boolean = true
 
     /**
      * 执行 Termux shell 命令，输出逐行回调（Termux 终端面板专用，不与 MC 日志混流）。
@@ -3487,47 +3003,24 @@ class TermuxRuntime(context: Context) {
      *
      * @return 本次修复的文件数
      */
-    fun ensureRootfsExecutable(): Int {
-        val prefix = installer.rootDir.absolutePath
-        if (!File(prefix).isDirectory) return 0
-        val dirs = listOf("usr/bin", "bin", "libexec", "lib/apt/methods")
+    fun ensureRootfsExecutable(): Int = 0
+
+    /** 原生运行环境就地校验与刷新：确保目录、原生字体配置及 Shell 环境脚本就位。 */
+    fun fixRootfsPermissions(): Int {
         var fixed = 0
-        dirs.forEach { rel ->
-            File(prefix, rel).listFiles()?.forEach { f ->
-                if (f.isFile && !f.canExecute()) {
-                    try {
-                        if (f.setExecutable(true, false)) fixed++
-                    } catch (e: Exception) {
-                        Log.w(TAG, "ensureRootfsExecutable: chmod failed ${f.absolutePath}: ${e.message}")
-                    }
-                }
-            }
-        }
-        if (fixed > 0) {
-            Log.i(TAG, "ensureRootfsExecutable: fixed $fixed files")
-            installer.onLog?.invoke("[bootstrap] 修复 $fixed 个命令可执行权限")
+        runCatching {
+            nativeRuntimeDir.mkdirs()
+            TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir)
+            ensureShellRcFile()
+            fixed = 1
+        }.onFailure {
+            Log.w(TAG, "fixRootfsPermissions failed: ${it.message}")
         }
         return fixed
     }
 
-    /** 组合修复：命令可执行位 + 脚本路径（启动时幂等调用，每次启动全量自愈） */
-    fun fixRootfsPermissions(): Int {
-        // 顺序关键：先归位 compat（fixUsrBin）再重建 java wrapper（fixJavaSymlinks），
-        // 否则 apt 装完 openjdk 后 wrapper 指向归位前的 jvm 路径 → libjli.so not found 崩溃；
-        // ensureAptConfigs 放最后（归位可能动到 etc/，最后统一重建 apt 配置）
-        val n = fixDpkgWrapper() + fixUsrBin() + ensureRootfsExecutable() +
-            fixScriptsOnce() + fixAptSources() + ensureAptConfigs()
-        try {
-            fixJavaSymlinks()
-        } catch (e: Exception) {
-            Log.w(TAG, "fixRootfsPermissions: fixJavaSymlinks failed: ${e.message}")
-        }
-        return n
-    }
-
-    /** Repair commands unpacked by dpkg after the bootstrap startup pass. */
-    fun repairInstalledCommands(): Int =
-        fixUsrBin() + fixScriptsOnce() + ensureRootfsExecutable()
+    /** 兼容接口：原生组件位于 nativeLibraryDir，无需修补命令包装。 */
+    fun repairInstalledCommands(): Int = 0
 
     /**
      * 升级已装环境的 dpkg 包装脚本到新版（幂等）。
@@ -3595,109 +3088,11 @@ class TermuxRuntime(context: Context) {
         return repaired
     }
 
-    fun fixDpkgWrapper(): Int {
-        val dpkg = File(installer.rootDir, "bin/dpkg")
-        if (!dpkg.exists()) return 0
-        val isV2 = try {
-            dpkg.readText().contains("commands linked (fixUsrBin will relocate)")
-        } catch (_: Exception) { false }
-        return if (!isV2) {
-            installer.ensureDpkgWrapper()
-            Log.i(TAG, "fixDpkgWrapper: upgraded dpkg wrapper to v2")
-            1
-        } else 0
-    }
+    fun fixDpkgWrapper(): Int = 0
 
-    /**
-     * 修复脚本 shebang 解释器路径 + 内容中硬编码的 Termux 绝对路径（幂等，单次遍历）。
-     *
-     * 背景：Termux 官方打包的脚本（pkg、apt-get、termux-* 等）shebang 与内容里都硬编码
-     * /data/data/com.termux/files/usr/...（如 pkg 第 11 行调用 termux-setup-package-manager）。
-     * 这些路径指向其他 app（com.termux）目录，Minexa 进程跨 app 执行被拒 →
-     * "Permission denied"（退出码 126 / 1）。
-     *
-     * 修复：把 shebang（第一行）与内容中的 Termux 路径改写为自身 rootfs 路径 $PREFIX；
-     * /usr/bin/env 形式兜底为自身 coreutils env。只处理以 #! 开头的文本脚本（跳过 ELF）。
-     *
-     * 性能：单次遍历 + 只读前 4KB 预检（已修复文件不命中即跳过全量 IO），
-     * 替代此前 fixScriptShebangs + fixScriptPaths 两次遍历的重复读写。
-     *
-     * @return 本次修复的脚本数
-     */
-    fun fixScriptsOnce(): Int {
-        val prefix = installer.rootDir.absolutePath
-        if (!File(prefix).isDirectory) return 0
-        val termuxUsr = "/data/data/com.termux/files/usr"
-        var fixed = 0
-        listOf(
-            "usr/bin", "bin", "libexec", "lib/apt/methods",
-            "usr/lib/apt/methods", "etc/profile.d", "etc/apt/apt.conf.d"
-        ).forEach { rel ->
-            File(prefix, rel).listFiles()?.forEach { f ->
-                if (!f.isFile) return@forEach
-                try {
-                    val len = f.length()
-                    val buf = ByteArray(minOf(len, 4096L).toInt())
-                    java.io.RandomAccessFile(f, "r").use { raf -> raf.readFully(buf) }
-                    val preview = String(buf, Charsets.UTF_8)
-                    val head = preview.substringBefore("\n")
-                    if (!head.startsWith("#!")) return@forEach
-                    // shebang 改写
-                    var newHead = head
-                    if (head.contains(termuxUsr)) {
-                        newHead = head
-                            .replace("$termuxUsr/bin/", "$prefix/usr/bin/")
-                            .replace("$termuxUsr/lib/", "$prefix/usr/lib/")
-                            .replace(termuxUsr, prefix)
-                    }
-                    if (newHead.contains("/usr/bin/env ")) {
-                        newHead = newHead.replace("#!/usr/bin/env ", "#!$prefix/usr/bin/env ")
-                    }
-                    // 内容预检：前 4KB 是否含 Termux 路径（未命中跳过全量 IO）
-                    val needFull = preview.contains(termuxUsr)
-                    if (newHead != head || needFull) {
-                        val content = f.readText()
-                        var newContent = content
-                        if (needFull) newContent = content.replace(termuxUsr, prefix)
-                        if (newHead != head) newContent = newContent.replaceFirst(head, newHead)
-                        if (newContent != content) {
-                            f.writeText(newContent)
-                            f.setExecutable(true, false)
-                            fixed++
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-        if (fixed > 0) {
-            Log.i(TAG, "fixScriptsOnce: fixed $fixed scripts")
-            installer.onLog?.invoke("[bootstrap] 修复 $fixed 个脚本路径")
-        }
-        return fixed
-    }
+    fun fixScriptsOnce(): Int = 0
 
-    /**
-     * 已装环境 apt 源 http → https（幂等）。
-     * 安装时 sources.list 已用 https（postSetup 重写），此处兜底老环境：
-     * 把 sources.list 中 deb http:// 全部替换为 deb https://。
-     */
-    fun fixAptSources(): Int {
-        val prefix = installer.rootDir.absolutePath
-        val f = File(prefix, "etc/apt/sources.list")
-        if (!f.exists()) return 0
-        return try {
-            val content = f.readText()
-            val newContent = content.replace("deb http://", "deb https://")
-            if (newContent != content) {
-                f.writeText(newContent)
-                Log.i(TAG, "fixAptSources: http -> https")
-                1
-            } else 0
-        } catch (e: Exception) {
-            Log.w(TAG, "fixAptSources: ${e.message}")
-            0
-        }
-    }
+    fun fixAptSources(): Int = 0
 
     /**
      * 应用下载源偏好（bootstrap rootfs 下载用）。
@@ -3713,257 +3108,21 @@ class TermuxRuntime(context: Context) {
     fun setAptMirror(mirror: AptMirror) {
         val effective = if (mirror == AptMirror.Official) AptMirror.Tuna else mirror
         preferredAptMirror = effective
-        val sources = File(installer.rootDir, "etc/apt/sources.list")
-        if (sources.parentFile?.isDirectory == true) {
-            runCatching { sources.writeText("deb ${effective.url} stable main\n") }
-        }
         emitLog("[apt] 软件源已切换至 ${effective.displayName}")
     }
 
-    /**
-     * 补全 usr/bin 缺失的解释器（幂等）。
-     *
-     * 背景：Termux bootstrap 解压后，bin/ 下脚本的 shebang 指向 $PREFIX/usr/bin/bash 等
-     * 真实解释器；但部分环境下 usr/bin/ 真实文件缺失（usr/bin/pkg、usr/bin/bash 不存在），
-     * 而真实文件落在 compat 路径 $PREFIX/data/data/com.termux/files/usr/bin/（Termux
-     * 完整目录结构）——脚本 execve 解释器时 ENOENT → "No such file or directory"(126)。
-     *
-     * 修复：若 usr/bin 缺文件而 compat 路径有对应文件，复制补全（含 exec 位）。
-     * 只补缺失文件，不覆盖已有内容。
-     *
-     * @return 本次补全的文件数
-     */
-    fun fixUsrBin(): Int {
-        val prefix = installer.rootDir.absolutePath
-        if (!File(prefix).isDirectory) return 0
-        var fixed = 0
-        val usrBin = File(prefix, "usr/bin")
-        val binDir = File(prefix, "bin")
-        val compatDir = File(prefix, "data/data/com.termux/files")
-        val compatUsr = File(compatDir, "usr")
-        val compatUsrBin = File(compatUsr, "bin")
+    fun fixUsrBin(): Int = 0
 
-        // 1. compat usr 若是真实目录（链接被 dpkg 覆盖/失效）→ 安全移动到 rootfs 对应位置
-        //    再重建符号链接。用 rename（同分区元数据操作，毫秒级）而非复制。
-        //    安全关键：必须用 NOFOLLOW_LINKS 判断目录（File.isDirectory/walkTopDown 会
-        //    跟随符号链接，compat 若是链接会遍历整个 rootfs 并误删/误移文件——
-        //    曾导致 etc/apt/apt.conf 等配置丢失、usr/bin 大量缺失）。
-        val compatIsLink = try {
-            java.nio.file.Files.isSymbolicLink(compatUsr.toPath())
-        } catch (_: Exception) { false }
-        if (compatUsr.exists() && !compatIsLink && isRealDir(compatUsr)) {
-            Log.w(TAG, "fixUsrBin: compat usr is real dir, moving then relinking")
-            // 归位前清理占用 jvm 的孤儿 MC 进程（服务器运行中杀后台/覆盖安装后，
-            // 旧 java 进程仍 mmap jvm 文件，此时移动 jvm 会导致 libjli.so 缺失）
-            killOrphanMcProcess(null)
-            try {
-                // 特殊处理 jvm：目标不存在**或损坏**（libjli.so/libjava.so 缺失）时，
-                // 用 compat 的完整 jvm 整体原子替换（先删目标再 rename，绝不逐文件）；
-                // 目标完整则跳过——避免反复移动 jvm 导致 libjli.so 缺失
-                val compatJvm = File(compatUsr, "lib/jvm")
-                val prefixJvm = File(prefix, "lib/jvm")
-                if (isRealDir(compatJvm) && !jvmRootHasCompleteJava(prefixJvm)) {
-                    prefixJvm.deleteRecursively()
-                    prefixJvm.parentFile?.mkdirs()
-                    runCatching { compatJvm.renameTo(prefixJvm) }
-                        .onSuccess { Log.i(TAG, "fixUsrBin: jvm atomically replaced at $prefixJvm") }
-                }
-                // 只处理 compat 下的已知子目录，手动递归移动（不跟随链接）
-                listOf("bin", "lib", "usr", "etc", "share", "include", "libexec", "opt", "var", "libexec").forEach { sub ->
-                    val srcSub = File(compatUsr, sub)
-                    if (isRealDir(srcSub)) {
-                        moveTreeInto(srcSub, File(prefix, sub))
-                    }
-                }
-                // 补可执行位（rename 不改变权限，dpkg-deb -x 解压文件权限来自默认）
-                listOf("bin", "usr/bin", "libexec", "lib/apt/methods", "usr/lib/apt/methods").forEach { rel ->
-                    File(prefix, rel).listFiles()?.forEach { it.setExecutable(true, false) }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "fixUsrBin: move compat tree failed: ${e.message}")
-            }
-            try {
-                compatUsr.deleteRecursively()
-                compatDir.mkdirs()
-                android.system.Os.symlink(prefix, compatUsr.absolutePath)
-            } catch (e: Exception) {
-                Log.w(TAG, "fixUsrBin: relink compat failed: ${e.message}")
-            }
-        }
-
-        // 2+3. 同步 compat 缺失文件 + 补 bin 链接（不归位，命令前自愈可用）
-        fixed += syncCompatAndLinks()
-
-        if (fixed > 0) {
-            installer.onLog?.invoke("[bootstrap] 补全 $fixed 个缺失命令/链接")
-        }
-        return fixed
-    }
+    fun ensureAptConfigs(): Int = 0
 
     /**
-     * 轻量自愈（命令执行前调用）：从 compat 同步缺失命令 + 为 usr/bin 补 bin 链接。
-     * **不触发归位**（不动 jvm/大目录）——避免服务器运行中移动 jvm 导致 libjli.so 缺失。
+     * 原生运行环境刷新（幂等，毫秒级）：同步原生 Shell rc 与原生字体配置。
      */
-    private fun syncCompatAndLinks(): Int {
-        val prefix = installer.rootDir.absolutePath
-        var fixed = 0
-        val usrBin = File(prefix, "usr/bin")
-        val binDir = File(prefix, "bin")
-        val compatUsrBin = File(prefix, "data/data/com.termux/files/usr/bin")
-        // 从 compat（链接 → usr/bin）同步缺失文件到 usr/bin（兜底，只补缺失不覆盖）
-        usrBin.mkdirs()
-        if (compatUsrBin.isDirectory) {
-            compatUsrBin.listFiles()?.forEach { src ->
-                val dst = File(usrBin, src.name)
-                if (src.isFile && !dst.exists()) {
-                    try {
-                        src.copyTo(dst)
-                        dst.setExecutable(true, false)
-                        fixed++
-                        Log.i(TAG, "syncCompatAndLinks: copied ${src.name} -> usr/bin/")
-                    } catch (e: Exception) {
-                        Log.w(TAG, "syncCompatAndLinks: copy ${src.name} failed: ${e.message}")
-                    }
-                }
-            }
-        }
-        // 为 usr/bin 下每个命令补 bin/ 符号链接：dpkg-wrapper 跳过 configure，
-        // postinst 未执行，apt 新装包（tree 等）没有 bin/ 链接 → PATH 找不到 → 127
-        binDir.mkdirs()
-        usrBin.listFiles()?.forEach { f ->
-            if (!f.isFile) return@forEach
-            val link = File(binDir, f.name)
-            try {
-                val noFollowExists = java.nio.file.Files.exists(
-                    link.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS
-                )
-                if (noFollowExists) {
-                    // 断链则删除重建
-                    if (java.nio.file.Files.isSymbolicLink(link.toPath())) {
-                        val targetOk = try {
-                            val t = java.nio.file.Files.readSymbolicLink(link.toPath()).toString()
-                            File(binDir, t).canonicalFile.exists()
-                        } catch (_: Exception) { false }
-                        if (!targetOk) {
-                            link.delete()
-                            android.system.Os.symlink("../usr/bin/${f.name}", link.absolutePath)
-                            fixed++
-                        }
-                    }
-                } else {
-                    android.system.Os.symlink("../usr/bin/${f.name}", link.absolutePath)
-                    fixed++
-                    Log.i(TAG, "syncCompatAndLinks: created bin/${f.name} -> usr/bin/${f.name}")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "syncCompatAndLinks: link bin/${f.name} failed: ${e.message}")
-            }
-        }
-        return fixed
+    fun refreshTermux(): Int {
+        runCatching { ensureShellRcFile() }
+        runCatching { TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir) }
+        return 1
     }
-
-    /** 用 NOFOLLOW_LINKS 判断是否为真实目录（不跟随符号链接，防遍历逃逸破坏 rootfs） */
-    private fun isRealDir(f: File): Boolean = try {
-        java.nio.file.Files.isDirectory(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    } catch (_: Exception) { false }
-
-    /** 把 srcDir 的内容安全移动到 dstDir（递归合并，rename 同分区瞬时，不跟随符号链接） */
-    private fun moveTreeInto(srcDir: File, dstDir: File) {
-        dstDir.mkdirs()
-        srcDir.listFiles()?.forEach { entry ->
-            // 跳过符号链接条目：链接一般指向 rootfs 自身（如 etc/apt 等），
-            // 移动链接并按 dst.deleteRecursively 处理会误删整个目标目录（apt.conf 丢失）
-            val isLink = try {
-                java.nio.file.Files.isSymbolicLink(entry.toPath())
-            } catch (_: Exception) { false }
-            if (isLink) return@forEach
-            val dst = File(dstDir, entry.name)
-            if (isRealDir(entry)) {
-                // 目录：目标不存在时**整体 rename**（原子移动，防止 jvm 等几千文件
-                // 逐文件移动中途中断导致部分归位 → libjli.so 缺失）；目标已存在才递归合并
-                if (!dst.exists()) {
-                    try {
-                        if (entry.renameTo(dst)) return@forEach
-                    } catch (_: Exception) {}
-                }
-                moveTreeInto(entry, dst)
-            } else {
-                // 文件：优先 rename 移动（同分区瞬时）；失败则复制兜底
-                try {
-                    if (dst.exists()) dst.deleteRecursively()
-                    if (!entry.renameTo(dst)) {
-                        entry.copyRecursively(dst, overwrite = true)
-                        entry.deleteRecursively()
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    /**
-     * 重建缺失的 apt 关键配置（apt.conf / sources.list / dpkg status）。
-     * 背景：fixUsrBin 误删曾导致 apt 报 "Unable to determine a suitable packaging system type"。
-     * 幂等：仅当文件缺失或为空时重建。
-     */
-    fun ensureAptConfigs(): Int {
-        val prefix = installer.rootDir.absolutePath
-        var fixed = 0
-        try {
-            File(prefix, "etc/apt").mkdirs()
-            File(prefix, "var/lib/dpkg").mkdirs()
-            val aptConf = File(prefix, "etc/apt/apt.conf")
-            if (!aptConf.exists() || aptConf.length() == 0L) {
-                aptConf.writeText(buildString {
-                    appendLine("Dir \"$prefix\";")
-                    appendLine("Dir::Prefix \"$prefix\";")
-                    appendLine("Dir::Etc \"$prefix/etc/apt\";")
-                    appendLine("Dir::State \"$prefix/var\";")
-                    appendLine("Dir::State::status \"$prefix/var/lib/dpkg/status\";")
-                    appendLine("Dir::Cache \"$prefix/var/cache\";")
-                    appendLine("Dir::Bin \"$prefix/bin\";")
-                    appendLine("Dir::Bin::dpkg \"$prefix/bin/dpkg\";")
-                    appendLine("DPkg \"$prefix/bin/dpkg\";")
-                    appendLine("Acquire::AllowInsecureRepositories \"true\";")
-                    appendLine("Acquire::https::Verify-Peer \"false\";")
-                    appendLine("Acquire::https::Verify-Host \"false\";")
-                    appendLine("APT::Get::AllowUnauthenticated \"true\";")
-                    appendLine("APT::Get::Assume-Yes \"true\";")
-                    appendLine("APT::Sandbox::User \"root\";")
-                    appendLine("APT::Sandbox::Seccomp \"false\";")
-                })
-                fixed++
-            }
-            // Existing app versions may already have an apt.conf without the
-            // non-interactive default. Add only the missing directive and
-            // preserve all user/source settings.
-            if (aptConf.isFile) {
-                val content = aptConf.readText()
-                if (!Regex("(?m)^\\s*APT::Get::Assume-Yes\\s+").containsMatchIn(content)) {
-                    aptConf.appendText("\nAPT::Get::Assume-Yes \"true\";\n")
-                    fixed++
-                }
-            }
-            val sources = File(prefix, "etc/apt/sources.list")
-            if (!sources.exists() || sources.length() == 0L) {
-                sources.writeText("deb https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main stable main\n")
-                fixed++
-            }
-            val status = File(prefix, "var/lib/dpkg/status")
-            if (!status.exists()) { status.writeText(""); fixed++ }
-        } catch (e: Exception) {
-            Log.w(TAG, "ensureAptConfigs: ${e.message}")
-        }
-        if (fixed > 0) installer.onLog?.invoke("[bootstrap] 重建 $fixed 个 apt 配置")
-        return fixed
-    }
-
-    /**
-     * Termux 会话命令执行前的快速自愈（幂等，毫秒级）：
-     * syncCompatAndLinks（补 bin 链接 + compat 同步）+ fixScriptsOnce（新装脚本路径）。
-     * 覆盖 apt/pkg 新装包命令立即可用，无需重启应用/服务器。
-     * 注意：**不触发归位**（不动 jvm/大目录），避免服务器运行中移动 jvm 导致 libjli.so 缺失。
-     */
-    fun refreshTermux(): Int = syncCompatAndLinks() + fixScriptsOnce()
 
     /** 判断指定 Java 版本目录是否完整（libjli.so 或 bin/java+libjava.so 存在）。 */
     private fun isJavaComplete(version: JavaVersion): Boolean {
@@ -3986,15 +3145,6 @@ class TermuxRuntime(context: Context) {
      */
     fun cacertsReady(version: JavaVersion): Boolean =
         version == JavaVersion.Java8 || cacertsHealth(version)?.usable == true
-
-    /** 用于 compat 归位：任意一个已知 JDK 完整即可避免移动整个 jvm 目录。 */
-    private fun jvmRootHasCompleteJava(jvmRoot: File): Boolean =
-        JavaVersion.values().filter { it != JavaVersion.Java8 }.any { version ->
-            File(jvmRoot, version.directoryName).let { jvmDir ->
-                File(jvmDir, "bin/java").isFile &&
-                    (File(jvmDir, "lib/jli/libjli.so").isFile || File(jvmDir, "lib/libjava.so").isFile)
-            }
-        }
 
     /**
      * 启动时校验已安装的 JDK：不完整（如杀后台/覆盖安装后 libjli.so 缺失）时，
@@ -4202,27 +3352,33 @@ class TermuxRuntime(context: Context) {
         // ── 第 2 步：仍不可用 → 重装 JDK + ca-certificates（需要网络，可能较慢）──
         var reinstalled = false
         if (jvmCheck != true) {
-            note("JVM 仍读不到证书库，尝试重装 ${version.packageName} 与 ca-certificates")
-            if (prepareAptPackages(version.packageName, "ca-certificates")) {
-                val code = execOnce(
-                    "apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "--reinstall",
-                    "--allow-unauthenticated", "-y", version.packageName, "ca-certificates"
+            note("JVM 仍读不到证书库，尝试通过原生 APT 客户端重装 ${version.packageName}")
+            val cacheDir = File(nativeRuntimeDir, "var/cache/apt").apply { mkdirs() }
+            val result = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                TermuxAptClient.installPackages(
+                    rootPackages = listOf(version.packageName),
+                    targetDir = nativeRuntimeDir,
+                    cacheDir = cacheDir,
+                    preferredMirror = preferredAptMirror,
+                    includeTur = (version == JavaVersion.Java11),
+                    excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
+                    forceRefreshIndex = true,
+                    onLog = { note(it) }
                 )
-                note("apt-get --reinstall 退出码 $code")
-                fixJavaSymlinks(version)
+            }
+            if (result.success) {
                 note("重装后证书库：${TrustStoreRepairer.inspect(target).describe()}")
                 jvmCheck = verifyStoreWithJvm(version, target.path)
                 if (jvmCheck == true) {
                     reinstalled = true
                 } else {
-                    // 重装也可能装回一份残缺/PEM 的库（源被替换、包不完整），再补一次。
                     val again = TrustStoreRepairer.topUp(target, sources)
                     note("重装后再补齐：导入 ${again.imported} 张（${again.error ?: "成功"}）")
                     write = again
                     jvmCheck = verifyStoreWithJvm(version, target.path)
                 }
             } else {
-                note("软件源不可用，跳过重装")
+                note("软件源拉取失败，跳过重装：${result.error}")
             }
         }
 
@@ -4773,10 +3929,10 @@ class TermuxRuntime(context: Context) {
      * /data/data/com.termux（Termux app 数据目录）是否存在。
      */
     fun diagnoseCommand(cmd: String): String {
-        val prefix = installer.rootDir.absolutePath
         val sb = StringBuilder()
-        sb.append("[诊断] 环境就绪: ${installer.isReady()}")
+        sb.append("[诊断] 原生运行环境就绪: ${installer.isReady()}")
         sb.append("\n  内存页大小: " + pageSize())
+        sb.append("\n  运行目录: ${nativeRuntimeDir.absolutePath}")
         sb.append("\n  原生 Shell: ${nativeShellBinary()?.let { fileInfo(it) } ?: "缺失"}")
         sb.append("\n  原生 PRoot: ${nativeProotBinary()?.let { fileInfo(it) } ?: "缺失"}")
         sb.append("\n  原生 PRoot Loader: ${nativeProotLoader()?.let { fileInfo(it) } ?: "缺失"}")
@@ -4784,35 +3940,12 @@ class TermuxRuntime(context: Context) {
         sb.append("\n  原生 JVM 启动器: ${FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)?.let { fileInfo(it) } ?: "缺失"}")
         val first = cmd.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() }
         if (first != null) {
-            sb.append("\n  bin/$first: ${fileInfo(File(prefix, "bin/$first"))}")
-            sb.append("\n  usr/bin/$first: ${fileInfo(File(prefix, "usr/bin/$first"))}")
+            sb.append("\n  命令 $first 可用: ${isCommandInstalled(first)}")
+            val binInNative = File(nativeRuntimeDir, "bin/$first")
+            if (binInNative.exists()) sb.append("\n  native-runtime/bin/$first: ${fileInfo(binInNative)}")
         }
-        // usr/bin 目录整体状态 + 关键解释器
-        val usrBin = File(prefix, "usr/bin")
-        val usrBinCount = usrBin.listFiles()?.size ?: -1
-        sb.append("\n  usr/bin 文件数: ${if (usrBinCount < 0) "目录不存在" else usrBinCount}")
-        listOf("bash", "sh", "perl", "python", "env", "apt-get").forEach { name ->
-            val f = File(usrBin, name)
-            if (f.exists()) {
-                sb.append("\n  usr/bin/$name: ${fileInfo(f)}")
-            } else {
-                sb.append("\n  usr/bin/$name: 不存在")
-            }
-        }
-        // compat 路径（Termux 结构真实落点）
-        val compatUsrBin = File(prefix, "data/data/com.termux/files/usr/bin")
-        val compatCount = compatUsrBin.listFiles()?.size ?: -1
-        sb.append("\n  compat usr/bin 文件数: ${if (compatCount < 0) "不存在" else compatCount}")
-        sb.append("\n  /data/data/com.termux: ${if (File("/data/data/com.termux").exists()) "存在" else "不存在"}")
-        // SELinux 上下文探测（部分 ROM 对 app_data 执行限制/标签异常 → chmod 后仍 Permission denied）
-        try {
-            val lsZ = ProcessBuilder("/system/bin/ls", "-Z", File(prefix, "bin/apt-get").absolutePath, File(prefix, "usr/bin/apt-get").absolutePath)
-                .redirectErrorStream(true).start()
-            val zout = lsZ.inputStream.bufferedReader().use { it.readText() }.trim()
-            if (lsZ.waitFor(3, TimeUnit.SECONDS) && zout.isNotBlank()) {
-                sb.append("\n  SELinux: " + zout.replace("\n", "\n  SELinux: "))
-            } else lsZ.destroyForcibly()
-        } catch (_: Exception) {}
+        val jvmDirs = File(nativeRuntimeDir, "usr/lib/jvm").listFiles()?.filter { it.isDirectory }.orEmpty()
+        sb.append("\n  已装 Termux JDK: ${if (jvmDirs.isEmpty()) "无" else jvmDirs.joinToString { it.name }}")
         return sb.toString()
     }
 
@@ -4855,138 +3988,16 @@ class TermuxRuntime(context: Context) {
      * 优化：环境已就绪时跳过依赖安装，避免后台重进应用时重复下载/安装。
      */
     suspend fun bootstrap(onProgress: (BootstrapInstaller.InstallPhase, Int) -> Unit): Boolean {
-        // 记录调用前是否已就绪，用于判断是否需要重新安装依赖
-        val wasReady = installer.isReady()
         val ok = installer.ensureInstalled(onProgress)
         if (!ok) return false
-
-        // 环境之前已就绪（非首次安装），跳过依赖安装与符号链接修复
-        if (wasReady) {
-            installer.onLog?.invoke("[bootstrap] 环境已就绪，跳过依赖安装")
-            onProgress(BootstrapInstaller.InstallPhase.DONE, 100)
-            return true
-        }
-
-        onProgress(BootstrapInstaller.InstallPhase.POST_SETUP, 92)
-        installer.onLog?.invoke("[bootstrap] 准备 apt 环境...")
-        // 关键时序：必须先修复 rootfs 可执行权限与脚本 shebang——apt-get 是 perl 脚本，
-        // shebang 硬编码指向 /data/data/com.termux/... 解释器，不修复则 apt-get 无法执行
-        // （退出码 126），JDK 永远装不完，bootstrap 陷入死循环。
-        fixRootfsPermissions()
-        // 这里**不再预装 wget / curl**：应用内所有下载都走 MultiThreadDownloader
-        // （HttpURLConnection + 多线程分段），wget/curl 从未被任何运行时代码执行过，
-        // 只是白占 ~3MB 与一次 apt 往返。调用不带包名，仅做 apt 源自愈与索引更新，
-        // 后续 installJava 的 apt-get install 才需要它。
-        if (!prepareAptPackages()) return false
-        executor.execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "clean")
-
-        // 修复 openjdk 符号链接：dpkg-wrapper 的 configure 是 no-op，
-        // post-install 脚本未执行，导致 $PREFIX/bin/java 符号链接未创建
-        fixJavaSymlinks()
-
+        runCatching { ensureShellRcFile() }
         onProgress(BootstrapInstaller.InstallPhase.DONE, 100)
         return true
     }
 
-    /**
-     * 修复默认 OpenJDK 命令可用性（wrapper 脚本方案）。
-     * Termux OpenJDK 实际安装在 $PREFIX/lib/jvm/java-xx-openjdk/，
-     * 但 dpkg-wrapper 跳过了 configure，post-install 脚本未执行，
-     * 需要手动在 $PREFIX/bin/ 下创建 java/javac/jar 等命令。
-     *
-     * 关键：不能直接 cp 复制 java 二进制到 $PREFIX/bin/，因为 java 依赖
-     * libjli.so（在 jvm/lib/ 下），脱离原目录后动态链接器找不到该库。
-     * 改用 wrapper 脚本：在脚本中设置 LD_LIBRARY_PATH 指向 jvm/lib/，
-     * 然后 exec 原始 java 二进制，确保库依赖正确解析。
-     *
-     * 注意：由于 dpkg-deb -x 解压 deb 时 compat 符号链接被覆盖，
-     * 文件实际落在了 $PREFIX/data/data/com.termux/files/usr/lib/jvm/java-17-openjdk/。
-     * 所以需要从两个位置查找 java。默认 wrapper 选择已安装的最高版本。
-     */
+    /** 刷新原生 shell 环境脚本，确保 java()/proot()/php() 指向最新已装版本。 */
     fun fixJavaSymlinks(preferredVersion: JavaVersion? = null) {
-        val prefix = installer.rootDir.absolutePath
-
-        val selectedVersion = (preferredVersion?.takeIf(::isJavaComplete)
-            ?: JavaVersion.values().sortedByDescending { it.ordinal }.firstOrNull(::isJavaComplete))
-            ?: run {
-                if (installedJavaVersions().isNotEmpty()) {
-                    installer.onLog?.invoke("[bootstrap] 警告: 未找到完整的 OpenJDK 安装目录，跳过 wrapper 修复")
-                }
-                Log.w(TAG, "fixJavaSymlinks: no complete JDK found")
-                return
-            }
-        if (selectedVersion == JavaVersion.Java8) {
-            Log.i(TAG, "fixJavaSymlinks: Java 8 runs inside Ubuntu; no Termux wrapper needed")
-            return
-        }
-        val jvmCandidates = javaCandidates(selectedVersion).map(::File)
-        val jvmDir = jvmCandidates.firstOrNull { it.isDirectory }
-        if (jvmDir == null) {
-            installer.onLog?.invoke("[bootstrap] 警告: 未找到完整的 OpenJDK 安装目录，跳过 wrapper 修复")
-            Log.w(TAG, "fixJavaSymlinks: jvmDir not found in candidates: ${jvmCandidates.map { it.absolutePath }}")
-            return
-        }
-        Log.i(TAG, "fixJavaSymlinks: found jvmDir at $jvmDir")
-
-        val jvmBinDir = File(jvmDir, "bin")
-        if (!jvmBinDir.exists()) {
-            installer.onLog?.invoke("[bootstrap] 警告: $jvmBinDir 不存在")
-            return
-        }
-        val termuxBinDir = File(prefix, "bin").apply { mkdirs() }
-
-        // 为 jvm/bin 下的命令创建 wrapper 脚本到 $PREFIX/bin/
-        // 关键：不能用 cp 复制二进制！java 依赖 libjli.so（在 jvm/lib/ 下），
-        // 复制后脱离原目录会导致动态链接器找不到 libjli.so。
-        // 改用 wrapper 脚本：设置 LD_LIBRARY_PATH 后 exec 原始 java 二进制。
-        val jvmLibDir = File(jvmDir, "lib")
-        val compatUsrLib = "$prefix/data/data/com.termux/files/usr/lib"
-        val libPathEntries = listOf(
-            jvmLibDir.absolutePath,
-            File(jvmLibDir, "server").absolutePath,
-            File(jvmLibDir, "jli").absolutePath,
-            compatUsrLib,
-            "$prefix/lib",
-            "$prefix/usr/lib",
-            "/system/lib64"
-        ).joinToString(":")
-        val javaHome = jvmDir.absolutePath
-
-        val commands = listOf("java", "javac", "jar", "jps", "keytool", "rmic", "rmiregistry")
-        var created = 0
-        val createdPaths = mutableListOf<String>()
-        for (cmd in commands) {
-            val target = File(jvmBinDir, cmd)
-            val wrapper = File(termuxBinDir, cmd)
-            if (!target.exists()) {
-                Log.w(TAG, "fixJavaSymlinks: target not found: $target")
-                continue
-            }
-            if (wrapper.exists()) {
-                wrapper.delete()
-            }
-            try {
-                val script = StringBuilder().apply {
-                    append("#!/system/bin/sh\n")
-                    append("export LD_LIBRARY_PATH='$libPathEntries'\n")
-                    append("export JAVA_HOME='$javaHome'\n")
-                    append("exec '$target' \"$@\"\n")
-                }.toString()
-                wrapper.writeText(script)
-                createdPaths.add(wrapper.absolutePath)
-                created++
-            } catch (e: Exception) {
-                installer.onLog?.invoke("[bootstrap] 警告: 创建 $cmd wrapper 异常: ${e.message}")
-            }
-        }
-        if (createdPaths.isNotEmpty()) {
-            createdPaths.forEach { path ->
-                runCatching { Os.chmod(path, 0b111_101_101) }
-            }
-            Log.i(TAG, "fixJavaSymlinks: created $created wrappers via Os.chmod")
-        }
-        installer.onLog?.invoke("[bootstrap] ${selectedVersion.displayName} wrapper 脚本已创建完成: $created 个命令已就绪")
-        Log.i(TAG, "fixJavaSymlinks: created $created wrappers in $termuxBinDir")
+        runCatching { ensureShellRcFile() }
     }
 
     /**
@@ -7441,16 +6452,6 @@ class TermuxRuntime(context: Context) {
 
         /** 最多带多少行进报告（防止一个 pid 刷屏把报告撑爆）。 */
         private const val ABORT_MAX_LINES = 120
-
-        /**
-         * apt 索引缓存有效期（毫秒）。
-         *
-         * Termux 的 Packages 索引更新频率以天计，12 小时足够新鲜；同时它远大于
-         * 「装完 JDK 立刻装字体」这种连续操作的间隔，因此这两个操作只会下载
-         * 一次索引。超过 12 小时就老老实实重新 update 一遍，避免长期不更新
-         * 导致装到已被上游下架的版本。
-         */
-        private const val APT_INDEX_TTL_MS = 12L * 60 * 60 * 1000
 
         /**
          * `-XX:MaxMetaspaceSize` 的下限（MB）。

@@ -173,8 +173,7 @@ internal class McpToolRunner(
                 }
             })
             put("commands", buildJsonObject {
-                // rclone / wget 已从依赖链中移除（运行时零调用），不再作为健康项报告。
-                listOf("bash", "java", "frpc", "proot", "apt-get").forEach { cmd ->
+                listOf("bash", "java", "frpc", "proot", "php").forEach { cmd ->
                     put(cmd, termux.isCommandInstalled(cmd))
                 }
             })

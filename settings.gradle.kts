@@ -16,8 +16,6 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // Termux APT 包仓库的 Maven 镜像（用于按需下载 bootstrap）
-        maven { url = uri("https://termux.dev") }
     }
 }
 
