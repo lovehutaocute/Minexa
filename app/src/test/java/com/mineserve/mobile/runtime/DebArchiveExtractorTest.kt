@@ -65,6 +65,28 @@ class DebArchiveExtractorTest {
         }
     }
 
+    @Test(expected = IOException::class)
+    fun rejectsRelativeSymlinkEscapingRoot() {
+        val tarBytes = ByteArrayOutputStream().use { raw ->
+            TarArchiveOutputStream(raw).use { tar ->
+                tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+                val link = TarArchiveEntry("./data/data/com.termux/files/usr/bin/escape", TarArchiveEntry.LF_SYMLINK)
+                link.linkName = "../../../../etc/passwd"
+                tar.putArchiveEntry(link)
+                tar.closeArchiveEntry()
+            }
+            raw.toByteArray()
+        }
+        val debBytes = buildArDeb("data.tar", tarBytes)
+        val tempDir = kotlin.io.path.createTempDirectory("deb-symlink-esc").toFile()
+        try {
+            val debFile = File(tempDir, "escape.deb").apply { writeBytes(debBytes) }
+            DebArchiveExtractor.extractDebToDirectory(debFile, File(tempDir, "out"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun addTarFile(tar: TarArchiveOutputStream, name: String, content: String) {
         val data = content.toByteArray(StandardCharsets.UTF_8)
         val entry = TarArchiveEntry(name)

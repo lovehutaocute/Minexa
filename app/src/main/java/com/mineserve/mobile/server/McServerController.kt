@@ -1940,6 +1940,7 @@ class McServerController(
                 dirName = dirName,
                 jvmFlavor = config.jvmFlavor,
                 javaVendor = config.selectedJavaVendor,
+                javaVersion = config.selectedJavaVersion,
                 onExit = createExitHandler(config, dirName, jarPath)
             )
             repo.updateServerState { markRunningIfAlive(it) }

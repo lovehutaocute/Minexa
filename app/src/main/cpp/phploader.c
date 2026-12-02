@@ -54,6 +54,38 @@ static int pf_to_prot(Elf64_Word flags) {
     return prot;
 }
 
+static int check_no_self_overlap(uintptr_t seg_start, uintptr_t seg_end) {
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0; // /proc restricted on hardened ROMs: do not block launch
+    char buf[4096];
+    char line[512];
+    size_t line_len = 0;
+    ssize_t n;
+    int conflict = 0;
+    while (!conflict && (n = read(fd, buf, sizeof(buf))) > 0) {
+        for (ssize_t i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c == '\n') {
+                line[line_len] = '\0';
+                unsigned long long ms = 0, me = 0;
+                if (sscanf(line, "%llx-%llx", &ms, &me) == 2) {
+                    if ((uintptr_t)ms < seg_end && (uintptr_t)me > seg_start) {
+                        LOGE("目标地址 [%#lx..%#lx] 与宿主进程映射 [%llx..%llx] 冲突",
+                             (unsigned long)seg_start, (unsigned long)seg_end, ms, me);
+                        conflict = 1;
+                        break;
+                    }
+                }
+                line_len = 0;
+            } else if (line_len + 1 < sizeof(line)) {
+                line[line_len++] = c;
+            }
+        }
+    }
+    close(fd);
+    return conflict ? -1 : 0;
+}
+
 extern char **environ;
 
 int main(int argc, char **argv) {
@@ -96,7 +128,7 @@ int main(int argc, char **argv) {
     size_t page_size = (size_t)sysconf(_SC_PAGESIZE);
     if (page_size == 0) page_size = 4096;
 
-    uintptr_t phdr_vaddr = 0;
+    // 映射前检查是否存在 PT_INTERP 与宿主地址空间碰撞
     for (int i = 0; i < eh.e_phnum; i++) {
         Elf64_Phdr *p = &phdrs[i];
         if (p->p_type == PT_INTERP) {
@@ -105,6 +137,20 @@ int main(int argc, char **argv) {
             close(fd);
             return 127;
         }
+        if (p->p_type != PT_LOAD || p->p_memsz == 0) continue;
+        uintptr_t seg_start = page_down(p->p_vaddr, page_size);
+        uintptr_t seg_end = page_up(p->p_vaddr + p->p_memsz, page_size);
+        if (seg_start < page_size || seg_end <= seg_start ||
+            check_no_self_overlap(seg_start, seg_end) != 0) {
+            free(phdrs);
+            close(fd);
+            return 126;
+        }
+    }
+
+    uintptr_t phdr_vaddr = 0;
+    for (int i = 0; i < eh.e_phnum; i++) {
+        Elf64_Phdr *p = &phdrs[i];
         if (p->p_type != PT_LOAD || p->p_memsz == 0) continue;
 
         uintptr_t seg_start = page_down(p->p_vaddr, page_size);
@@ -117,10 +163,13 @@ int main(int argc, char **argv) {
             phdr_vaddr = p->p_vaddr + (eh.e_phoff - p->p_offset);
         }
 
+        // 只在需要写入 BSS 尾页清零或段本身可写时授予 PROT_WRITE，避免纯代码段经历 RW->RX
+        int need_bss_zero = (p->p_memsz > p->p_filesz && map_file_end > file_end);
+        int init_prot = PROT_READ | ((need_bss_zero || (p->p_flags & PF_W)) ? PROT_WRITE : 0);
+
         size_t file_map_len = (size_t)(map_file_end - seg_start);
         void *mapped = mmap((void *)seg_start, file_map_len,
-                            PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_FIXED, fd, file_off);
+                            init_prot, MAP_PRIVATE | MAP_FIXED, fd, file_off);
         if (mapped == MAP_FAILED) {
             LOGE("mmap 映射失败 [%#lx..%#lx]: %s",
                  (unsigned long)seg_start, (unsigned long)map_file_end, strerror(errno));
@@ -141,25 +190,27 @@ int main(int argc, char **argv) {
             }
         }
 
-        if (p->p_memsz > p->p_filesz && map_file_end > file_end) {
+        if (need_bss_zero) {
             size_t tail = (size_t)(map_file_end - file_end);
             size_t bss_in_page = (size_t)(p->p_memsz - p->p_filesz);
             memset((void *)file_end, 0, tail < bss_in_page ? tail : bss_in_page);
         }
 
         int final_prot = pf_to_prot(p->p_flags);
-        if (mprotect((void *)seg_start, (size_t)(seg_end - seg_start), final_prot) != 0) {
-            LOGE("mprotect(%#x) 失败 [%#lx..%#lx]: %s", final_prot,
-                 (unsigned long)seg_start, (unsigned long)seg_end, strerror(errno));
-            free(phdrs);
-            close(fd);
-            return 126;
+        if (final_prot != init_prot) {
+            if (mprotect((void *)seg_start, (size_t)(seg_end - seg_start), final_prot) != 0) {
+                LOGE("mprotect(%#x) 失败 [%#lx..%#lx]: %s", final_prot,
+                     (unsigned long)seg_start, (unsigned long)seg_end, strerror(errno));
+                free(phdrs);
+                close(fd);
+                return 126;
+            }
         }
     }
     close(fd);
     free(phdrs);
 
-    // 构造 Linux aarch64 _start 所需的匿名用户态栈：argc | argv... | NULL | envp... | NULL | auxv...
+    // 分配 8MB 用户态主栈 + 栈底 1 页 PROT_NONE 溢出警戒页（惰性按页分配物理内存）
     int envc = 0;
     while (environ && environ[envc]) envc++;
     int target_argc = argc - 1;
@@ -169,18 +220,22 @@ int main(int argc, char **argv) {
         rand_bytes[i] = (uint8_t)((getpid() * 131 + i * 37) ^ 0xA5);
     }
 
-    size_t stack_bytes = 256 * 1024;
-    void *stack_mem = mmap(NULL, stack_bytes, PROT_READ | PROT_WRITE,
+    uintptr_t vdso = (uintptr_t)getauxval(AT_SYSINFO_EHDR);
+    size_t aux_pairs = 13 + (vdso != 0 ? 1 : 0);
+
+    size_t usable_stack = 8u * 1024u * 1024u;
+    size_t total_stack = page_size + usable_stack;
+    void *stack_mem = mmap(NULL, total_stack, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (stack_mem == MAP_FAILED) {
         LOGE("分配用户栈失败: %s", strerror(errno));
         return 126;
     }
+    mprotect(stack_mem, page_size, PROT_NONE);
 
-    uintptr_t *sp = (uintptr_t *)((uintptr_t)stack_mem + stack_bytes);
-    // 预留 auxv (12 pairs = 24 words) + envp + argv + argc
-    size_t words = 1 + (size_t)target_argc + 1 + (size_t)envc + 1 + 24;
-    if (words % 2 != 0) sp--; // 保持 16 字节对齐
+    uintptr_t *sp = (uintptr_t *)((uintptr_t)stack_mem + total_stack);
+    size_t words = 1 + (size_t)target_argc + 1 + (size_t)envc + 1 + aux_pairs * 2;
+    if (words % 2 != 0) sp--; // 保持 ARM64 SP 16 字节对齐
     sp -= words;
 
     size_t idx = 0;
@@ -194,18 +249,23 @@ int main(int argc, char **argv) {
     }
     sp[idx++] = 0;
 
-    sp[idx++] = AT_PHDR;   sp[idx++] = phdr_vaddr ? phdr_vaddr : 0x400040;
-    sp[idx++] = AT_PHENT;  sp[idx++] = eh.e_phentsize;
-    sp[idx++] = AT_PHNUM;  sp[idx++] = eh.e_phnum;
-    sp[idx++] = AT_PAGESZ; sp[idx++] = page_size;
-    sp[idx++] = AT_ENTRY;  sp[idx++] = eh.e_entry;
-    sp[idx++] = AT_RANDOM; sp[idx++] = (uintptr_t)rand_bytes;
-    sp[idx++] = AT_UID;    sp[idx++] = (uintptr_t)getuid();
-    sp[idx++] = AT_EUID;   sp[idx++] = (uintptr_t)geteuid();
-    sp[idx++] = AT_GID;    sp[idx++] = (uintptr_t)getgid();
-    sp[idx++] = AT_EGID;   sp[idx++] = (uintptr_t)getegid();
-    sp[idx++] = AT_SECURE; sp[idx++] = 0;
-    sp[idx++] = AT_NULL;   sp[idx++] = 0;
+    sp[idx++] = AT_PHDR;         sp[idx++] = phdr_vaddr ? phdr_vaddr : 0x400040;
+    sp[idx++] = AT_PHENT;        sp[idx++] = eh.e_phentsize;
+    sp[idx++] = AT_PHNUM;        sp[idx++] = eh.e_phnum;
+    sp[idx++] = AT_PAGESZ;       sp[idx++] = page_size;
+    sp[idx++] = AT_ENTRY;        sp[idx++] = eh.e_entry;
+    sp[idx++] = AT_RANDOM;       sp[idx++] = (uintptr_t)rand_bytes;
+    sp[idx++] = AT_EXECFN;       sp[idx++] = (uintptr_t)elf_path;
+    if (vdso != 0) {
+        sp[idx++] = AT_SYSINFO_EHDR;
+        sp[idx++] = vdso;
+    }
+    sp[idx++] = AT_UID;          sp[idx++] = (uintptr_t)getuid();
+    sp[idx++] = AT_EUID;         sp[idx++] = (uintptr_t)geteuid();
+    sp[idx++] = AT_GID;          sp[idx++] = (uintptr_t)getgid();
+    sp[idx++] = AT_EGID;         sp[idx++] = (uintptr_t)getegid();
+    sp[idx++] = AT_SECURE;       sp[idx++] = 0;
+    sp[idx++] = AT_NULL;         sp[idx++] = 0;
 
     uintptr_t entry = (uintptr_t)eh.e_entry;
     __asm__ volatile(

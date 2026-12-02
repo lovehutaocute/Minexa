@@ -162,22 +162,21 @@ enum class DownloadMirror(
     val retired: Boolean = false
 ) {
     Auto("自动（镜像优先）", ""),
-    GhProxy("gh-proxy.com", "https://gh-proxy.com/https://github.com/termux/termux-packages/releases/download"),
-    GhproxyNet("ghproxy.net", "https://ghproxy.net/https://github.com/termux/termux-packages/releases/download"),
-    Nxnow("gh.nxnow.top", "https://gh.nxnow.top/https://github.com/termux/termux-packages/releases/download"),
-    GhProxyEu("gh-proxy.eu.org", "https://gh-proxy.eu.org/https://github.com/termux/termux-packages/releases/download"),
-    Blfrp("g.blfrp.cn", "https://g.blfrp.cn/https://github.com/termux/termux-packages/releases/download"),
-    Ghfast("ghfast.top", "https://ghfast.top/https://github.com/termux/termux-packages/releases/download"),
-    CdnGhProxy(
-        "cdn.gh-proxy.com",
-        "https://cdn.gh-proxy.com/https://github.com/termux/termux-packages/releases/download",
-        retired = true
-    ),
-    GitHub("GitHub 直连", "https://github.com/termux/termux-packages/releases/download");
+    GhProxy("gh-proxy.com", "https://gh-proxy.com"),
+    GhproxyNet("ghproxy.net", "https://ghproxy.net"),
+    Nxnow("gh.nxnow.top", "https://gh.nxnow.top"),
+    GhProxyEu("gh-proxy.eu.org", "https://gh-proxy.eu.org"),
+    Blfrp("g.blfrp.cn", "https://g.blfrp.cn"),
+    Ghfast("ghfast.top", "https://ghfast.top"),
+    CdnGhProxy("cdn.gh-proxy.com", "https://cdn.gh-proxy.com", retired = true),
+    GitHub("GitHub 直连", "https://github.com");
 
     /** GitHub 反代前缀（直连为空串，反代如 `"https://gh-proxy.com/"`）。 */
     val proxyPrefix: String
-        get() = baseUrl.substringBefore("https://github.com/", missingDelimiterValue = "")
+        get() = when {
+            baseUrl.isEmpty() || baseUrl == "https://github.com" -> ""
+            else -> baseUrl.substringBefore("https://github.com").trimEnd('/') + "/"
+        }
 
     companion object {
         /** 参与下载与界面展示的源（Auto 之外、且未失效）。 */

@@ -231,12 +231,69 @@ object TermuxAptClient {
         val byName = LinkedHashMap<String, AptPackage>(packages.size)
         val providers = HashMap<String, MutableList<AptPackage>>()
         for (p in packages) {
-            byName.putIfAbsent(p.name, p)
+            val prev = byName[p.name]
+            if (prev == null || compareDebianVersions(p.version, prev.version) > 0) {
+                byName[p.name] = p
+            }
             for (v in p.provides) {
                 providers.getOrPut(v) { ArrayList(2) }.add(p)
             }
         }
         return AptIndex(byName, providers)
+    }
+
+    /** 标准 Debian/dpkg 版本号比较（支持 epoch `:`、`~` 优先于末尾、数字段数值比较）。 */
+    fun compareDebianVersions(a: String, b: String): Int {
+        if (a == b) return 0
+        fun splitEpoch(v: String): Pair<Long, String> {
+            val colon = v.indexOf(':')
+            if (colon <= 0) return 0L to v
+            val epoch = v.substring(0, colon).toLongOrNull() ?: return 0L to v
+            return epoch to v.substring(colon + 1)
+        }
+        fun splitRevision(v: String): Pair<String, String> {
+            val dash = v.lastIndexOf('-')
+            return if (dash >= 0) v.substring(0, dash) to v.substring(dash + 1) else v to ""
+        }
+        val (epochA, restA) = splitEpoch(a)
+        val (epochB, restB) = splitEpoch(b)
+        if (epochA != epochB) return epochA.compareTo(epochB)
+        val (upA, revA) = splitRevision(restA)
+        val (upB, revB) = splitRevision(restB)
+        val cmpUp = compareDpkgPart(upA, upB)
+        return if (cmpUp != 0) cmpUp else compareDpkgPart(revA, revB)
+    }
+
+    private fun compareDpkgPart(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        fun charOrder(c: Char): Int = when {
+            c == '~' -> -1
+            c.isLetter() -> c.code
+            else -> c.code + 256
+        }
+        while (i < a.length || j < b.length) {
+            while ((i < a.length && !a[i].isDigit()) || (j < b.length && !b[j].isDigit())) {
+                val ac = if (i < a.length) charOrder(a[i]) else 0
+                val bc = if (j < b.length) charOrder(b[j]) else 0
+                if (ac != bc) return ac.compareTo(bc)
+                i++; j++
+            }
+            while (i < a.length && a[i] == '0') i++
+            while (j < b.length && b[j] == '0') j++
+            val iStart = i
+            val jStart = j
+            while (i < a.length && a[i].isDigit()) i++
+            while (j < b.length && b[j].isDigit()) j++
+            val lenA = i - iStart
+            val lenB = j - jStart
+            if (lenA != lenB) return lenA.compareTo(lenB)
+            for (k in 0 until lenA) {
+                val c = a[iStart + k].compareTo(b[jStart + k])
+                if (c != 0) return c
+            }
+        }
+        return 0
     }
 
     /**
@@ -253,6 +310,7 @@ object TermuxAptClient {
         includeTur: Boolean = false,
         excludedDeps: Set<String> = emptySet(),
         forceRefreshIndex: Boolean = false,
+        skipInstalledDeps: Boolean = true,
         onProgress: (Int) -> Unit = {},
         onLog: (String) -> Unit = {}
     ): InstallResult = withContext(Dispatchers.IO) {
@@ -266,12 +324,28 @@ object TermuxAptClient {
             return@withContext InstallResult(false, emptyList(), 0, msg)
         }
 
-        val closure = resolveClosure(rootPackages, index, excludedDeps)
+        val fullClosure = resolveClosure(rootPackages, index, excludedDeps)
+        val rootSet = rootPackages.toSet()
+        val manifestFile = File(targetDir, "var/lib/minexa-apt-installed.tsv")
+        val recorded = if (!forceRefreshIndex && skipInstalledDeps) readInstalledManifest(manifestFile) else emptyMap()
+        val closure = fullClosure.filter { pkg ->
+            if (forceRefreshIndex || !skipInstalledDeps || pkg.name in rootSet) return@filter true
+            val entry = recorded[pkg.name] ?: return@filter true
+            val (ver, sampleRel) = entry
+            val sampleExists = sampleRel.isNotEmpty() && File(targetDir, sampleRel).exists()
+            !(ver == pkg.version && sampleExists)
+        }
+        val skippedCount = fullClosure.size - closure.size
         val totalBytes = closure.sumOf { maxOf(it.size, 1L) }.coerceAtLeast(1L)
-        onLog("[apt] 依赖求解完成：共 ${closure.size} 个包，预计下载 ${String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))} MB")
+        onLog(
+            "[apt] 依赖求解完成：共 ${fullClosure.size} 个包" +
+                (if (skippedCount > 0) "（跳过已装不变依赖 $skippedCount 个）" else "") +
+                "，需下载 ${closure.size} 个，预计 ${String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))} MB"
+        )
 
         val downloadTempDir = File(cacheDir, "apt-deb-tmp").apply { mkdirs() }
         val installed = ArrayList<String>()
+        val updatedManifest = LinkedHashMap(readInstalledManifest(manifestFile))
         var filesWritten = 0
         var downloadedAccumulated = 0L
 
@@ -327,6 +401,7 @@ object TermuxAptClient {
                 if (!downloaded) {
                     val msg = "下载失败 ${pkg.name}: ${lastErr?.message ?: "未知错误"}"
                     onLog("[apt] $msg")
+                    writeInstalledManifest(manifestFile, updatedManifest)
                     return@withContext InstallResult(false, installed, filesWritten, msg)
                 }
 
@@ -339,8 +414,10 @@ object TermuxAptClient {
                 )
                 filesWritten += stats.filesWritten
                 installed.add(pkg.name)
+                updatedManifest[pkg.name] = pkg.version to stats.firstExtractedPath.orEmpty()
                 debFile.delete()
             }
+            writeInstalledManifest(manifestFile, updatedManifest)
             onProgress(100)
             InstallResult(true, installed, filesWritten)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -463,6 +540,30 @@ object TermuxAptClient {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun readInstalledManifest(manifestFile: File): Map<String, Pair<String, String>> {
+        if (!manifestFile.isFile) return emptyMap()
+        val out = LinkedHashMap<String, Pair<String, String>>()
+        runCatching {
+            manifestFile.forEachLine(Charsets.UTF_8) { line ->
+                val parts = line.split('\t')
+                if (parts.size >= 2 && parts[0].isNotBlank()) {
+                    out[parts[0]] = parts[1] to (parts.getOrNull(2) ?: "")
+                }
+            }
+        }
+        return out
+    }
+
+    private fun writeInstalledManifest(manifestFile: File, entries: Map<String, Pair<String, String>>) {
+        runCatching {
+            manifestFile.parentFile?.mkdirs()
+            val body = entries.entries.joinToString("\n") { (name, pair) ->
+                "$name\t${pair.first}\t${pair.second}"
+            }
+            manifestFile.writeText(if (body.isEmpty()) "" else "$body\n", Charsets.UTF_8)
+        }
     }
 
     private fun hostOf(url: String): String =

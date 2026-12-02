@@ -119,24 +119,38 @@ class TermuxRuntime(context: Context) {
     }
 
     /** 生成内置 `libshell.so` (mksh) 启动配置文件，将 `java`/`proot`/`php`/`frpc` 映射到 `nativeLibraryDir`。 */
-    fun ensureShellRcFile(): File {
+    fun ensureShellRcFile(
+        preferredJavaVersion: JavaVersion? = null,
+        preferredJavaVendor: JavaVendor? = null,
+        jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk
+    ): File {
         val etcDir = File(nativeRuntimeDir, "etc").apply { mkdirs() }
         val rc = File(etcDir, "minexa.mkshrc")
         val homeDir = File(appContext.filesDir, "home").apply { mkdirs() }
         val tmpDir = File(appContext.cacheDir, "tmp").apply { mkdirs() }
         val fontConf = nativeFontConfigFile()
         val nativeLib = bundledLibDir.orEmpty()
-        val javaHomeDir = listOf(JavaVersion.Java25, JavaVersion.Java21, JavaVersion.Java17, JavaVersion.Java11)
-            .firstNotNullOfOrNull { v ->
-                jdkHome(v)?.takeIf { FclLaunchSpecBuilder.findLibJli(it) != null }
-                    ?: fclJre.takeIf { it.isInstalled(v) }?.javaBinary(v)?.parentFile?.parentFile
-            }
-        val libJli = javaHomeDir?.let { FclLaunchSpecBuilder.findLibJli(it) }
-        val extraLibs = (listOfNotNull(
-            javaHomeDir?.let { File(it, "lib").absolutePath },
-            javaHomeDir?.let { File(it, "lib/jli").takeIf(File::isDirectory)?.absolutePath },
-            javaHomeDir?.let { File(it, "lib/server").takeIf(File::isDirectory)?.absolutePath }
-        ) + nativeRuntimeLibDirs().map { it.absolutePath } + "/system/lib64").distinct().joinToString(":")
+
+        fun resolveHostJavaHome(ver: JavaVersion, vendor: JavaVendor?): Pair<File, JavaVendor>? = when (vendor) {
+            JavaVendor.Fcl -> fclJre.takeIf { it.isInstalled(ver) }
+                ?.javaBinary(ver)?.parentFile?.parentFile?.let { it to JavaVendor.Fcl }
+            JavaVendor.Termux -> jdkHome(ver)?.takeIf { FclLaunchSpecBuilder.findLibJli(it) != null }
+                ?.let { it to JavaVendor.Termux }
+            JavaVendor.Proot -> null
+            null -> jdkHome(ver)?.takeIf { FclLaunchSpecBuilder.findLibJli(it) != null }?.let { it to JavaVendor.Termux }
+                ?: fclJre.takeIf { it.isInstalled(ver) }?.javaBinary(ver)?.parentFile?.parentFile?.let { it to JavaVendor.Fcl }
+        }
+
+        val resolvedJava: Pair<File, JavaVendor>? = preferredJavaVersion
+            ?.takeIf { it != JavaVersion.Java8 }
+            ?.let { v -> resolveHostJavaHome(v, preferredJavaVendor) ?: resolveHostJavaHome(v, null) }
+            ?: listOf(JavaVersion.Java25, JavaVersion.Java21, JavaVersion.Java17, JavaVersion.Java11)
+                .firstNotNullOfOrNull { v -> resolveHostJavaHome(v, preferredJavaVendor) ?: resolveHostJavaHome(v, null) }
+
+        val javaHomeDir = resolvedJava?.first
+        val resolvedVendor = resolvedJava?.second
+        val baseRuntimeLibs = nativeRuntimeLibDirs().joinToString(":") { it.absolutePath }
+        val injectIpv6Fix = resolvedVendor != JavaVendor.Fcl && jvmFlavor == JvmFlavor.PatchedJdk
         val phpBin = phpBinaryFor(PhpVersion.Default)
         val phpIni = File(phpBin.parentFile, "php.ini")
 
@@ -152,11 +166,17 @@ class TermuxRuntime(context: Context) {
             appendLine("export PS1='\u001b[32mminexa\u001b[0m:\u001b[34m\$PWD\u001b[0m\\$ '")
             if (javaHomeDir != null && nativeLib.isNotEmpty()) {
                 appendLine("export JAVA_HOME='${javaHomeDir.absolutePath}'")
-                val ipv6Preload = ipv6FixLibPath()?.let { "LD_PRELOAD='$it' " }.orEmpty()
+                val ipv6Preload = if (injectIpv6Fix) ipv6FixLibPath()?.let { "LD_PRELOAD='$it' " }.orEmpty() else ""
                 appendLine(
-                    "java() { ${ipv6Preload}JAVA_HOME='${javaHomeDir.absolutePath}' " +
-                        (libJli?.let { "EC_LIBJLI='${it.absolutePath}' " }.orEmpty()) +
-                        "LD_LIBRARY_PATH='$extraLibs' " +
+                    "java() { " +
+                        "local _jh=\"\${JAVA_HOME:-${javaHomeDir.absolutePath}}\"; " +
+                        "local _jli=''; " +
+                        "for _cand in \"\$_jh/lib/jli/libjli.so\" \"\$_jh/lib/aarch64/jli/libjli.so\" \"\$_jh/lib/libjli.so\" \"\$_jh/jre/lib/aarch64/jli/libjli.so\"; do " +
+                        "[ -f \"\$_cand\" ] && _jli=\"\$_cand\" && break; done; " +
+                        "local _lp=\"\$_jh/lib:\$_jh/lib/jli:\$_jh/lib/server" +
+                        (if (baseRuntimeLibs.isNotEmpty()) ":$baseRuntimeLibs" else "") +
+                        ":/system/lib64\"; " +
+                        "${ipv6Preload}JAVA_HOME=\"\$_jh\" EC_LIBJLI=\"\$_jli\" LD_LIBRARY_PATH=\"\$_lp\" " +
                         "'$nativeLib/${NativeLibraryBundler.LAUNCHER_LIB}' -Djdk.lang.Process.launchMechanism=FORK \"\$@\"; }"
                 )
             }
@@ -1468,8 +1488,7 @@ class TermuxRuntime(context: Context) {
         val targets = listOf(
             listOf("etc/fonts/fonts.conf"),
             listOf("share/fonts/TTF/DejaVuSans.ttf", "usr/share/fonts/TTF/DejaVuSans.ttf"),
-            listOf("bin/frpc", "usr/bin/frpc", "data/data/com.termux/files/usr/bin/frpc"),
-            listOf("bin/proot", "usr/bin/proot")
+            listOf("var/lib/minexa-apt-installed.tsv")
         )
         var removed = 0
         targets.forEach { paths ->
@@ -1733,7 +1752,7 @@ class TermuxRuntime(context: Context) {
         // 若不校验就直接进容器，apt 只会报一句 `Unable to locate package openjdk-21-jdk`，
         // 用户看到的是「安装失败」，而不是「这个组合不成立」。
         if (vendor == JavaVendor.Proot) {
-            if (!isReady()) throw RuntimeException("Termux 环境未初始化")
+            if (!isReady()) throw RuntimeException("原生运行环境未初始化")
             val profile = distro.profileFor(version)
             if (profile == null) {
                 emitLog(
@@ -1745,7 +1764,7 @@ class TermuxRuntime(context: Context) {
             return@withContext installProotJava(profile, onProgress)
         }
         if (isProotGuestRuntime(vendor, version)) {
-            if (!isReady()) throw RuntimeException("Termux 环境未初始化")
+            if (!isReady()) throw RuntimeException("原生运行环境未初始化")
             val profile = resolveProotProfile(vendor, version)
             return@withContext installProotJava(profile, onProgress)
         }
@@ -4722,47 +4741,8 @@ class TermuxRuntime(context: Context) {
             )
         }
 
-        // 用 /system/bin/sh -c 启动 java，设置环境变量
-        // 设置 PATH 包含 jvm 的 bin 目录，确保 java 能找到其依赖（如 jlink）
-        val jvmBinDir = File(javaPath).parentFile?.absolutePath ?: "$prefix/bin"
-        // compat 路径：dpkg-deb -x 解包时 compat 符号链接被覆盖，文件实际落在此处
-        val compatUsr = "$prefix/data/data/com.termux/files/usr"
-        // jvmLibDir：从 javaPath 推导其父目录的 lib 子目录（javaPath = .../bin/java → 父=bin → 父=jvm目录 → lib）
-        val jvmLibDir = File(javaPath).parentFile?.parentFile?.let { File(it, "lib") }?.absolutePath
-            ?: "$prefix/lib/jvm/java-25-openjdk/lib"
-        // 库搜索路径。注意：这里**不再**把所有 Java 版本的 lib 目录都塞进 LD_LIBRARY_PATH。
-        // 原因：LD_LIBRARY_PATH 越长，linker 在每次 dlopen 时就要按序查找越多目录，
-        // 更重要的是可能命中「同名但属于另一个 JRE」的库，导致两份 JRE 原生库同时驻留，
-        // 白白多吃几十 MB 常驻内存。当前进程只会用一个 JRE，因此只保留它的路径。
-        //
-        // 顺序对 FCL 来源要反过来：那套 JRE 只依赖系统库（libc/libz/libdl/libm），
-        // 而 Termux 前缀里同样有 libz 等同名库，被先命中就会被换成另一份实现。
-        // 因此把它自己的 lib 放最前，Termux 的目录退到后面当兜底。
-        val libraryPath = if (javaVendor == JavaVendor.Fcl) {
-            "$jvmLibDir:$jvmLibDir/server:$prefix/lib:$compatUsr/lib:$prefix/usr/lib:/system/lib64"
-        } else {
-            "$prefix/lib:$compatUsr/lib:$prefix/usr/lib:$jvmLibDir:$jvmLibDir/server:/system/lib64"
-        }
-        val nativeAccessArg = if (javaVersion == JavaVersion.Java25) "--enable-native-access=ALL-UNNAMED " else ""
-        // JLine/JNA 会把原生库解包到 java.io.tmpdir；显式指向自己的目录，
-        // 避免落到上一个宿主 App 的 cache（实测出现过 edgecube 的路径）。
         val jvmTmpDir = serverTmpDirFor(serverDir).apply { mkdirs() }
-        // 打头先把 shell 自己的 pid 打到 stdout：随后的 `exec` 会**原地替换**这个 shell，
-        // 所以这个 pid 就是 java 进程的 pid。有了它，崩溃后才能用
-        // `logcat --pid` 精确捞出该进程的 abort message（见 captureNativeAbortIfNeeded）。
-        // 不用 java.lang.Process#pid()：Android 的 java.lang.Process 没有这个方法；
-        // 也不用反射拿 libcore 的私有 pid 字段：那属于隐藏 API，会在部分系统上直接抛异常。
-        // 服务端本体启动后自己还会走 HTTPS：Fabric/Quilt 的 launcher 在**启动时**下载
-        // vanilla server jar、Forge 首次启动补 libraries、部分插件更新自身。
-        // JDK 的 cacerts 不可用（PEM 软链 / 空库）时这些全会报
-        // `trustAnchors parameter must be non-empty` —— 2026-11 的用户崩溃就是这条，
-        // 而当时的「一键修复」只覆盖 installer，服务端启动这条路径照样崩。
-        // 这里把复检通过的并集信任库显式喂进去；不可用时为空，保持默认行为。
-        //
-        // 但**必须把「为什么没注入」写进日志**：不注入时 JVM 会退回 JDK 自带 cacerts，
-        // 而那份库恰恰可能是坏的（这正是本函数存在的理由）。过去这里成功/失败都只有
-        // 「成功才有输出」，于是「按设计没注入」与「注入分支根本没跑到」无法区分 ——
-        // 崩溃报告只能给出 `resolution=unknown`。现在两条路都有话说，且都会进会话日志。
+        val nativeAccessArg = if (javaVersion == JavaVersion.Java25) "--enable-native-access=ALL-UNNAMED " else ""
         val trustStoreArgs = if (javaVendor == JavaVendor.Termux) {
             val decision = javaTrustStoreDecision(javaVersion)
             if (decision.injected) {
@@ -4772,96 +4752,51 @@ class TermuxRuntime(context: Context) {
             }
             decision.args.joinToString(" ") { "'$it'" }
         } else ""
-        val javaCmd = "echo ${MC_PID_PROBE_PREFIX}\$\$; " +
-            "export PATH='$jvmBinDir:$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/bin/applets:$prefix/libexec:/system/bin:/system/xbin'; " +
-            "export LD_LIBRARY_PATH='$libraryPath'; " +
-            preloadEnv(jvmFlavor, javaVendor) +
-            "export FONTCONFIG_PATH='$prefix/etc/fonts'; " +
-            "export FONTCONFIG_FILE='$prefix/etc/fonts/fonts.conf'; " +
-            "export PREFIX='$prefix'; " +
-            "export HOME='$prefix/home'; " +
-            "export TMPDIR='$jvmTmpDir'; " +
-            "export JAVA_HOME='${File(javaPath).parentFile?.parent}'; " +            // Android 无 /etc/localtime，不设 TZ 时 JVM 与派生命令都会回退 UTC
-            (systemTimeZoneId()?.let { "export TZ='$it'; " } ?: "") +
-            "cd '$serverDir' && " +
-            "exec '$javaPath' $nativeAccessArg-Djava.io.tmpdir='$jvmTmpDir' -Djna.tmpdir='$jvmTmpDir' " +
-            (if (trustStoreArgs.isEmpty()) "" else "$trustStoreArgs ") +
-            baseJvmProperties(maxHeapMb) +
-            "-Xmx${maxHeapMb}m " + (launchArgs ?: "-jar $jarPath") + if (appendNogui) " nogui" else ""
 
-        val launcherBin = if (javaVendor == JavaVendor.Fcl || javaVendor == JavaVendor.Termux) {
-            FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
-        } else null
-
-        if (launcherBin != null) {
-            val hostJvmHome = if (javaVendor == JavaVendor.Termux) {
-                jdkHome(javaVersion) ?: File(javaPath).parentFile?.parentFile
-            } else {
-                File(javaPath).parentFile?.parentFile
-            } ?: throw RuntimeException("无法解析 ${javaVendor.logName} JRE 根目录: $javaPath")
-            val rawTokens = buildList {
-                if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
-                if (trustStoreArgs.isNotBlank()) {
-                    addAll(JvmArgfileExpander.splitCommandTokens(trustStoreArgs))
-                }
-                addAll(JvmArgfileExpander.splitCommandTokens(baseJvmProperties(maxHeapMb)))
-                add("-Xmx${maxHeapMb}m")
-                val tail = launchArgs ?: "-jar $jarPath"
-                addAll(JvmArgfileExpander.splitCommandTokens(tail))
-                if (appendNogui) add("nogui")
+        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
+            ?: throw RuntimeException("缺少原生 JVM 启动器 (${NativeLibraryBundler.LAUNCHER_LIB})，请重新安装应用")
+        val hostJvmHome = if (javaVendor == JavaVendor.Termux) {
+            jdkHome(javaVersion) ?: File(javaPath).parentFile?.parentFile
+        } else {
+            File(javaPath).parentFile?.parentFile
+        } ?: throw RuntimeException("无法解析 ${javaVendor.logName} JRE 根目录: $javaPath")
+        val rawTokens = buildList {
+            if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
+            if (trustStoreArgs.isNotBlank()) {
+                addAll(JvmArgfileExpander.splitCommandTokens(trustStoreArgs))
             }
-            val extraLibDirs = if (javaVendor == JavaVendor.Termux) nativeRuntimeLibDirs() else emptyList()
-            val extraEnv = if (javaVendor == JavaVendor.Termux) buildHostTermuxJvmEnv(jvmFlavor) else emptyMap()
-            val spec = FclLaunchSpecBuilder.build(
-                launcherBinary = launcherBin,
-                jvmHome = hostJvmHome,
-                nativeLibDir = bundledLibDir!!,
-                serverDir = serverDir,
-                tmpDir = jvmTmpDir,
-                jvmArgs = rawTokens,
-                baseEnv = executor.termuxEnv(),
-                timeZoneId = systemTimeZoneId(),
-                extraLibraryDirs = extraLibDirs,
-                extraEnv = extraEnv
-            )
-            val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=LibLaunch($jvmFlavor) " +
-                "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt " +
-                "LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
-            lastLaunchEnvSummary = envSummary
-            emitLog(envSummary)
-            Log.i(TAG, envSummary)
-            return launchManagedServerProcess(
-                label = if (javaVendor == JavaVendor.Fcl) "mc-fcl" else "mc-termux-native",
-                command = spec.argv,
-                env = spec.env,
-                serverDir = serverDir,
-                logFile = logFile,
-                captureNativeAbort = true,
-                onExit = onExit
-            )
+            addAll(JvmArgfileExpander.splitCommandTokens(baseJvmProperties(maxHeapMb)))
+            add("-Xmx${maxHeapMb}m")
+            val tail = launchArgs ?: "-jar $jarPath"
+            addAll(JvmArgfileExpander.splitCommandTokens(tail))
+            if (appendNogui) add("nogui")
         }
-
-        val preloads = preloadLibs(jvmFlavor, javaVendor)
-        val heapTagInjected = preloads.any { it.endsWith(HEAP_TAG_FIX_LIB) }
-        // 这一行是「134 / 堆标签」类崩溃的唯一判据来源：报告里看得见注入结果，
-        // 就不用再靠用户复现或抓 logcat 猜。写进 mineserve.log（[startMc] 命中保留规则）。
-        val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=$jvmFlavor " +
-            "java=$javaPath LD_PRELOAD=${preloads.joinToString(":").ifEmpty { "(无)" }} " +
-            "heaptagfix=${if (heapTagInjected) "已注入" else "未注入"}"
+        val extraLibDirs = if (javaVendor == JavaVendor.Termux) nativeRuntimeLibDirs() else emptyList()
+        val extraEnv = if (javaVendor == JavaVendor.Termux) buildHostTermuxJvmEnv(jvmFlavor) else emptyMap()
+        val spec = FclLaunchSpecBuilder.build(
+            launcherBinary = launcherBin,
+            jvmHome = hostJvmHome,
+            nativeLibDir = bundledLibDir!!,
+            serverDir = serverDir,
+            tmpDir = jvmTmpDir,
+            jvmArgs = rawTokens,
+            baseEnv = executor.termuxEnv(),
+            timeZoneId = systemTimeZoneId(),
+            extraLibraryDirs = extraLibDirs,
+            extraEnv = extraEnv
+        )
+        val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=LibLaunch($jvmFlavor) " +
+            "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt " +
+            "LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
         lastLaunchEnvSummary = envSummary
         emitLog(envSummary)
         Log.i(TAG, envSummary)
-
-        Log.i(TAG, "startMc command: $javaCmd")
-        assertLaunchCommandComplete(javaCmd, "startMc")
-
         return launchManagedServerProcess(
-            label = "mc",
-            command = listOf("/system/bin/sh", "-c", javaCmd),
-            env = executor.termuxEnv(),
+            label = if (javaVendor == JavaVendor.Fcl) "mc-fcl" else "mc-termux-native",
+            command = spec.argv,
+            env = spec.env,
             serverDir = serverDir,
             logFile = logFile,
-            pidProbePrefix = MC_PID_PROBE_PREFIX,
             captureNativeAbort = true,
             onExit = onExit
         )
@@ -4977,32 +4912,16 @@ class TermuxRuntime(context: Context) {
         killOrphanMcProcess(serverDir)
 
         val phpLoader = nativePhpLoader()
+            ?: throw RuntimeException("缺少原生 PHP 加载器 (${NativeLibraryBundler.PHP_LOADER_LIB})，请重新安装应用")
         val env = LinkedHashMap(executor.termuxEnv()).apply {
             put("PHPRC", phpIniPath)
             put("HOME", File(appContext.filesDir, "home").apply { mkdirs() }.absolutePath)
             put("TMPDIR", File(appContext.cacheDir, "tmp").apply { mkdirs() }.absolutePath)
         }
-        if (phpLoader != null) {
-            Log.i(TAG, "startPhp via libphploader.so: $phpBinaryPath ${File(pharPath).name}")
-            return launchManagedServerProcess(
-                label = "php-native",
-                command = listOf(phpLoader.absolutePath, phpBinaryPath, File(pharPath).name, "--no-wizard"),
-                env = env,
-                serverDir = serverDir,
-                logFile = logFile,
-                onExit = onExit
-            )
-        }
-        val compatUsr = "$prefix/data/data/com.termux/files/usr"
-        val phpCmd = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:/system/bin:/system/xbin'; " +
-            "export HOME='$prefix/home'; " +
-            "export TMPDIR='$prefix/tmp'; " +
-            "cd '$serverDir' && exec '$phpBinaryPath' '${File(pharPath).name}' --no-wizard"
-
-        Log.i(TAG, "startPhp command: $phpCmd")
+        Log.i(TAG, "startPhp via libphploader.so: $phpBinaryPath ${File(pharPath).name}")
         return launchManagedServerProcess(
-            label = "php",
-            command = listOf("/system/bin/sh", "-c", phpCmd),
+            label = "php-native",
+            command = listOf(phpLoader.absolutePath, phpBinaryPath, File(pharPath).name, "--no-wizard"),
             env = env,
             serverDir = serverDir,
             logFile = logFile,
@@ -5574,9 +5493,10 @@ class TermuxRuntime(context: Context) {
         dirName: String,
         onExit: (Int) -> Unit,
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk,
-        javaVendor: JavaVendor = JavaVendor.Termux
+        javaVendor: JavaVendor = JavaVendor.Termux,
+        javaVersion: JavaVersion? = null
     ): Process = withLaunchLock {
-        startMcCustomImpl(command, dirName, onExit, jvmFlavor, javaVendor)
+        startMcCustomImpl(command, dirName, onExit, jvmFlavor, javaVendor, javaVersion)
     }
 
     /** [startMcCustom] 的实际实现；由 [withLaunchLock] 持锁调用。 */
@@ -5585,45 +5505,33 @@ class TermuxRuntime(context: Context) {
         dirName: String,
         onExit: (Int) -> Unit,
         jvmFlavor: JvmFlavor,
-        javaVendor: JavaVendor
+        javaVendor: JavaVendor,
+        javaVersion: JavaVersion?
     ): Process {
-        Log.i(TAG, "startMcCustom: command=$command dirName=$dirName vendor=$javaVendor")
+        Log.i(TAG, "startMcCustom: command=$command dirName=$dirName vendor=$javaVendor version=$javaVersion")
 
         reuseLiveMcProcess(dirName)?.let { return it }
 
-        val prefix = installer.rootDir.absolutePath
         val serverDir = serverDirFor(dirName)
         val logFile = prepareMcLogFile(serverDir)
 
         killOrphanMcProcess(serverDir)
 
-        val rcFile = runCatching { ensureShellRcFile() }.getOrNull()
+        val rcFile = runCatching { ensureShellRcFile(javaVersion, javaVendor, jvmFlavor) }.getOrNull()
         val nativeShell = nativeShellBinary()
-        val compatUsr = "$prefix/data/data/com.termux/files/usr"
-        val customCmd = if (nativeShell != null && rcFile != null) {
+            ?: File("/system/bin/sh")
+        val customCmd = if (rcFile != null) {
             listOf(
                 nativeShell.absolutePath,
                 "-c",
                 ". ${shellQuote(rcFile.absolutePath)}; cd '$serverDir' && $command"
             )
         } else {
-            val fullCmd = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/libexec:/system/bin:/system/xbin'; " +
-                "export LD_LIBRARY_PATH='$prefix/lib:$compatUsr/lib:$prefix/usr/lib:/system/lib64'; " +
-                preloadEnv(jvmFlavor, javaVendor) +
-                "export FONTCONFIG_PATH='$prefix/etc/fonts'; " +
-                "export FONTCONFIG_FILE='$prefix/etc/fonts/fonts.conf'; " +
-                "export PREFIX='$prefix'; " +
-                "export HOME='$prefix/home'; " +
-                "export TMPDIR='$prefix/tmp'; " +
+            listOf(
+                nativeShell.absolutePath,
+                "-c",
                 "cd '$serverDir' && $command"
-            Log.i(TAG, "startMcCustom full command: $fullCmd")
-            assertLaunchCommandComplete(
-                fullCmd,
-                "startMcCustom",
-                requireExecPrefix = false,
-                requireLauncherMarker = false
             )
-            listOf("/system/bin/sh", "-c", fullCmd)
         }
         emitLog("[startMc] 自定义启动命令: $command")
         return launchManagedServerProcess(
@@ -6285,63 +6193,17 @@ class TermuxRuntime(context: Context) {
             val ordered = if (version != null) listOf(version) else JavaVendor.Fcl.versions.reversed()
             return ordered.firstOrNull { fclJre.isInstalled(it) }?.let { fclJre.javaBinary(it).absolutePath }
         }
-        // PRoot 来源的 java **不在宿主文件系统上**有可执行路径：它是 rootfs 里的
-        // `/usr/lib/jvm/.../bin/java`，只能经 proot 进入容器执行。
-        // 因此这里必须显式返回 null，而不是往下走去扫宿主候选路径 ——
-        // 否则会命中一个「碰巧装过的 Termux JDK」，让宿主链路被无声启用，
-        // 进而出现「选了 PRoot 却按宿主 JVM 跑」这种极难察觉的行为错位。
         if (vendor == JavaVendor.Proot) return null
-        if (version != null) {
-            return javaCandidates(version).firstOrNull { dir ->
+        val ordered = if (version != null) listOf(version) else JavaVersion.values().sortedByDescending { it.ordinal }
+        for (v in ordered) {
+            val found = javaCandidates(v).firstOrNull { dir ->
                 val root = File(dir)
-                FclLaunchSpecBuilder.findLibJli(root) != null || File(root, "bin/java").exists()
-            }?.let { "$it/bin/java" }
-        }
-        // 候选路径列表（含 compat 目录下的实际路径）
-        val candidates = buildList {
-            add("$prefix/bin/java")
-            JavaVersion.values().sortedByDescending { it.ordinal }.forEach { supportedVersion ->
-                addAll(javaCandidates(supportedVersion).map { "$it/bin/java" })
+                FclLaunchSpecBuilder.findLibJli(root) != null || File(root, "bin/java").isFile
             }
-            // 兼容旧环境中曾安装的 Java 21。
-            add("$prefix/lib/jvm/java-21-openjdk/bin/java")
-            add("$prefix/data/data/com.termux/files/usr/lib/jvm/java-21-openjdk/bin/java")
-            add("/system/bin/java")
+            if (found != null) return "$found/bin/java"
         }
-        for (path in candidates) {
-            val f = File(path)
-            if (f.exists() && f.canExecute()) {
-                Log.i(TAG, "resolveJavaPath: found at $path")
-                return path
-            }
-            if (f.exists()) {
-                Log.w(TAG, "resolveJavaPath: $path exists but not executable")
-            }
-        }
-
-        // 通过 find 命令在整个 $PREFIX 下查找 java
-        try {
-            val pb = ProcessBuilder("/system/bin/sh", "-c",
-                "find '$prefix' -name 'java' -type f 2>/dev/null | head -5")
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            proc.waitFor()
-            Log.i(TAG, "resolveJavaPath: find result = '$out'")
-            if (out.isNotEmpty()) {
-                val firstPath = out.lineSequence().firstOrNull { it.isNotEmpty() } ?: ""
-                if (firstPath.isNotEmpty() && File(firstPath).exists()) {
-                    return firstPath
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "resolveJavaPath: find failed: ${e.message}")
-        }
-
-        // 兜底：返回 "java"，让 shell 报错
-        Log.w(TAG, "resolveJavaPath: java not found in any candidate path, fallback to 'java'")
-        emitLog("[startMc] 错误: java 未找到，请检查 openjdk-17 是否已安装")
-        return candidates.firstOrNull { File(it).exists() && File(it).canExecute() }
+        emitLog("[startMc] 错误: 未找到 ${version?.displayName ?: "OpenJDK"} 安装目录")
+        return null
     }
 
     /**

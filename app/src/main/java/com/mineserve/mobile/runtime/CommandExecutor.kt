@@ -56,6 +56,49 @@ class CommandExecutor(
             .getOrDefault(false)
     }
 
+    private fun buildEnvMap(): LinkedHashMap<String, String> {
+        val homeRoot = installer.rootDir
+        val prefix = homeRoot.absolutePath
+        val filesRoot = homeRoot.parentFile ?: homeRoot
+        val nativeRuntime = File(filesRoot, "native-runtime")
+        val effectivePrefix = if (nativeRuntime.isDirectory) nativeRuntime.absolutePath else prefix
+        val fontConf = File(nativeRuntime, "etc/fonts/fonts.conf").takeIf { it.isFile }
+            ?: File(homeRoot, "etc/fonts/fonts.conf")
+        val tmpDir = File(filesRoot, "cache/tmp").apply { mkdirs() }.absolutePath
+        val libPath = buildList {
+            if (nativeRuntime.isDirectory) {
+                add("${nativeRuntime.absolutePath}/lib")
+                add("${nativeRuntime.absolutePath}/usr/lib")
+            }
+            add("$prefix/lib")
+            add("$prefix/usr/lib")
+            extraLibraryDir?.let { add(it) }
+            add("/system/lib64")
+        }.distinct().joinToString(":")
+        val pathDirs = buildList {
+            if (nativeRuntime.isDirectory) {
+                add("${nativeRuntime.absolutePath}/bin")
+                add("${nativeRuntime.absolutePath}/usr/bin")
+            }
+            add("$prefix/bin")
+            add("$prefix/usr/bin")
+            add("/system/bin")
+            add("/system/xbin")
+        }.distinct().joinToString(":")
+        return linkedMapOf(
+            "HOME" to "$prefix/home",
+            "PATH" to pathDirs,
+            "TMPDIR" to tmpDir,
+            "LD_LIBRARY_PATH" to libPath,
+            "FONTCONFIG_PATH" to (fontConf.parentFile?.absolutePath ?: "$effectivePrefix/etc/fonts"),
+            "FONTCONFIG_FILE" to fontConf.absolutePath,
+            "PREFIX" to effectivePrefix,
+            "TERM" to "xterm-256color",
+            "LANG" to "en_US.UTF-8",
+            "COLORTERM" to "true"
+        )
+    }
+
     /** 构建命令执行参数：优先直连 nativeLibraryDir 二进制或原生 libshell.so，摆脱 app_data_file 执行限制 */
     private fun buildExecCommand(command: List<String>): List<String> {
         val first = command.firstOrNull()
@@ -64,34 +107,16 @@ class CommandExecutor(
         }
         val nativeShell = nativeShellBinary()
         val sh = nativeShell?.absolutePath ?: "/system/bin/sh"
-        val prefix = installer.rootDir.absolutePath
+        val envMap = buildEnvMap()
         val nativeRuntime = File(installer.rootDir.parentFile, "native-runtime")
-        val compatUsr = "$prefix/data/data/com.termux/files/usr"
-        val compatUsrLib = "$compatUsr/lib"
-        val bundledLib = extraLibraryDir
-        val libPath = buildList {
-            if (nativeRuntime.isDirectory) {
-                add("${nativeRuntime.absolutePath}/lib")
-                add("${nativeRuntime.absolutePath}/usr/lib")
-            }
-            add("$prefix/lib")
-            add(compatUsrLib)
-            add("$prefix/usr/lib")
-            bundledLib?.let { add(it) }
-            add("/system/lib64")
-        }.distinct().joinToString(":")
-        val fontConf = File(nativeRuntime, "etc/fonts/fonts.conf").takeIf { it.isFile }
-            ?: File(prefix, "etc/fonts/fonts.conf")
         val rcFile = File(nativeRuntime, "etc/minexa.mkshrc").takeIf { it.isFile }
         val rcPrefix = if (nativeShell != null && rcFile != null) ". ${shellQuote(rcFile.absolutePath)}; " else ""
-        val envSetup = "export PATH='$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/bin/applets:$prefix/libexec:/system/bin:/system/xbin'; " +
-            "export LD_LIBRARY_PATH='$libPath'; " +
-            "export FONTCONFIG_PATH='${fontConf.parentFile?.absolutePath ?: "$prefix/etc/fonts"}'; " +
-            "export FONTCONFIG_FILE='${fontConf.absolutePath}'; " +
-            "export PREFIX='${if (nativeRuntime.isDirectory) nativeRuntime.absolutePath else prefix}'; " +
-            "export HOME='$prefix/home'; " +
-            "export TMPDIR='${File(installer.rootDir.parentFile, "cache/tmp").apply { mkdirs() }.absolutePath}'; " +
-            rcPrefix
+        val envSetup = buildString {
+            listOf("PATH", "LD_LIBRARY_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "PREFIX", "HOME", "TMPDIR").forEach { key ->
+                envMap[key]?.let { value -> append("export ").append(key).append('=').append(shellQuote(value)).append("; ") }
+            }
+            append(rcPrefix)
+        }
         val cmdStr = command.joinToString(" ") { arg ->
             if (isSafeShellWord(arg)) arg else shellQuote(arg)
         }
@@ -116,47 +141,8 @@ class CommandExecutor(
     private fun isSafeShellWord(arg: String): Boolean =
         arg.isNotEmpty() && arg.all { it.isLetterOrDigit() || it in "_-./:=+@%," }
 
-    /** Termux 环境变量 */
-    fun termuxEnv(): Map<String, String> {
-        val prefix = installer.rootDir.absolutePath
-        val caBundle = "$prefix/etc/ssl/certs/ca-certificates.crt"
-        // compat 路径：dpkg-deb -x 解包时 compat 符号链接被覆盖，库实际落在 usr/lib/
-        // 必须加入 LD_LIBRARY_PATH，否则 proot 找不到 libtalloc.so.2
-        val compatUsr = "$prefix/data/data/com.termux/files/usr"
-        val compatUsrLib = "$compatUsr/lib"
-        // Termux rootfs 的共享库标准位置为 $PREFIX/usr/lib（bash 依赖的 readline/ncurses
-        // 等都在这里）；仅靠 $prefix/lib 会导致这些命令启动失败（退出码 126）。
-        // 顺序：$prefix/lib → compat 实际落点 → Termux 标准 usr/lib → 系统库
-        val libPath = listOfNotNull(
-            "$prefix/lib",
-            compatUsrLib,
-            "$prefix/usr/lib",
-            extraLibraryDir,
-            "/system/lib64"
-        ).joinToString(":")
-        return mapOf(
-            "HOME" to "$prefix/home",
-            "PATH" to "$prefix/bin:$prefix/usr/bin:$compatUsr/bin:$prefix/bin/applets:$prefix/libexec:/system/bin:/system/xbin",
-            "TMPDIR" to "$prefix/tmp",
-            "LD_LIBRARY_PATH" to libPath,
-            "FONTCONFIG_PATH" to "$prefix/etc/fonts",
-            "FONTCONFIG_FILE" to "$prefix/etc/fonts/fonts.conf",
-            "PREFIX" to "$prefix",
-            "TERM" to "xterm-256color",
-            "LANG" to "en_US.UTF-8",
-            "COLORTERM" to "true",
-            "APT_CONFIG" to "$prefix/etc/apt/apt.conf",
-            "DPKG_ADMINDIR" to "$prefix/var/lib/dpkg",
-            "DPKG_CONFIGDIR" to "$prefix/etc/dpkg/dpkg.cfg.d",
-            "DEBIAN_FRONTEND" to "noninteractive",
-            // SSL 证书：让 apt 的 https 方法驱动、curl、wget 等能找到 CA 证书
-            "SSL_CERT_FILE" to caBundle,
-            "CURL_CA_BUNDLE" to caBundle,
-            "REQUESTS_CA_BUNDLE" to caBundle,
-            "SSL_CERT_DIR" to "$prefix/etc/ssl/certs",
-            "GIT_SSL_CAINFO" to caBundle
-        )
-    }
+    /** 运行时环境变量 */
+    fun termuxEnv(): Map<String, String> = buildEnvMap()
 
     /** 一次性命令，阻塞等待完成 */
     fun execOnce(vararg command: String, env: Map<String, String> = emptyMap()): Int {

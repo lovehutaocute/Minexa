@@ -87,6 +87,31 @@ class TermuxAptClientTest {
     }
 
     @Test
+    fun buildIndexSelectsHighestDebianVersion() {
+        val multi = """
+            Package: openjdk-17
+            Version: 17.0.9-1
+            Filename: pool/main/o/openjdk-17/old.deb
+            Size: 100
+
+            Package: openjdk-17
+            Version: 17.0.21-2
+            Filename: pool/main/o/openjdk-17/new.deb
+            Size: 200
+
+            Package: openjdk-17
+            Version: 17.0.21~rc1-1
+            Filename: pool/main/o/openjdk-17/rc.deb
+            Size: 150
+        """.trimIndent()
+        val parsed = TermuxAptClient.parsePackages(multi, "https://example.org")
+        val idx = TermuxAptClient.buildIndex(parsed)
+        assertEquals("17.0.21-2", idx.find("openjdk-17")?.version)
+        assertTrue(TermuxAptClient.compareDebianVersions("17.0.21-2", "17.0.21~rc1-1") > 0)
+        assertTrue(TermuxAptClient.compareDebianVersions("1:1.0", "99.0") > 0)
+    }
+
+    @Test
     fun writeNativeFontConfigCreatesSystemFontDirs() {
         val tempRoot = kotlin.io.path.createTempDirectory("fonts-test").toFile()
         try {

@@ -33,7 +33,8 @@ object DebArchiveExtractor {
     data class ExtractStats(
         val filesWritten: Int,
         val linksCreated: Int,
-        val sharedLibs: List<File>
+        val sharedLibs: List<File>,
+        val firstExtractedPath: String? = null
     )
 
     /**
@@ -96,6 +97,7 @@ object DebArchiveExtractor {
         val canonicalRoot = targetRoot.canonicalFile
         var sawData = false
         var filesWritten = 0
+        var firstExtractedPath: String? = null
         val sharedLibs = ArrayList<File>()
         // (linkFile, rawTargetInTar)
         val pendingSymlinks = ArrayList<Pair<File, String>>()
@@ -129,6 +131,7 @@ object DebArchiveExtractor {
                                     if (dest.exists()) dest.delete()
                                     copyExact(tar, dest, entry.size)
                                     filesWritten++
+                                    if (firstExtractedPath == null) firstExtractedPath = rel
                                     val isSharedLib = isSharedLibraryName(dest.name)
                                     val mode = when {
                                         isSharedLib && readOnlySharedLibs -> 0b100_100_100 // 0444
@@ -152,17 +155,31 @@ object DebArchiveExtractor {
         if (!sawData) throw IOException("${deb.name} 中未找到 data.tar*")
 
         var linksCreated = 0
-        for ((linkFile, rawTarget) in pendingSymlinks) {
+        var remainingLinks = pendingSymlinks.map { (linkFile, rawTarget) ->
             val normalizedTarget = if (rawTarget.startsWith("/")) {
                 val stripped = normalizeRelativePath(rawTarget, stripPrefixes)
                 if (stripped.isNotEmpty()) safeResolve(canonicalRoot, stripped).absolutePath else rawTarget
             } else {
                 rawTarget
             }
-            if (createSymlinkOrCopy(linkFile, normalizedTarget, canonicalRoot, readOnlySharedLibs)) {
-                linksCreated++
-                if (isSharedLibraryName(linkFile.name)) sharedLibs.add(linkFile)
+            validateSymlinkTarget(linkFile, normalizedTarget, canonicalRoot)
+            linkFile to normalizedTarget
+        }
+        // 多轮重建以支持无序/链式软链（在禁用 symlink 而退回复制兜底的文件系统上尤为重要）
+        while (remainingLinks.isNotEmpty()) {
+            val deferred = ArrayList<Pair<File, String>>()
+            var progress = 0
+            for ((linkFile, normalizedTarget) in remainingLinks) {
+                if (createSymlinkOrCopy(linkFile, normalizedTarget, canonicalRoot, readOnlySharedLibs)) {
+                    linksCreated++
+                    progress++
+                    if (isSharedLibraryName(linkFile.name)) sharedLibs.add(linkFile)
+                } else {
+                    deferred.add(linkFile to normalizedTarget)
+                }
             }
+            if (progress == 0) break
+            remainingLinks = deferred
         }
         for ((destFile, targetRel) in pendingHardlinks) {
             val srcFile = runCatching { safeResolve(canonicalRoot, targetRel) }.getOrNull()
@@ -177,7 +194,7 @@ object DebArchiveExtractor {
             }
         }
 
-        return ExtractStats(filesWritten, linksCreated, sharedLibs)
+        return ExtractStats(filesWritten, linksCreated, sharedLibs, firstExtractedPath)
     }
 
     internal fun normalizeRelativePath(raw: String, stripPrefixes: List<String>): String {
@@ -196,12 +213,34 @@ object DebArchiveExtractor {
     }
 
     @Throws(IOException::class)
+    private fun validateSymlinkTarget(linkFile: File, linkTarget: String, canonicalRoot: File) {
+        if (linkTarget.startsWith("/system/") || linkTarget.startsWith("/apex/") || linkTarget.startsWith("/vendor/")) {
+            return
+        }
+        val rootPath = canonicalRoot.toPath().normalize()
+        val resolved = if (linkTarget.startsWith("/")) {
+            java.nio.file.Paths.get(linkTarget).normalize()
+        } else {
+            linkFile.parentFile.toPath().normalize().resolve(linkTarget).normalize()
+        }
+        // 仅允许指向包解压根目录内的软链（避免通过相对 `..` 软链在跨包解压时跳出沙盒）
+        if (!resolved.startsWith(rootPath)) {
+            throw IOException("检测到非法越界软链: ${linkFile.name} -> $linkTarget")
+        }
+    }
+
+    @Throws(IOException::class)
     private fun safeResolve(canonicalRoot: File, relPath: String): File {
-        val candidate = File(canonicalRoot, relPath).canonicalFile
-        val rootPath = canonicalRoot.path
-        val candPath = candidate.path
-        if (candPath != rootPath && !candPath.startsWith(rootPath + File.separator)) {
+        val rootPath = canonicalRoot.toPath().normalize()
+        val lexical = rootPath.resolve(relPath).normalize()
+        if (!lexical.startsWith(rootPath)) {
             throw IOException("检测到非法路径穿越条目: $relPath")
+        }
+        val candidate = File(canonicalRoot, relPath).canonicalFile
+        val rootStr = canonicalRoot.path
+        val candStr = candidate.path
+        if (candStr != rootStr && !candStr.startsWith(rootStr + File.separator)) {
+            throw IOException("检测到软链穿越根目录条目: $relPath")
         }
         return candidate
     }

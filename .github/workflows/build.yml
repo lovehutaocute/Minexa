@@ -53,7 +53,7 @@ jobs:
           fi
           echo "使用 sdkmanager: $SDKMGR"
           yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
-          "$SDKMGR" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMGR" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
       - name: Ensure Android debug keystore
         run: |
@@ -144,7 +144,7 @@ jobs:
           fi
           echo "使用 sdkmanager: $SDKMGR"
           yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
-          "$SDKMGR" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMGR" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.0.12077973"
 
       # release 包必须用维护者的固定密钥签名，否则用户无法覆盖安装已发布的版本。
       # 不要像以前那样在 runner 上 `keytool -genkeypair` 现场生成——那会把发布签名换掉。
