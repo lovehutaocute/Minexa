@@ -44,6 +44,20 @@ internal class PhpRuntimeDelegate(
         selected in installed
     }.stateIn(scope, SharingStarted.Eagerly, false)
 
+    init {
+        scope.launch {
+            isBootstrapped.collect { ready ->
+                if (ready) {
+                    _installedPhp.value = withContext(Dispatchers.IO) {
+                        termuxRuntime.installedPhpVersions()
+                    }
+                } else {
+                    _installedPhp.value = emptySet()
+                }
+            }
+        }
+    }
+
     fun refreshPhp() {
         if (!isBootstrapped.value) { _installedPhp.value = emptySet(); return }
         scope.launch(Dispatchers.IO) {

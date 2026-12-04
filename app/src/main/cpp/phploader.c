@@ -12,16 +12,25 @@
  */
 
 #include <android/log.h>
+#include <asm/unistd.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #define TAG "MinexaPhpLoader"
@@ -52,6 +61,94 @@ static int pf_to_prot(Elf64_Word flags) {
     if (flags & PF_W) prot |= PROT_WRITE;
     if (flags & PF_X) prot |= PROT_EXEC;
     return prot;
+}
+
+static inline long raw_syscall3(long nr, long a0, long a1, long a2) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a0;
+    register long x1 __asm__("x1") = a1;
+    register long x2 __asm__("x2") = a2;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2)
+                     : "memory", "cc");
+    return x0;
+}
+
+/*
+ * Android 11+ 的公共存储（/storage/emulated/0）基于 FUSE，flock(LOCK_EX|LOCK_NB)
+ * 会失败导致 PocketMine-MP 报 "Another instance (PID -1)"。
+ * 跳转静态 PHP ELF 后 TPIDR_EL0 会切换到 PHP 自己的 TLS，因此 SIGSYS 处理函数
+ * 严禁调用 Bionic 的 errno/libc 包装，仅通过 raw_syscall3(__NR_fcntl) 降级为
+ * FUSE 支持的 POSIX 字节锁（F_SETLK/F_SETLKW）。
+ */
+static void flock_sigsys_handler(int sig, siginfo_t *info, void *uctx) {
+    (void)sig;
+    if (!info || !uctx || info->si_code != SYS_SECCOMP || info->si_syscall != __NR_flock) {
+        return;
+    }
+    ucontext_t *uc = (ucontext_t *)uctx;
+    int fd = (int)uc->uc_mcontext.regs[0];
+    int op = (int)uc->uc_mcontext.regs[1];
+
+    int base_op = op & ~LOCK_NB;
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_whence = SEEK_SET;
+    fl.l_start = 0;
+    fl.l_len = 0;
+    switch (base_op) {
+        case LOCK_UN:
+            fl.l_type = F_UNLCK;
+            break;
+        case LOCK_SH:
+            fl.l_type = F_RDLCK;
+            break;
+        case LOCK_EX:
+            fl.l_type = F_WRLCK;
+            break;
+        default:
+            uc->uc_mcontext.regs[0] = (uint64_t)(-(long)EINVAL);
+            return;
+    }
+
+    int cmd = (op & LOCK_NB) ? F_SETLK : F_SETLKW;
+    long ret = raw_syscall3(__NR_fcntl, (long)fd, (long)cmd, (long)&fl);
+    if (ret == -EBADF && base_op == LOCK_EX) {
+        fl.l_type = F_RDLCK;
+        ret = raw_syscall3(__NR_fcntl, (long)fd, (long)cmd, (long)&fl);
+    }
+    if (ret == -EACCES) {
+        ret = -EAGAIN;
+    }
+    uc->uc_mcontext.regs[0] = (uint64_t)ret;
+}
+
+static void install_flock_fuse_compat(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = flock_sigsys_handler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    if (sigaction(SIGSYS, &sa, NULL) != 0) {
+        return;
+    }
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_flock, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog prog = {
+        .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+        .filter = filter,
+    };
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        return;
+    }
+    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
 }
 
 static int check_no_self_overlap(uintptr_t seg_start, uintptr_t seg_end) {
@@ -88,12 +185,51 @@ static int check_no_self_overlap(uintptr_t seg_start, uintptr_t seg_end) {
 
 extern char **environ;
 
+static int is_elf_file(const char *path) {
+    if (!path || path[0] == '\0') return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    unsigned char magic[4] = {0};
+    ssize_t n = pread(fd, magic, sizeof(magic), 0);
+    close(fd);
+    return n == 4 && memcmp(magic, ELFMAG, SELFMAG) == 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        LOGE("用法: %s <static_elf_path> [args...]", argv[0]);
+    const char *env_php = getenv("MINEXA_PHP_BIN");
+    const char *elf_path = NULL;
+    int arg_shift = 1;
+
+    if (argc >= 2 && is_elf_file(argv[1])) {
+        elf_path = argv[1];
+        arg_shift = 1;
+    } else if (env_php && env_php[0] != '\0' && is_elf_file(env_php)) {
+        // PocketMine-MP ConsoleReader 等会通过 proc_open([PHP_BINARY, "-r", ...]) 自举重入；
+        // 静态 PHP 下 PHP_BINARY 为 /proc/self/exe（即 libphploader.so），此时复用 MINEXA_PHP_BIN。
+        elf_path = env_php;
+        arg_shift = 0;
+    } else {
+        LOGE("用法: %s <static_elf_path> [args...]", argc > 0 ? argv[0] : "libphploader.so");
         return 127;
     }
-    const char *elf_path = argv[1];
+
+    char abs_elf_buf[4096];
+    const char *abs_elf = realpath(elf_path, abs_elf_buf);
+    if (abs_elf) {
+        elf_path = abs_elf;
+    }
+    setenv("MINEXA_PHP_BIN", elf_path, 1);
+
+    static char self_exe_buf[4096];
+    ssize_t self_len = readlink("/proc/self/exe", self_exe_buf, sizeof(self_exe_buf) - 1);
+    const char *php_argv0 = elf_path;
+    if (self_len > 0) {
+        self_exe_buf[self_len] = '\0';
+        php_argv0 = self_exe_buf;
+    } else if (argc > 0 && argv[0] && argv[0][0] != '\0') {
+        php_argv0 = argv[0];
+    }
+
     int fd = open(elf_path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         LOGE("打开 %s 失败: %s", elf_path, strerror(errno));
@@ -213,7 +349,9 @@ int main(int argc, char **argv) {
     // 分配 8MB 用户态主栈 + 栈底 1 页 PROT_NONE 溢出警戒页（惰性按页分配物理内存）
     int envc = 0;
     while (environ && environ[envc]) envc++;
-    int target_argc = argc - 1;
+    int forward_argc = argc - (arg_shift + 1);
+    if (forward_argc < 0) forward_argc = 0;
+    int target_argc = 1 + forward_argc;
 
     static uint8_t rand_bytes[16];
     for (size_t i = 0; i < sizeof(rand_bytes); i++) {
@@ -240,8 +378,9 @@ int main(int argc, char **argv) {
 
     size_t idx = 0;
     sp[idx++] = (uintptr_t)target_argc;
-    for (int i = 0; i < target_argc; i++) {
-        sp[idx++] = (uintptr_t)argv[i + 1];
+    sp[idx++] = (uintptr_t)php_argv0;
+    for (int i = 0; i < forward_argc; i++) {
+        sp[idx++] = (uintptr_t)argv[arg_shift + 1 + i];
     }
     sp[idx++] = 0;
     for (int i = 0; i < envc; i++) {
@@ -266,6 +405,8 @@ int main(int argc, char **argv) {
     sp[idx++] = AT_EGID;         sp[idx++] = (uintptr_t)getegid();
     sp[idx++] = AT_SECURE;       sp[idx++] = 0;
     sp[idx++] = AT_NULL;         sp[idx++] = 0;
+
+    install_flock_fuse_compat();
 
     uintptr_t entry = (uintptr_t)eh.e_entry;
     __asm__ volatile(

@@ -3143,9 +3143,11 @@ class TermuxRuntime(context: Context) {
         return 1
     }
 
-    /** 判断指定 Java 版本目录是否完整（libjli.so 或 bin/java+libjava.so 存在）。 */
+    /** 判断指定 Java 版本目录及关键共享运行时（含 `libc++_shared.so`）是否完整。 */
     private fun isJavaComplete(version: JavaVersion): Boolean {
         if (version == JavaVersion.Java8) return java8UbuntuReady()
+        val hasRuntimeCpp = nativeRuntimeLibDirs().any { File(it, "libc++_shared.so").isFile }
+        if (!hasRuntimeCpp) return false
         return javaCandidates(version).any { path ->
             val jvmDir = File(path)
             FclLaunchSpecBuilder.findLibJli(jvmDir) != null ||

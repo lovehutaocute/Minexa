@@ -54,12 +54,24 @@ class TermuxAptClientTest {
         Version: 17.0
         Filename: pool/main/p/pulseaudio/pulseaudio_17.0_aarch64.deb
         Size: 848676
+
+        Package: libc++
+        Essential: yes
+        Version: 30
+        Filename: pool/main/libc/libc++/libc++_30_aarch64.deb
+        Size: 341604
+
+        Package: libandroid-support
+        Essential: yes
+        Version: 29-1
+        Filename: pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb
+        Size: 10880
     """.trimIndent()
 
     @Test
     fun parsePackagesAndResolveHeadlessClosure() {
         val parsed = TermuxAptClient.parsePackages(samplePackages, "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main")
-        assertEquals(8, parsed.size)
+        assertEquals(10, parsed.size)
 
         val index = TermuxAptClient.buildIndex(parsed)
         assertNotNull(index.find("libz"))
@@ -70,7 +82,7 @@ class TermuxAptClientTest {
             excludedPackages = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS
         ).map { it.name }
 
-        assertTrue(headless.containsAll(listOf("openjdk-17", "ca-certificates-java", "ca-certificates", "libandroid-shmem", "zlib")))
+        assertTrue(headless.containsAll(listOf("openjdk-17", "ca-certificates-java", "ca-certificates", "libandroid-shmem", "zlib", "libc++", "libandroid-support")))
         assertFalse(headless.contains("alsa-plugins"))
         assertFalse(headless.contains("pulseaudio"))
         assertEquals("openjdk-17", headless.last())

@@ -47,6 +47,15 @@ object TermuxAptClient {
         "xorg-util-macros"
     )
 
+    /**
+     * Termux 上游将其标为 `Essential: yes`，因此像 `libandroid-spawn` 这类明确动态链接
+     * `libc++_shared.so` 的包不会在 `Depends:` 中列出它们。无 Bootstrap 模式下必须显式补齐。
+     */
+    val ESSENTIAL_RUNTIME_LIBS: List<String> = listOf(
+        "libc++",
+        "libandroid-support"
+    )
+
     data class AptPackage(
         val name: String,
         val version: String,
@@ -161,6 +170,11 @@ object TermuxAptClient {
         val result = ArrayList<AptPackage>()
         val queue = ArrayDeque<String>()
         roots.forEach { queue.add(it) }
+        ESSENTIAL_RUNTIME_LIBS.forEach { dep ->
+            if (dep !in excludedPackages && dep !in roots && index.find(dep) != null) {
+                queue.add(dep)
+            }
+        }
 
         while (queue.isNotEmpty()) {
             val req = queue.removeFirst()

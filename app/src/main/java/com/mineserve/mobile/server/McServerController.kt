@@ -2017,7 +2017,7 @@ class McServerController(
                 throw RuntimeException("${phpVersion.displayName} 运行环境下载失败，请检查网络后重试")
             }
             val phpBin = termux.phpBinaryFor(phpVersion)
-            if (!phpBin.isFile || !phpBin.canExecute()) {
+            if (!termux.isPhpInstalled(phpVersion)) {
                 throw RuntimeException("${phpVersion.displayName} 运行环境不完整，请删除 ${phpVersion.runtimeDirName} 目录后重试")
             }
             val phar = serverDir.listFiles { f -> f.isFile && f.name.endsWith(".phar", ignoreCase = true) }
