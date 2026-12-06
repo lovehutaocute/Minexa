@@ -20,6 +20,9 @@ import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -111,6 +114,7 @@ fun CrashReportDialog(
     onRepairTrustStore: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(CrashViewMode.Analysis) }
     // 从「分析/关键日志」跳到「全部日志」的目标行（0 基）
     var scrollTarget by remember { mutableStateOf<Int?>(null) }
@@ -237,7 +241,7 @@ fun CrashReportDialog(
                     Icon(Icons.Outlined.ContentCopy, stringResource(R.string.crash_copy), tint = Indigo, modifier = Modifier.size(McIcon.Item))
                 }
                 IconButton(
-                    onClick = { share(context, shareText, shareTitle) },
+                    onClick = { scope.launch { share(context, shareText, shareTitle) } },
                     modifier = Modifier.size(McIcon.Touch)
                 ) {
                     Icon(Icons.Outlined.IosShare, stringResource(R.string.crash_share_full), tint = Indigo, modifier = Modifier.size(McIcon.Item))
@@ -816,17 +820,19 @@ private fun copy(context: Context, text: String) {
  * `TransactionTooLargeException: Failure from system`（已在 v1.5.3 线上复现）。
  * 所以正文只放截断后的摘要，全量写进 cache 下的 txt，用 FileProvider 以附件形式分享。
  */
-private fun share(context: Context, text: String, title: String) {
-    val uri = runCatching {
-        val dir = java.io.File(context.cacheDir, "crash-share").apply { mkdirs() }
-        // 只留本次分享的产物，避免 cache 里堆历史日志。
-        dir.listFiles()?.forEach { it.delete() }
-        val file = java.io.File(dir, "minexa-crash-report.txt")
-        file.writeText(text)
-        androidx.core.content.FileProvider.getUriForFile(
-            context, context.packageName + ".fileprovider", file
-        )
-    }.getOrNull()
+private suspend fun share(context: Context, text: String, title: String) {
+    val uri = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = java.io.File(context.cacheDir, "crash-share").apply { mkdirs() }
+            // 只留本次分享的产物，避免 cache 里堆历史日志。
+            dir.listFiles()?.forEach { it.delete() }
+            val file = java.io.File(dir, "minexa-crash-report.txt")
+            file.writeText(text)
+            androidx.core.content.FileProvider.getUriForFile(
+                context, context.packageName + ".fileprovider", file
+            )
+        }.getOrNull()
+    }
 
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"

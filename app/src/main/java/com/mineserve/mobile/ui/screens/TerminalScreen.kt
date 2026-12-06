@@ -3,7 +3,6 @@ package com.mineserve.mobile.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.SharedPreferences
 import android.text.InputType
 import android.view.KeyCharacterMap
 import android.view.KeyEvent as AndroidKeyEvent
@@ -55,6 +54,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -151,8 +153,13 @@ fun TerminalScreen(
     onOpenEnvManager: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE) }
-    var lightTheme by remember { mutableStateOf(prefs.getBoolean(KEY_TERMINAL_LIGHT, false)) }
+    val scope = rememberCoroutineScope()
+    var lightTheme by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        lightTheme = withContext(Dispatchers.IO) {
+            context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_TERMINAL_LIGHT, false)
+        }
+    }
     // 终端页拥有独立的深/浅色背景（默认深色），进入时同步状态栏图标亮暗色，
     // 避免系统浅色模式下在深色终端顶部出现「黑底黑字」不可见的状态栏时间与信号图标。
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -179,11 +186,13 @@ fun TerminalScreen(
     ) {
         TerminalPane(
             vm = vm,
-            prefs = prefs,
             lightTheme = lightTheme,
             onLightThemeChange = { on ->
                 lightTheme = on
-                prefs.edit().putBoolean(KEY_TERMINAL_LIGHT, on).apply()
+                scope.launch(Dispatchers.IO) {
+                    context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_TERMINAL_LIGHT, on).apply()
+                }
             },
             onOpenEnvManager = onOpenEnvManager
         )
@@ -193,7 +202,6 @@ fun TerminalScreen(
 @Composable
 private fun TerminalPane(
     vm: McViewModel,
-    prefs: SharedPreferences,
     lightTheme: Boolean,
     onLightThemeChange: (Boolean) -> Unit,
     onOpenEnvManager: (Int) -> Unit
@@ -213,11 +221,16 @@ private fun TerminalPane(
     var rawFocusTick by remember { mutableIntStateOf(0) }
 
     // 全新双模式交互体验：默认在容器会话开启原始 PTY 模式，MC 会话可随时一键切换
-    var rawMode by remember(active.id, prefs) {
-        mutableStateOf(
-            if (active.type == TerminalSessionType.Container) true
-            else prefs.getBoolean(KEY_TERMINAL_RAW_MODE, false)
-        )
+    var rawMode by remember(active.id) {
+        mutableStateOf(active.type == TerminalSessionType.Container)
+    }
+    LaunchedEffect(active.id, active.type, context) {
+        if (active.type != TerminalSessionType.Container) {
+            rawMode = withContext(Dispatchers.IO) {
+                context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_TERMINAL_RAW_MODE, false)
+            }
+        }
     }
     var ctrlDown by remember { mutableStateOf(false) }
     var altDown by remember { mutableStateOf(false) }
@@ -228,7 +241,14 @@ private fun TerminalPane(
     var histPos by remember(active.id) { mutableIntStateOf(0) }
     var histStash by remember(active.id) { mutableStateOf("") }
 
-    var translateLogs by remember { mutableStateOf(prefs.getBoolean("localize", true)) }
+    var translateLogs by remember { mutableStateOf(true) }
+    LaunchedEffect(context) {
+        translateLogs = withContext(Dispatchers.IO) {
+            context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("localize", true)
+        }
+    }
+    val scope = rememberCoroutineScope()
     var showSettings by remember { mutableStateOf(false) }
     var showContainerPicker by remember { mutableStateOf(false) }
     var containerGuidanceTarget by remember { mutableStateOf<TerminalContainer?>(null) }
@@ -398,7 +418,10 @@ private fun TerminalPane(
                     val next = !rawMode
                     rawMode = next
                     if (active.type == TerminalSessionType.Minecraft) {
-                        prefs.edit().putBoolean(KEY_TERMINAL_RAW_MODE, next).apply()
+                        scope.launch(Dispatchers.IO) {
+                            context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
+                                .putBoolean(KEY_TERMINAL_RAW_MODE, next).apply()
+                        }
                     }
                     if (next) {
                         rawFocusTick++
@@ -554,7 +577,10 @@ private fun TerminalPane(
                             checked = translateLogs,
                             onCheckedChange = {
                                 translateLogs = it
-                                prefs.edit().putBoolean("localize", it).apply()
+                                scope.launch(Dispatchers.IO) {
+                                    context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
+                                        .putBoolean("localize", it).apply()
+                                }
                                 vm.setLogTranslationEnabled(it && isChineseUi)
                             }
                         )

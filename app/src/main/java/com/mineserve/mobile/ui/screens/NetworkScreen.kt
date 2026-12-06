@@ -2312,9 +2312,14 @@ private fun NetworkExtrasCard(
     val tunnelLogs = remember(consoleLines) {
         consoleLines.filter { it.contains("[tunnel]") }
     }
-    val localizeTunnelLogs = remember(context) {
-        java.util.Locale.getDefault().language == "zh" &&
-            context.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).getBoolean("localize", true)
+    val isChineseLocale = java.util.Locale.getDefault().language == "zh"
+    var localizeTunnelLogs by remember(isChineseLocale) { mutableStateOf(isChineseLocale) }
+    LaunchedEffect(context, isChineseLocale) {
+        if (isChineseLocale) {
+            localizeTunnelLogs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                context.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).getBoolean("localize", true)
+            }
+        }
     }
     val lastLogLine = remember(tunnelLogs, localizeTunnelLogs) {
         val raw = tunnelLogs.lastOrNull()?.replace("[tunnel]", "")?.trim().orEmpty()

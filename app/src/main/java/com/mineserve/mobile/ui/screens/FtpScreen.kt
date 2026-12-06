@@ -36,6 +36,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -79,18 +81,35 @@ private const val DEFAULT_PORT = 2121
 @Composable
 fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE) }
     val running by FtpServerManager.running.collectAsState()
     val lanIp by vm.lanIp.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var portText by remember { mutableStateOf(prefs.getInt(KEY_PORT, DEFAULT_PORT).toString()) }
+    var portText by remember { mutableStateOf(DEFAULT_PORT.toString()) }
     // 匿名访问默认关闭：服务端侧匿名用户不校验密码且绑定 0.0.0.0，默认开启风险过高。
     // 仍从 prefs 读取既有值，老用户已保存的设置不受影响。
-    var anonymous by remember { mutableStateOf(prefs.getBoolean(KEY_ANONYMOUS, false)) }
-    var writable by remember { mutableStateOf(prefs.getBoolean(KEY_WRITABLE, true)) }
-    var username by remember { mutableStateOf(prefs.getString(KEY_USER, "mc") ?: "mc") }
-    var password by remember { mutableStateOf(prefs.getString(KEY_PASSWORD, "") ?: "") }
+    var anonymous by remember { mutableStateOf(false) }
+    var writable by remember { mutableStateOf(true) }
+    var username by remember { mutableStateOf("mc") }
+    var password by remember { mutableStateOf("") }
+
+    LaunchedEffect(context) {
+        val loaded = withContext(Dispatchers.IO) {
+            val prefs = context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE)
+            listOf(
+                prefs.getInt(KEY_PORT, DEFAULT_PORT).toString(),
+                prefs.getBoolean(KEY_ANONYMOUS, false),
+                prefs.getBoolean(KEY_WRITABLE, true),
+                prefs.getString(KEY_USER, "mc") ?: "mc",
+                prefs.getString(KEY_PASSWORD, "") ?: ""
+            )
+        }
+        portText = loaded[0] as String
+        anonymous = loaded[1] as Boolean
+        writable = loaded[2] as Boolean
+        username = loaded[3] as String
+        password = loaded[4] as String
+    }
 
     LaunchedEffect(Unit) { vm.refreshLanIp() }
 
@@ -101,13 +120,19 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
     }
 
     fun persistSettings(p: Int) {
-        prefs.edit()
-            .putInt(KEY_PORT, p)
-            .putBoolean(KEY_ANONYMOUS, anonymous)
-            .putBoolean(KEY_WRITABLE, writable)
-            .putString(KEY_USER, username)
-            .putString(KEY_PASSWORD, password)
-            .apply()
+        val anon = anonymous
+        val canWrite = writable
+        val user = username
+        val pass = password
+        scope.launch(Dispatchers.IO) {
+            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_PORT, p)
+                .putBoolean(KEY_ANONYMOUS, anon)
+                .putBoolean(KEY_WRITABLE, canWrite)
+                .putString(KEY_USER, user)
+                .putString(KEY_PASSWORD, pass)
+                .apply()
+        }
     }
 
     fun start() {
@@ -146,10 +171,14 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
      * 逐键重启会每敲一个字符重启一次 FTP；只落盘不重启则改了密码后服务仍用旧凭据。
      */
     fun commitCredentialsAndRestart() {
-        prefs.edit()
-            .putString(KEY_USER, username)
-            .putString(KEY_PASSWORD, password)
-            .apply()
+        val user = username
+        val pass = password
+        scope.launch(Dispatchers.IO) {
+            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_USER, user)
+                .putString(KEY_PASSWORD, pass)
+                .apply()
+        }
         restartIfRunning()
     }
 
@@ -251,7 +280,10 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
                         enabled = true
                     ) {
                         anonymous = it
-                        prefs.edit().putBoolean(KEY_ANONYMOUS, it).apply()
+                        scope.launch(Dispatchers.IO) {
+                            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+                                .putBoolean(KEY_ANONYMOUS, it).apply()
+                        }
                         restartIfRunning()
                     }
                     // 开启匿名后醒目提示风险：无密码即可访问并修改服务器目录
@@ -299,7 +331,10 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
                         enabled = true
                     ) {
                         writable = it
-                        prefs.edit().putBoolean(KEY_WRITABLE, it).apply()
+                        scope.launch(Dispatchers.IO) {
+                            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+                                .putBoolean(KEY_WRITABLE, it).apply()
+                        }
                         restartIfRunning()
                     }
                     OutlinedTextField(
