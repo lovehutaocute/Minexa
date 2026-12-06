@@ -89,17 +89,14 @@ class AppearancePersistenceTest {
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val repo2 = SkinRepository(context, SkinInstaller(context), newDataStore(dsFile, scope2))
-            repo2.primeSync()
-            // primeSync 立即还原颜色与毛玻璃状态
+            // bootstrap 先异步预解析颜色与毛玻璃状态，再解码背景图与模糊图
+            repo2.bootstrap()
             assertEquals(extracted.primary, repo2.state.value.appearance.primaryColor)
             assertEquals(extracted.secondary, repo2.state.value.appearance.secondaryColor)
             assertEquals(extracted.tertiary, repo2.state.value.appearance.tertiaryColor)
             assertEquals(customSurface, repo2.state.value.appearance.surfaceColor)
             assertTrue(repo2.state.value.glassEnabled)
             assertTrue(repo2.state.value.appearance.hasCustomBackdrop)
-
-            // bootstrap / refresh 解码背景图与模糊图
-            repo2.bootstrap()
             assertNotNull("重启后背景图必须恢复", repo2.state.value.customBackdrop)
             assertNotNull("重启后毛玻璃模糊图必须恢复", repo2.state.value.customBlurredBackdrop)
 

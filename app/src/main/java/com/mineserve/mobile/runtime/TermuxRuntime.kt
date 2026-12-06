@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -3392,7 +3391,7 @@ class TermuxRuntime(context: Context) {
      * 4. 仍不行才 `apt-get --reinstall`，最后复检；
      * 5. 复检结论是「本来就好的」时不再谎报成功，而是指向真正原因。
      */
-    fun repairTrustStore(
+    suspend fun repairTrustStore(
         version: JavaVersion,
         vendor: JavaVendor = JavaVendor.Termux
     ): TrustStoreRepair {
@@ -3482,7 +3481,7 @@ class TermuxRuntime(context: Context) {
         if (jvmCheck != true) {
             note("JVM 仍读不到证书库，尝试通过原生 APT 客户端重装 ${version.packageName}")
             val cacheDir = File(nativeRuntimeDir, "var/cache/apt").apply { mkdirs() }
-            val result = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 TermuxAptClient.installPackages(
                     rootPackages = listOf(version.packageName),
                     targetDir = nativeRuntimeDir,

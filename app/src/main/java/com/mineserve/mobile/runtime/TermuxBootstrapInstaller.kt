@@ -13,11 +13,14 @@ import com.mineserve.mobile.data.FileOps
 import com.mineserve.mobile.data.MultiThreadDownloader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -145,7 +148,7 @@ class TermuxBootstrapInstaller(private val context: Context) {
         }
     }
 
-    private fun racingOrder(): List<Int> {
+    private suspend fun racingOrder(): List<Int> {
         val base = orderedMirrorIndices()
         if (base.size <= 1) return base
         val preferFirst = preferredMirror != DownloadMirror.Auto
@@ -154,19 +157,18 @@ class TermuxBootstrapInstaller(private val context: Context) {
         if (rest.isEmpty()) return base
 
         val latency = ConcurrentHashMap<Int, Long>()
-        val workers = rest.map { idx ->
-            Thread {
-                val startedAt = SystemClock.elapsedRealtime()
-                if (probeMirror(idx)) {
-                    latency[idx] = SystemClock.elapsedRealtime() - startedAt
-                }
-            }.apply {
-                isDaemon = true
-                name = "termux-probe-$idx"
-                start()
+        withTimeoutOrNull(PROBE_TIMEOUT_MS + 2_000L) {
+            coroutineScope {
+                rest.map { idx ->
+                    async(Dispatchers.IO) {
+                        val startedAt = SystemClock.elapsedRealtime()
+                        if (probeMirror(idx)) {
+                            latency[idx] = SystemClock.elapsedRealtime() - startedAt
+                        }
+                    }
+                }.awaitAll()
             }
         }
-        workers.forEach { w -> runCatching { w.join(PROBE_TIMEOUT_MS + 2_000L) } }
 
         val usableIdx = latency.entries.sortedBy { it.value }.map { it.key }
         val unusableIdx = rest.filter { !latency.containsKey(it) }
@@ -271,7 +273,7 @@ class TermuxBootstrapInstaller(private val context: Context) {
         }
     }
 
-    private fun downloadBootstrap(
+    private suspend fun downloadBootstrap(
         targetZip: File,
         arch: String,
         onProgress: (Int) -> Unit
@@ -296,21 +298,19 @@ class TermuxBootstrapInstaller(private val context: Context) {
                         activeDownloadSession = session
                         if (attempt > 0) log("$label 第 ${attempt + 1}/$DOWNLOAD_RETRIES 次重试")
                         if (DownloadPrefs.isEnabled()) {
-                            runBlocking {
-                                MultiThreadDownloader.download(
-                                    url = url,
-                                    target = targetZip,
-                                    onProgress = { downloaded, total, speedBps ->
-                                        if (total > 0) {
-                                            val pct = 10 + (38 * downloaded / total).toInt()
-                                            onProgress(pct.coerceIn(10, 48))
-                                        }
-                                        onSpeed?.invoke(downloaded, speedBps)
-                                    },
-                                    onLog = ::log,
-                                    session = session
-                                )
-                            }
+                            MultiThreadDownloader.download(
+                                url = url,
+                                target = targetZip,
+                                onProgress = { downloaded, total, speedBps ->
+                                    if (total > 0) {
+                                        val pct = 10 + (38 * downloaded / total).toInt()
+                                        onProgress(pct.coerceIn(10, 48))
+                                    }
+                                    onSpeed?.invoke(downloaded, speedBps)
+                                },
+                                onLog = ::log,
+                                session = session
+                            )
                         } else {
                             httpDownload(url, targetZip, 10..48, onProgress)
                         }
@@ -319,6 +319,8 @@ class TermuxBootstrapInstaller(private val context: Context) {
                         }
                         attemptError = null
                         break
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         attemptError = e
                     } finally {
@@ -342,6 +344,10 @@ class TermuxBootstrapInstaller(private val context: Context) {
                 }
                 _currentMirrorIndex.value = -1
                 return
+            } catch (e: CancellationException) {
+                _currentMirrorIndex.value = -1
+                targetZip.delete()
+                throw e
             } catch (e: Exception) {
                 val detail = e.message ?: e.javaClass.simpleName
                 log("$label 下载失败: $detail")

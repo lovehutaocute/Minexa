@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /** 列表里的一条主题。只带 UI 需要展示的字段，图片路径留给 UI 自己按需解码。 */
@@ -162,31 +161,7 @@ class SkinRepository(
     }
 
     /**
-     * 冷启动同步预解析：只读 DataStore + 解析 JSON，不碰 Bitmap（解码放 IO 线程）。
-     * 保证首帧即应用用户的自定义主色、卡片色、毛玻璃状态与已选主题包配色。
-     */
-    fun primeSync() {
-        runCatching {
-            val dir = installer.themesDir()
-            val prefs = runBlocking { dataStore.data.first() }
-            val stored = prefs[Key.ACTIVE]
-            val id = stored?.takeIf { SkinPack.validId(it) && File(dir, it).isDirectory } ?: ""
-            val runtime = id.takeIf { it.isNotEmpty() }
-                ?.let { SkinRuntime.load(File(dir, it), it in SkinRuntime.BUILTIN_IDS) }
-                ?: SkinRuntime.builtin()
-            _state.value = _state.value.copy(
-                activeId = id,
-                active = runtime,
-                activeAssetsReady = runtime.isPrewarmed(targetDisplayWidthPx()),
-                glassOverride = glassOf(prefs[Key.GLASS]),
-                appearance = readAppearance(prefs),
-                loading = false
-            )
-        }
-    }
-
-    /**
-     * 异步轻量预解析（与 [primeSync] 等价，但运行在调用方的 IO 协程上，不阻塞主线程）。
+     * 异步轻量预解析（运行在调用方的 IO 协程上，不阻塞主线程）。
      * 先把色彩令牌、自定义颜色与毛玻璃状态发给 UI，再继续扫描目录和解码位图。
      */
     private suspend fun primeTokensAsync() {
