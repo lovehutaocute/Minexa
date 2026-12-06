@@ -28,6 +28,7 @@ import java.net.ServerSocket
  * - 验证精简 R8/资源规则后 Apache FTPServer 可正常启停。
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(application = android.app.Application::class)
 class AndroidCompatRegressionTest {
 
     @get:Rule
