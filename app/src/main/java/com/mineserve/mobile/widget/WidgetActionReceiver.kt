@@ -3,11 +3,10 @@ package com.mineserve.mobile.widget
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.data.WidgetPreferences
 import com.mineserve.mobile.data.WidgetUpdater
 import com.mineserve.mobile.service.McForegroundService
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -34,7 +33,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         // 状态刷新只读且是组件核心功能，不纳入“允许操作按钮”开关。
         if (action == ACTION_REFRESH_STATUS) {
             val pending = goAsync()
-            CoroutineScope(Dispatchers.IO).launch {
+            McApplication.get(context).scope().launch {
                 try {
                     WidgetConsoleActions.refreshServerStatus(context)
                     WidgetUpdater.refresh(context)

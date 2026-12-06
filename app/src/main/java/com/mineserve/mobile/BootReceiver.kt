@@ -9,9 +9,6 @@ import com.mineserve.mobile.data.ScheduleManager
 import com.mineserve.mobile.data.AutomationScheduler
 import com.mineserve.mobile.data.ServerEventNotifier
 import com.mineserve.mobile.service.McForegroundService
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -35,7 +32,7 @@ class BootReceiver : BroadcastReceiver() {
 
         // 重新注册每日定时开/停服与自动化闹钟（系统重启或应用更新后闹钟会清空）
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        McApplication.get(context).scope().launch {
             try {
                 runCatching { McApplication.get(context).repository.currentConfig() }
                     .getOrNull()

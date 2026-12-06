@@ -10,8 +10,6 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.data.AutomationScheduler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -43,7 +41,7 @@ class AutomationAlarmReceiver : BroadcastReceiver() {
 
         // 冷启动路径：进程刚被唤醒，内存态尚未加载，使用 goAsync() 安全读盘并接力
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        McApplication.get(appContext).scope().launch {
             try {
                 val tasks = runCatching {
                     McApplication.get(appContext).repository.currentConfig().automationTasks

@@ -2,7 +2,7 @@ package com.mineserve.mobile.server
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,7 +69,7 @@ class StandbyPingListener(
     private var tcpServerSocket: ServerSocket? = null
     @Volatile
     private var udpSocket: DatagramSocket? = null
-    private val job = Job()
+    private val job = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.IO + job)
     private val serverGuid: Long by lazy {
         val bits = UUID.nameUUIDFromBytes(target.dirName.toByteArray(Charsets.UTF_8)).mostSignificantBits

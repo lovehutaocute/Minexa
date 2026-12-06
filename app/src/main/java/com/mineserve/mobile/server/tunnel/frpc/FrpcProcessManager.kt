@@ -94,6 +94,8 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
     private val logLock = Any()
     private val logBuffer = ArrayDeque<String>()
 
+    private val legacyLock = Any()
+
     @Volatile
     private var process: Process? = null
 
@@ -464,10 +466,13 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
         env["LANG"] = "en_US.UTF-8"
         env.putAll(extraEnv)
 
-        stopping = false
-        val p = pb.start()
-        process = p
-        currentStatus = TunnelStatus.Starting
+        val p = synchronized(legacyLock) {
+            stopping = false
+            val started = pb.start()
+            process = started
+            currentStatus = TunnelStatus.Starting
+            started
+        }
         emitLog("[frpc] 引擎 ${runtime.installedVersion ?: "(版本未知)"}，配置 ${configFile.name}")
         dispatchState(TunnelStatus.Starting, null)
 
@@ -497,7 +502,7 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
             } catch (_: InterruptedException) {
                 -1
             }
-            synchronized(this) {
+            synchronized(legacyLock) {
                 // 只在仍是当前进程时才清状态：stop() 后紧接着 start() 的新进程
                 // 不能被旧进程的退出回调误伤。
                 if (process === p) {
@@ -511,14 +516,20 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
 
     /** 优雅停止：发 SIGTERM，触发引擎内部的 GracefulClose。 */
     fun stop() {
-        stopping = true
-        process?.destroy()
+        val p = synchronized(legacyLock) {
+            stopping = true
+            process
+        }
+        p?.destroy()
     }
 
     /** 强制结束：发 SIGKILL。用于优雅停止超时后的兜底。 */
     fun forceStop() {
-        stopping = true
-        process?.destroyForcibly()
+        val p = synchronized(legacyLock) {
+            stopping = true
+            process
+        }
+        p?.destroyForcibly()
     }
 
     /**
@@ -529,7 +540,7 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
      * 短暂同时持有同一个本地端口。
      */
     fun stopAndWait(timeoutMs: Long = 3000) {
-        val p = process ?: return
+        val p = synchronized(legacyLock) { process } ?: return
         stop()
         try {
             if (!p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
@@ -543,7 +554,11 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
     }
 
     private fun stopExistingProcess() {
-        val existing = process ?: return
+        val existing = synchronized(legacyLock) {
+            val prev = process
+            process = null
+            prev
+        } ?: return
         if (existing.isAlive) {
             emitLog("[frpc] 停止上一个进程")
             existing.destroy()
@@ -553,7 +568,6 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
                 Thread.currentThread().interrupt()
             }
         }
-        process = null
     }
 
     private fun emitLog(line: String) {

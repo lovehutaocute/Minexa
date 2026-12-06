@@ -47,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.security.cert.X509Certificate
@@ -5703,8 +5704,7 @@ class TermuxRuntime(context: Context) {
      *  - [isStartCancelled] 在真正 spawn 进程之前调用，若期间用户请求过停止
      *    （或又发起了新的一次启动），本次启动即被放弃，不做任何启动动作。
      */
-    @Volatile
-    private var startGeneration: Long = 0L
+    private val startGeneration = AtomicLong(0L)
 
     /**
      * 「启动在途」窗口起点（毫秒时间戳，0 表示没有启动在进行）。
@@ -5766,7 +5766,7 @@ class TermuxRuntime(context: Context) {
     fun beginStartRequest(): Long {
         // 新一次启动同时清掉停止标记：本轮之后真实崩溃必须能被判成异常退出。
         clearUserStopRequest()
-        return ++startGeneration
+        return startGeneration.incrementAndGet()
     }
 
     /**
@@ -5775,7 +5775,7 @@ class TermuxRuntime(context: Context) {
      * @param startedAtGeneration [beginStartRequest] 返回的代际号
      */
     fun isStartCancelled(startedAtGeneration: Long): Boolean =
-        startGeneration != startedAtGeneration || lastUserStopRequestAtMs != 0L
+        startGeneration.get() != startedAtGeneration || lastUserStopRequestAtMs != 0L
 
     /**
      * 停止 MC（兼容旧调用方）：优雅停止，最多等 5 秒，超时则强制 destroy。
@@ -5894,9 +5894,10 @@ class TermuxRuntime(context: Context) {
     /** 向 MC 控制台发指令（写入 stdin） */
     fun sendCommand(line: String) {
         val cmd = if (line.startsWith("/")) line.substring(1) else line
+        val stdin = synchronized(mcProcessLock) { mcStdin }
         try {
-            mcStdin?.write("$cmd\n".toByteArray())
-            mcStdin?.flush()
+            stdin?.write("$cmd\n".toByteArray())
+            stdin?.flush()
         } catch (e: Exception) {
             Log.w(TAG, "sendCommand failed: ${e.message}")
         }
@@ -5904,8 +5905,8 @@ class TermuxRuntime(context: Context) {
 
     /** 检查 MC 进程是否存活 */
     /** 有 MC 进程在跑（不限是哪个实例）。 */
-    fun isMcRunning(): Boolean {
-        return mcProcess?.isAlive ?: false
+    fun isMcRunning(): Boolean = synchronized(mcProcessLock) {
+        mcProcess?.isAlive ?: false
     }
 
     /**
@@ -5919,16 +5920,16 @@ class TermuxRuntime(context: Context) {
      * @return 可复用的进程；null 表示需要新起一个
      * @throws IllegalStateException 另一个实例正在运行
      */
-    private fun reuseLiveMcProcess(dirName: String): Process? {
-        val proc = mcProcess ?: return null
-        if (!proc.isAlive) return null
-        val runningDir = mcServerDir ?: return proc
+    private fun reuseLiveMcProcess(dirName: String): Process? = synchronized(mcProcessLock) {
+        val proc = mcProcess ?: return@synchronized null
+        if (!proc.isAlive) return@synchronized null
+        val runningDir = mcServerDir ?: return@synchronized proc
         if (runningDir.name != dirName) {
             throw IllegalStateException(
                 "服务端「${runningDir.name}」正在运行，请先停止它再启动「$dirName」"
             )
         }
-        return proc
+        proc
     }
 
     /**
@@ -5938,9 +5939,9 @@ class TermuxRuntime(context: Context) {
      * 会把无辜的 B 一起拦掉（PNX 切换世界就是这样必然失败的），而且报错文案还会把用户
      * 引导去查存储权限。这里给出按实例判定的版本。
      */
-    fun isMcRunningIn(dirName: String): Boolean {
-        if (mcProcess?.isAlive != true) return false
-        return mcServerDir?.absolutePath?.let { serverDirFor(dirName).absolutePath == it } ?: false
+    fun isMcRunningIn(dirName: String): Boolean = synchronized(mcProcessLock) {
+        if (mcProcess?.isAlive != true) return@synchronized false
+        mcServerDir?.absolutePath?.let { serverDirFor(dirName).absolutePath == it } ?: false
     }
 
     /**

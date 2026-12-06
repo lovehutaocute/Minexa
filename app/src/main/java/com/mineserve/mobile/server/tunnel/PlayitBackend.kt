@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,8 +177,9 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
     @Volatile
     private var log: (String) -> Unit = {}
 
-    @Volatile
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val stateLock = Any()
 
     @Volatile
     private var tunnelJob: Job? = null
@@ -238,7 +238,6 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
 
         isExplicitlyStopped.set(false)
         startedAtMs = 0L
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         _state.value = TunnelState(
             status = TunnelStatus.Starting,
             statusMessage = "正在初始化 Playit.gg 代理...",
@@ -246,8 +245,11 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
         )
         log("[playit] 正在启动 Playit.gg 代理（本地端口 $localPort）...")
 
-        tunnelJob = scope.launch {
-            runPlayitLoop(bin, localPort, secret)
+        synchronized(stateLock) {
+            tunnelJob?.cancel()
+            tunnelJob = scope.launch {
+                runPlayitLoop(bin, localPort, secret)
+            }
         }
         return Result.success(Unit)
     }
@@ -258,13 +260,18 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
     }
 
     private fun stopInternal(emitStoppedState: Boolean) {
-        isExplicitlyStopped.set(true)
-        tunnelJob?.cancel()
-        tunnelJob = null
-        destroyProcessSafely(process)
-        process = null
-        runCatching { scope.cancel() }
-        startedAtMs = 0L
+        val jobToCancel: Job?
+        val procToDestroy: Process?
+        synchronized(stateLock) {
+            isExplicitlyStopped.set(true)
+            jobToCancel = tunnelJob
+            tunnelJob = null
+            procToDestroy = process
+            process = null
+            startedAtMs = 0L
+        }
+        jobToCancel?.cancel()
+        destroyProcessSafely(procToDestroy)
         if (emitStoppedState) {
             _state.value = TunnelState(
                 status = TunnelStatus.Stopped,
@@ -273,11 +280,11 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
         }
     }
 
-    private suspend fun runPlayitLoop(bin: File, localPort: Int, configuredSecret: String) {
+    private suspend fun CoroutineScope.runPlayitLoop(bin: File, localPort: Int, configuredSecret: String) {
         val configFile = secretConfigFile()
         var hasEstablishedSession = false
 
-        while (scope.isActive && !isExplicitlyStopped.get()) {
+        while (isActive && !isExplicitlyStopped.get()) {
             var apiPollJob: Job? = null
             try {
                 if (isExplicitlyStopped.get()) break
@@ -309,14 +316,25 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
                 )
 
                 val proc = pb.start()
-                process = proc
+                val abortedBeforeTrack = synchronized(stateLock) {
+                    if (isExplicitlyStopped.get()) {
+                        true
+                    } else {
+                        process = proc
+                        false
+                    }
+                }
+                if (abortedBeforeTrack) {
+                    destroyProcessSafely(proc)
+                    break
+                }
 
                 var assignedAddress: String? = null
                 var hasClaimed = configuredSecret.isNotBlank()
                 val isDataPlaneRunning = AtomicBoolean(false)
                 val diagnosticReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
-                apiPollJob = scope.launch(Dispatchers.IO) {
+                apiPollJob = launch(Dispatchers.IO) {
                     while (isActive && !isExplicitlyStopped.get()) {
                         val currentSecret = findSecretKey(configuredSecret)
                         if (currentSecret != null) {
@@ -488,7 +506,7 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
             } catch (_: CancellationException) {
                 break
             } catch (e: Exception) {
-                if (isExplicitlyStopped.get() || !scope.isActive) break
+                if (isExplicitlyStopped.get() || !isActive) break
                 val msg = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
                 if (!hasEstablishedSession) {
                     log("[playit] 启动失败: $msg")
@@ -508,11 +526,15 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
                 }
             } finally {
                 apiPollJob?.cancel()
-                destroyProcessSafely(process)
-                process = null
+                val procToDestroy = synchronized(stateLock) {
+                    val p = process
+                    process = null
+                    p
+                }
+                destroyProcessSafely(procToDestroy)
             }
 
-            if (!scope.isActive || isExplicitlyStopped.get()) break
+            if (!isActive || isExplicitlyStopped.get()) break
             delay(RETRY_DELAY_MS)
         }
     }

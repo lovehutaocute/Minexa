@@ -29,7 +29,10 @@ import com.mineserve.mobile.data.provides
 import com.mineserve.mobile.runtime.TermuxRuntime
 import com.mineserve.mobile.service.McForegroundService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -61,6 +64,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.jar.JarFile
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -633,8 +637,19 @@ class McServerController(
     /** 崩溃报告管理器：MC 进程异常退出时捕获日志生成报告 */
     private val crashReportManager = CrashReportManager(termux)
 
+    private val isInstalling = AtomicBoolean(false)
+
+    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val autoRestartLock = Any()
     @Volatile
-    private var isInstalling = false
+    private var autoRestartJob: Job? = null
+
+    private fun cancelAutoRestart() {
+        synchronized(autoRestartLock) {
+            autoRestartJob?.cancel()
+            autoRestartJob = null
+        }
+    }
 
     /** 崩溃自动重启的最大重试次数，防止无限循环 */
     private val maxRestartAttempts = 3
@@ -708,8 +723,7 @@ class McServerController(
      */
     suspend fun installDependencies(onSpeed: ((Long) -> Unit)? = null) = withContext(Dispatchers.IO) {
         // 防止并发调用（ViewModel 和 start() 可能同时调用）
-        if (isInstalling) return@withContext false
-        isInstalling = true
+        if (!isInstalling.compareAndSet(false, true)) return@withContext false
         // 监控 apt 缓存目录大小变化，计算下载速度
         val aptCacheDir = File(termux.installer.rootDir, "var/cache/apt/archives")
         var monitoring = true
@@ -756,7 +770,7 @@ class McServerController(
             monitoring = false
             monitorJob.cancel()
             onSpeed?.invoke(0L)
-            isInstalling = false
+            isInstalling.set(false)
         }
     }
 
@@ -1783,6 +1797,7 @@ class McServerController(
      *        避免把「用户此前某次停止」的历史标记当成取消依据。
      */
     suspend fun start(config: McConfig, userInitiated: Boolean = true) = withContext(Dispatchers.IO) {
+        if (userInitiated) cancelAutoRestart()
         StandbyPingManager.stopAll()
         repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
         // 记录本次启动的代际：准备阶段（可能数分钟）里用户若点了停止，
@@ -1824,12 +1839,12 @@ class McServerController(
             // 手动安装正在进行时，installDependencies() 会因为互斥直接返回 false。
             // 那不是「安装失败」，只是并发被挡了一下 —— 复用失败文案会把用户
             // 引向「再装一次」，而实际只需要等它跑完。
-            if (isInstalling) {
+            if (isInstalling.get()) {
                 throw RuntimeException("依赖正在安装中，请等待安装完成后再启动服务器")
             }
             val ok = installDependencies()
             if (!ok) {
-                if (isInstalling) {
+                if (isInstalling.get()) {
                     throw RuntimeException("依赖正在安装中，请等待安装完成后再启动服务器")
                 }
                 throw RuntimeException("依赖安装失败，请先安装依赖后再启动服务器")
@@ -2538,7 +2553,7 @@ class McServerController(
                 ServerEventNotifier.ID_STOPPED, 1
             )
             // Cover console `stop` / in-game stop / widget / scheduled exits uniformly.
-            kotlinx.coroutines.runBlocking { syncStandbyAfterStop() }
+            controllerScope.launch { syncStandbyAfterStop() }
             com.mineserve.mobile.service.AutomationEventCoordinator.onServerStopped(app)
         }
         if (abnormalExit) {
@@ -2593,19 +2608,20 @@ class McServerController(
                 termux.emitLog("[restart] 服务端异常退出，${backoffMs / 1000}s 后自动重启（第 $restartAttempts/$maxRestartAttempts 次）")
                 // 记下本次异常退出的时刻：退避窗口内用户点「停止」的话，停止标记会晚于它。
                 val exitAtMs = System.currentTimeMillis()
-                Thread {
-                    try {
-                        Thread.sleep(backoffMs)
-                        // 退避期间收到过停止请求就放弃这次重启。
-                        // 旧代码是无条件 launchMc()，而 launchMc 内部还会 clearUserStopRequest()：
-                        // 用户明确点了停止、并且已经看到"已停服"，退避到点后服务端却被重新拉起，
-                        // 停止标记也被清掉，下一轮崩溃还会再弹一次崩溃通知。
-                        val stopAt = userStopRequestedAtMs
-                        if (stopAt != 0L && stopAt >= exitAtMs) {
-                            Log.i(TAG, "退避期间收到停止请求，取消本次自动重启")
-                            termux.emitLog("[restart] 已收到停止请求，取消自动重启")
-                        } else {
-                            kotlinx.coroutines.runBlocking {
+                synchronized(autoRestartLock) {
+                    autoRestartJob?.cancel()
+                    autoRestartJob = controllerScope.launch {
+                        try {
+                            delay(backoffMs)
+                            // 退避期间收到过停止请求就放弃这次重启。
+                            // 旧代码是无条件 launchMc()，而 launchMc 内部还会 clearUserStopRequest()：
+                            // 用户明确点了停止、并且已经看到"已停服"，退避到点后服务端却被重新拉起，
+                            // 停止标记也被清掉，下一轮崩溃还会再弹一次崩溃通知。
+                            val stopAt = userStopRequestedAtMs
+                            if (stopAt != 0L && stopAt >= exitAtMs) {
+                                Log.i(TAG, "退避期间收到停止请求，取消本次自动重启")
+                                termux.emitLog("[restart] 已收到停止请求，取消自动重启")
+                            } else {
                                 // 标记本轮自动重启的起点：launchMc 内部准备阶段很长，
                                 // 期间用户点停止必须能中止（见 abortIfStartCancelled）
                                 autoRestartSinceMs = exitAtMs
@@ -2616,11 +2632,13 @@ class McServerController(
                                 }
                                 repo.updateServerState { markRunningIfAlive(it) }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e(TAG, "崩溃重启失败: ${e.message}", e)
                         }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "崩溃重启失败: ${e.message}", e)
                     }
-                }.start()
+                }
             } else {
                 Log.e(TAG, "已达到最大重试次数($maxRestartAttempts)，停止重启")
                 termux.emitLog("[restart] 已连续失败 $maxRestartAttempts 次，停止自动重启，请检查服务端配置")
@@ -2850,6 +2868,7 @@ class McServerController(
     }.getOrDefault(false)
 
     suspend fun stop() = withContext(Dispatchers.IO) {
+        cancelAutoRestart()
         // 标记由 TermuxRuntime.stopMc() 内部统一打上（见那里的说明），
         // 这里只需发出停止请求即可。
         termux.stopMc()
@@ -2872,6 +2891,7 @@ class McServerController(
      * @return true 表示服务端已退出；false 表示仍在关停中。
      */
     suspend fun stopGracefully(): Boolean = withContext(Dispatchers.IO) {
+        cancelAutoRestart()
         val stopped = termux.stopMcGraceful()
         if (stopped) {
             repo.updateServerState {
@@ -2888,6 +2908,7 @@ class McServerController(
      * 调用方（UI）必须已经拿到用户的显式确认 —— 这里不做任何二次询问。
      */
     suspend fun forceStop() = withContext(Dispatchers.IO) {
+        cancelAutoRestart()
         termux.forceStopMc()
         repo.updateServerState {
             it.copy(isRunning = false, runningSinceMs = 0L, startupPhase = StartupPhase.Idle)

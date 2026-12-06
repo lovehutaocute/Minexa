@@ -10,8 +10,6 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.data.ScheduleManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -42,7 +40,7 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
 
         // 冷启动路径：内存态尚未加载，使用 goAsync() 轻量读盘重排次日闹钟再转交执行
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        McApplication.get(appContext).scope().launch {
             try {
                 runCatching {
                     val cfg = McApplication.get(appContext).repository.currentConfig()
