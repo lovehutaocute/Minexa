@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "version": 1,
+  "updatedAt": "2026-12-05T03:43:34.295Z",
+  "enabled": true,
+  "authorMessage": "Minexa 是一款完全免费、无广告且开源的 Android Minecraft 服务端管理工具。如果它帮你省下了搭建与运维服务器的时间，欢迎自愿请作者喝杯咖啡，感谢支持！",
+  "wechat": {
+    "enabled": true,
+    "url": "wxp://f2f04KccKUDzUKecjJ9Sq2INvfq8lRiXeZsMOo-Y4Ck0ZOLaH5gwKvql5vWTfq3bj3VS"
+  },
+  "alipay": {
+    "enabled": true,
+    "url": "https://qr.alipay.com/fkx19816n1hgibs4ckzg3bb"
+  }
+}
