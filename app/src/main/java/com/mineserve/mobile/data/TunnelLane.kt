@@ -19,40 +19,47 @@ package com.mineserve.mobile.data
  * 所以「多条隧道可以同时运行」在技术上是成立的，需要的只是把
  * 「一个当前后端」拆成「每条通道一个当前后端」。
  */
-enum class TunnelLane { Frp, Stun, EasyTier }
+enum class TunnelLane { Frp, Playit, Stun, EasyTier }
 
 /**
- * 两条通道的聚合视图。
+ * 多通道的聚合视图。
  *
  * 给「只关心有没有隧道在跑」的地方用（例如概览页的历史逻辑、以及
  * `TunnelManager.state` 这个旧入口）。网络页本身不读聚合值，
- * 它分别订阅 [TunnelLane.Frp] 和 [TunnelLane.Stun]，那样两张卡才可能各自显示。
+ * 它分别订阅各通道，那样每张卡才可能各自显示。
  *
  * 规则（按优先级）：
- * 1. 谁 Running 用谁；两条都 Running 时优先 FRP（它是用户有意配置的主通道）；
+ * 1. 谁 Running 用谁；多条都 Running 时优先 FRP > Playit > STUN > EasyTier；
  * 2. 都没 Running 时，取「有动静」的那条（Failed / Starting），
  *    这样界面上能看到失败原因，而不是一片空白；
- * 3. 都没动静时给 STUN 的空状态。
+ * 3. 都没动静时给 STUN/EasyTier 的空状态。
  */
 object TunnelStateAggregator {
 
     fun aggregate(frp: TunnelState, stun: TunnelState): TunnelState =
         aggregate(frp, stun, TunnelState())
 
+    fun aggregate(frp: TunnelState, stun: TunnelState, easyTier: TunnelState): TunnelState =
+        aggregate(frp = frp, playit = TunnelState(), stun = stun, easyTier = easyTier)
+
     /**
-     * 三条通道的聚合。优先级：Frp > Stun > EasyTier。
+     * 四条通道的聚合。优先级：Frp > Playit > Stun > EasyTier。
      *
      * EasyTier 排最后是因为它面向「固定小圈子」——对外可访问性最弱的一条，
      * 聚合值主要用于"有没有路能进服务器"这类判断，不宜由它充当代表。
      */
-    fun aggregate(frp: TunnelState, stun: TunnelState, easyTier: TunnelState): TunnelState {
-        val running = listOf(frp, stun, easyTier).firstOrNull { it.status == TunnelStatus.Running }
+    fun aggregate(
+        frp: TunnelState,
+        playit: TunnelState,
+        stun: TunnelState,
+        easyTier: TunnelState
+    ): TunnelState {
+        val ordered = listOf(frp, playit, stun, easyTier)
+        val running = ordered.firstOrNull { it.status == TunnelStatus.Running }
         if (running != null) return running
-        val active = listOf(frp, stun, easyTier).firstOrNull { isActive(it.status) }
+        val active = ordered.firstOrNull { isActive(it.status) }
         if (active != null) return active
-        if (frp.status != TunnelStatus.Idle) return frp
-        if (stun.status != TunnelStatus.Idle) return stun
-        return easyTier
+        return ordered.firstOrNull { it.status != TunnelStatus.Idle } ?: easyTier
     }
 
     /** 是否处于「用户看得见动静」的状态（既没在跑、也不算彻底静默）。 */

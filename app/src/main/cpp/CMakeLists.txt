@@ -171,10 +171,11 @@ target_compile_definitions(proot_bin PRIVATE
         _GNU_SOURCE
         PROOT_UNBUNDLE_LOADER="/system/bin"
 )
-target_compile_options(proot_bin PRIVATE -fPIE -O2 -Wno-unused-parameter -Wno-sign-compare -Wno-deprecated-declarations)
-target_link_options(proot_bin PRIVATE -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384)
+target_compile_options(proot_bin PRIVATE -fPIE -O2 -ffunction-sections -fdata-sections -Wno-unused-parameter -Wno-sign-compare -Wno-deprecated-declarations)
+target_link_options(proot_bin PRIVATE -fPIE -pie -Wl,--gc-sections,-z,noexecstack,-z,max-page-size=16384)
 
-# ─── libshell.so ─── NDK 原生 mksh 交互式终端与脚本执行器（16KB 对齐） ──────
+# ─── libmksh.so ─── NDK 原生 mksh 交互式终端与脚本执行器（16KB 对齐） ────────
+# 注意：不要命名为 libshell.so，该文件名与腾讯乐固加固壳冲突，会被查壳工具误报。
 set(MKSH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mksh")
 add_executable(shell_bin
         "${MKSH_DIR}/edit.c"
@@ -198,11 +199,11 @@ add_executable(shell_bin
 set_target_properties(shell_bin PROPERTIES
         PREFIX "lib"
         SUFFIX ".so"
-        OUTPUT_NAME "shell")
+        OUTPUT_NAME "mksh")
 target_include_directories(shell_bin PRIVATE "${MKSH_DIR}")
 target_compile_definitions(shell_bin PRIVATE
         MKSH_USE_AUTOCONF_H
         MKSH_ASSUME_UTF8=1
 )
-target_compile_options(shell_bin PRIVATE -fPIE -O2 -Wno-unused-parameter -Wno-sign-compare)
-target_link_options(shell_bin PRIVATE -fPIE -pie -Wl,-z,noexecstack,-z,max-page-size=16384)
+target_compile_options(shell_bin PRIVATE -fPIE -O2 -ffunction-sections -fdata-sections -Wno-unused-parameter -Wno-sign-compare)
+target_link_options(shell_bin PRIVATE -fPIE -pie -Wl,--gc-sections,-z,noexecstack,-z,max-page-size=16384)

@@ -53,18 +53,62 @@ object TermuxAptClient {
      */
     val ESSENTIAL_RUNTIME_LIBS: List<String> = listOf(
         "libc++",
-        "libandroid-support"
+        "libandroid-support",
+        "zlib"
+    )
+
+    enum class VersionOp(val symbol: String) {
+        LT("<<"),
+        LE("<="),
+        EQ("="),
+        GE(">="),
+        GT(">>");
+
+        fun matches(actualVersion: String, requiredVersion: String): Boolean {
+            val cmp = compareDebianVersions(actualVersion, requiredVersion)
+            return when (this) {
+                LT -> cmp < 0
+                LE -> cmp <= 0
+                EQ -> cmp == 0
+                GE -> cmp >= 0
+                GT -> cmp > 0
+            }
+        }
+    }
+
+    data class VersionConstraint(
+        val op: VersionOp,
+        val version: String
+    ) {
+        override fun toString(): String = "(${op.symbol} $version)"
+    }
+
+    data class DepConstraint(
+        val name: String,
+        val constraint: VersionConstraint? = null,
+        val raw: String = name,
+        val parseError: String? = null
+    )
+
+    data class ProvidedVirtual(
+        val name: String,
+        val version: String? = null,
+        val parseError: String? = null
     )
 
     data class AptPackage(
         val name: String,
         val version: String,
-        val depends: List<List<String>>,
+        val depends: List<List<DepConstraint>>,
         val provides: List<String>,
         val filename: String,
         val size: Long,
         val sha256: String?,
-        val repoBaseUrl: String
+        val repoBaseUrl: String,
+        val providedVirtuals: List<ProvidedVirtual> = provides.map { ProvidedVirtual(it) },
+        val conflicts: List<DepConstraint> = emptyList(),
+        val breaks: List<DepConstraint> = emptyList(),
+        val replaces: Set<String> = emptySet()
     ) {
         fun downloadUrl(): String =
             repoBaseUrl.trimEnd('/') + "/" + filename.trimStart('/')
@@ -84,10 +128,14 @@ object TermuxAptClient {
 
     class AptIndex(
         val byName: Map<String, AptPackage>,
-        val providers: Map<String, List<AptPackage>>
+        val providers: Map<String, List<AptPackage>>,
+        val allVersionsByName: Map<String, List<AptPackage>> = byName.mapValues { listOf(it.value) }
     ) {
         fun find(name: String): AptPackage? =
             byName[name] ?: providers[name]?.firstOrNull()
+
+        fun allNamed(name: String): List<AptPackage> =
+            allVersionsByName[name] ?: byName[name]?.let(::listOf).orEmpty()
     }
 
     data class InstallResult(
@@ -141,7 +189,11 @@ object TermuxAptClient {
                 .filter { it.isNotBlank() }
                 .joinToString(", ")
             val depends = parseDependencyGroups(dependsRaw)
-            val provides = parsePackageNames(fields["Provides"].orEmpty())
+            val providedVirtuals = parseProvidedVirtuals(fields["Provides"].orEmpty())
+            val provides = providedVirtuals.map { it.name }
+            val conflicts = parseDependencyGroups(fields["Conflicts"].orEmpty()).flatten()
+            val breaks = parseDependencyGroups(fields["Breaks"].orEmpty()).flatten()
+            val replaces = parsePackageNames(fields["Replaces"].orEmpty()).toSet()
             val size = fields["Size"]?.toLongOrNull() ?: 0L
             val sha256 = fields["SHA256"]?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.length == 64 }
             out.add(
@@ -153,49 +205,208 @@ object TermuxAptClient {
                     filename = filename,
                     size = size,
                     sha256 = sha256,
-                    repoBaseUrl = repoBaseUrl
+                    repoBaseUrl = repoBaseUrl,
+                    providedVirtuals = providedVirtuals,
+                    conflicts = conflicts,
+                    breaks = breaks,
+                    replaces = replaces
                 )
             )
         }
         return out
     }
 
-    /** 求解从 [roots] 出发的传递依赖闭包（返回去重后的包列表，基础依赖尽量排在前面）。 */
+    /**
+     * 求解从 [roots] 出发的传递依赖闭包（返回去重后的包列表，基础依赖尽量排在前面）。
+     *
+     * 严格校验 `Depends`/`Pre-Depends` 版本约束（含虚拟包 `Provides`）与 `Conflicts`/`Breaks`：
+     * 约束无法解析、版本不满足、必需依赖缺失或存在冲突组合时直接抛出异常中止，绝不静默装错版本。
+     */
     fun resolveClosure(
         roots: List<String>,
         index: AptIndex,
         excludedPackages: Set<String> = emptySet()
     ): List<AptPackage> {
-        val visited = LinkedHashSet<String>()
+        val visited = LinkedHashMap<String, AptPackage>()
         val result = ArrayList<AptPackage>()
-        val queue = ArrayDeque<String>()
-        roots.forEach { queue.add(it) }
+        val queue = ArrayDeque<Pair<String, DepConstraint?>>()
+        roots.forEach { queue.add(it to null) }
         ESSENTIAL_RUNTIME_LIBS.forEach { dep ->
             if (dep !in excludedPackages && dep !in roots && index.find(dep) != null) {
-                queue.add(dep)
+                queue.add(dep to null)
             }
         }
 
         while (queue.isNotEmpty()) {
-            val req = queue.removeFirst()
-            if (req in excludedPackages) continue
-            val pkg = index.find(req) ?: continue
+            val (ownerLabel, dep) = queue.removeFirst()
+            val reqName = dep?.name ?: ownerLabel
+            if (reqName in excludedPackages) continue
+
+            val pkg = if (dep == null) {
+                index.find(reqName)
+                    ?: throw IllegalStateException("APT 索引中未找到包: $reqName")
+            } else {
+                val chosen = chooseSatisfyingPackage(ownerLabel, dep, index, excludedPackages)
+                    ?: continue
+                chosen
+            }
+
             if (pkg.name in excludedPackages) continue
-            if (!visited.add(pkg.name)) continue
-            result.add(pkg)
-            for (alternatives in pkg.depends) {
-                val chosen = alternatives.firstOrNull { alt ->
-                    alt !in excludedPackages && index.find(alt) != null
+            val existing = visited[pkg.name]
+            if (existing != null) {
+                if (dep != null && !packageSatisfies(existing, dep)) {
+                    throw IllegalStateException(
+                        "依赖版本冲突：$ownerLabel 需要 ${dep.raw}，但已选定 ${existing.name} (${existing.version})"
+                    )
                 }
-                if (chosen != null) {
-                    val resolvedName = index.find(chosen)?.name
-                    if (resolvedName != null && resolvedName !in visited) {
-                        queue.add(resolvedName)
-                    }
+                continue
+            }
+            visited[pkg.name] = pkg
+            result.add(pkg)
+
+            for (alternatives in pkg.depends) {
+                if (alternatives.any { it.name in excludedPackages }) {
+                    // 无头模式裁剪列表中的依赖组整组跳过，但若全组无人被排除则必须满足其一
+                    val hasNonExcluded = alternatives.any { it.name !in excludedPackages }
+                    if (!hasNonExcluded) continue
+                }
+                val invalid = alternatives.firstOrNull { it.name !in excludedPackages && it.parseError != null }
+                if (invalid != null && alternatives.none { it.name in excludedPackages }) {
+                    throw IllegalStateException("包 ${pkg.name} 存在无法解析的依赖约束: ${invalid.parseError ?: invalid.raw}")
+                }
+
+                // 若当前已有满足的已安装包，直接复用（无需再入队）
+                val alreadySatisfied = alternatives.firstOrNull { alt ->
+                    alt.name !in excludedPackages &&
+                        alt.parseError == null &&
+                        visited.values.any { installed -> packageSatisfies(installed, alt) }
+                }
+                if (alreadySatisfied != null) continue
+
+                val chosenAlt = selectBestAlternative(pkg.name, alternatives, index, excludedPackages)
+                if (chosenAlt != null) {
+                    queue.add(pkg.name to chosenAlt)
+                } else if (alternatives.none { it.name in excludedPackages }) {
+                    // 所有备选项均不可用或不满足版本约束：明确报错中止
+                    throw IllegalStateException(buildUnsatisfiedError(pkg.name, alternatives, index))
                 }
             }
         }
+
+        validateNoConflicts(result, excludedPackages)
         return result.reversed()
+    }
+
+    private fun chooseSatisfyingPackage(
+        ownerName: String,
+        dep: DepConstraint,
+        index: AptIndex,
+        excludedPackages: Set<String>
+    ): AptPackage? {
+        if (dep.parseError != null) {
+            throw IllegalStateException("包 $ownerName 存在无法解析的依赖约束: ${dep.parseError}")
+        }
+        val candidates = findSatisfyingCandidates(dep, index, excludedPackages)
+        if (candidates.isEmpty()) {
+            throw IllegalStateException(buildUnsatisfiedError(ownerName, listOf(dep), index))
+        }
+        return candidates.first()
+    }
+
+    private fun selectBestAlternative(
+        ownerName: String,
+        alternatives: List<DepConstraint>,
+        index: AptIndex,
+        excludedPackages: Set<String>
+    ): DepConstraint? {
+        for (alt in alternatives) {
+            if (alt.name in excludedPackages) continue
+            if (alt.parseError != null) {
+                throw IllegalStateException("包 $ownerName 存在无法解析的依赖约束: ${alt.parseError}")
+            }
+            if (findSatisfyingCandidates(alt, index, excludedPackages).isNotEmpty()) {
+                return alt
+            }
+        }
+        return null
+    }
+
+    private fun findSatisfyingCandidates(
+        dep: DepConstraint,
+        index: AptIndex,
+        excludedPackages: Set<String>
+    ): List<AptPackage> {
+        val realMatches = index.allNamed(dep.name)
+            .filter { it.name !in excludedPackages && packageSatisfiesDirect(it, dep) }
+        if (realMatches.isNotEmpty()) return realMatches
+
+        return index.providers[dep.name].orEmpty()
+            .filter { it.name !in excludedPackages && packageSatisfiesVirtual(it, dep) }
+            .sortedWith { a, b -> compareDebianVersions(b.version, a.version) }
+    }
+
+    private fun packageSatisfies(pkg: AptPackage, dep: DepConstraint): Boolean =
+        packageSatisfiesDirect(pkg, dep) || packageSatisfiesVirtual(pkg, dep)
+
+    private fun packageSatisfiesDirect(pkg: AptPackage, dep: DepConstraint): Boolean {
+        if (pkg.name != dep.name) return false
+        val c = dep.constraint ?: return true
+        if (pkg.version.isBlank()) return false
+        return c.op.matches(pkg.version, c.version)
+    }
+
+    private fun packageSatisfiesVirtual(pkg: AptPackage, dep: DepConstraint): Boolean {
+        val provided = pkg.providedVirtuals.filter { it.name == dep.name }
+        if (provided.isEmpty()) return false
+        val c = dep.constraint ?: return true
+        return provided.any { pv ->
+            if (pv.parseError != null) {
+                throw IllegalStateException("包 ${pkg.name} 存在无法解析的 Provides 约束: ${pv.parseError}")
+            }
+            val pvVer = pv.version ?: return@any false
+            c.op.matches(pvVer, c.version)
+        }
+    }
+
+    private fun buildUnsatisfiedError(
+        ownerName: String,
+        alternatives: List<DepConstraint>,
+        index: AptIndex
+    ): String {
+        val reqDesc = alternatives.joinToString(" | ") { it.raw }
+        val details = alternatives.joinToString("; ") { alt ->
+            val realVers = index.allNamed(alt.name).map { it.version.ifBlank { "未知版本" } }
+            val virtVers = index.providers[alt.name].orEmpty().map { prov ->
+                val pv = prov.providedVirtuals.firstOrNull { it.name == alt.name }?.version
+                if (pv != null) "${prov.name} (Provides ${alt.name}=$pv)" else "${prov.name} (Provides ${alt.name}, 无版本)"
+            }
+            val available = (realVers + virtVers)
+            if (available.isEmpty()) {
+                "${alt.name}: 索引中不存在"
+            } else {
+                "索引中 ${alt.name} 为 ${available.joinToString(", ")}"
+            }
+        }
+        return "包 $ownerName 需要 $reqDesc，但无法满足（$details）"
+    }
+
+    private fun validateNoConflicts(closure: List<AptPackage>, excludedPackages: Set<String>) {
+        for (pkg in closure) {
+            for (conflict in pkg.conflicts + pkg.breaks) {
+                if (conflict.name in excludedPackages) continue
+                if (conflict.parseError != null) {
+                    throw IllegalStateException("包 ${pkg.name} 存在无法解析的 Conflicts/Breaks 约束: ${conflict.parseError}")
+                }
+                val hitting = closure.firstOrNull { other ->
+                    other.name != pkg.name && packageSatisfies(other, conflict)
+                }
+                if (hitting != null) {
+                    throw IllegalStateException(
+                        "依赖冲突：${pkg.name} (${pkg.version}) 与 ${hitting.name} (${hitting.version}) 冲突（规则：${conflict.raw}）"
+                    )
+                }
+            }
+        }
     }
 
     /** 加载并合并主仓库与（可选）TUR 仓库索引。 */
@@ -243,8 +454,10 @@ object TermuxAptClient {
 
     internal fun buildIndex(packages: List<AptPackage>): AptIndex {
         val byName = LinkedHashMap<String, AptPackage>(packages.size)
+        val allByName = HashMap<String, MutableList<AptPackage>>()
         val providers = HashMap<String, MutableList<AptPackage>>()
         for (p in packages) {
+            allByName.getOrPut(p.name) { ArrayList(1) }.add(p)
             val prev = byName[p.name]
             if (prev == null || compareDebianVersions(p.version, prev.version) > 0) {
                 byName[p.name] = p
@@ -253,7 +466,10 @@ object TermuxAptClient {
                 providers.getOrPut(v) { ArrayList(2) }.add(p)
             }
         }
-        return AptIndex(byName, providers)
+        val sortedAllByName = allByName.mapValues { (_, list) ->
+            if (list.size <= 1) list else list.sortedWith { a, b -> compareDebianVersions(b.version, a.version) }
+        }
+        return AptIndex(byName, providers, sortedAllByName)
     }
 
     /** 标准 Debian/dpkg 版本号比较（支持 epoch `:`、`~` 优先于末尾、数字段数值比较）。 */
@@ -345,9 +561,10 @@ object TermuxAptClient {
         val closure = fullClosure.filter { pkg ->
             if (forceRefreshIndex || !skipInstalledDeps || pkg.name in rootSet) return@filter true
             val entry = recorded[pkg.name] ?: return@filter true
-            val (ver, sampleRel) = entry
-            val sampleExists = sampleRel.isNotEmpty() && File(targetDir, sampleRel).exists()
-            !(ver == pkg.version && sampleExists)
+            if (entry.version != pkg.version) return@filter true
+            val sampleExists = entry.sampleRel.isNotEmpty() && File(targetDir, entry.sampleRel).exists()
+            val libsIntact = entry.sharedLibRels.all { rel -> File(targetDir, rel).let { it.isFile && it.length() > 0L } }
+            !(sampleExists && libsIntact)
         }
         val skippedCount = fullClosure.size - closure.size
         val totalBytes = closure.sumOf { maxOf(it.size, 1L) }.coerceAtLeast(1L)
@@ -428,7 +645,18 @@ object TermuxAptClient {
                 )
                 filesWritten += stats.filesWritten
                 installed.add(pkg.name)
-                updatedManifest[pkg.name] = pkg.version to stats.firstExtractedPath.orEmpty()
+                val canonicalRoot = runCatching { targetDir.canonicalFile }.getOrElse { targetDir }
+                val sharedLibRels = stats.sharedLibs.mapNotNull { libFile ->
+                    runCatching { libFile.relativeTo(canonicalRoot).path.replace('\\', '/') }
+                        .recoverCatching { libFile.relativeTo(targetDir).path.replace('\\', '/') }
+                        .getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                }.distinct()
+                updatedManifest[pkg.name] = InstalledPackageRecord(
+                    version = pkg.version,
+                    sampleRel = stats.firstExtractedPath.orEmpty(),
+                    sharedLibRels = sharedLibRels
+                )
                 debFile.delete()
             }
             writeInstalledManifest(manifestFile, updatedManifest)
@@ -522,17 +750,74 @@ object TermuxAptClient {
         }
     }.getOrNull()
 
-    private fun parseDependencyGroups(raw: String): List<List<String>> {
+    private fun parseDependencyGroups(raw: String): List<List<DepConstraint>> {
         if (raw.isBlank()) return emptyList()
         return raw.split(',').mapNotNull { group ->
             val alts = group.split('|').mapNotNull { token ->
-                val clean = token.trim()
-                    .substringBefore('(')
-                    .substringBefore(':')
-                    .trim()
-                clean.takeIf { it.isNotEmpty() }
+                val trimmed = token.trim()
+                if (trimmed.isEmpty()) null else parseDepConstraint(trimmed)
             }
             alts.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private fun parseDepConstraint(raw: String): DepConstraint {
+        val openIdx = raw.indexOf('(')
+        val closeIdx = raw.indexOf(')')
+        if (openIdx < 0 && closeIdx < 0) {
+            val name = raw.substringBefore(':').trim()
+            if (name.isEmpty()) {
+                return DepConstraint(name = raw, raw = raw, parseError = "包名为空: '$raw'")
+            }
+            return DepConstraint(name = name, raw = raw)
+        }
+        if (openIdx < 0 || closeIdx < 0 || closeIdx < openIdx) {
+            return DepConstraint(name = raw, raw = raw, parseError = "括号不匹配: '$raw'")
+        }
+        val trailing = raw.substring(closeIdx + 1).trim()
+        if (trailing.isNotEmpty()) {
+            return DepConstraint(name = raw, raw = raw, parseError = "版本约束后有多余字符: '$raw'")
+        }
+        val name = raw.substring(0, openIdx).substringBefore(':').trim()
+        if (name.isEmpty()) {
+            return DepConstraint(name = raw, raw = raw, parseError = "包名为空: '$raw'")
+        }
+        val inner = raw.substring(openIdx + 1, closeIdx).trim()
+        if (inner.isEmpty()) {
+            return DepConstraint(name = name, raw = raw, parseError = "版本约束为空: '$raw'")
+        }
+        val op = when {
+            inner.startsWith(">=") -> VersionOp.GE
+            inner.startsWith("<=") -> VersionOp.LE
+            inner.startsWith(">>") -> VersionOp.GT
+            inner.startsWith("<<") -> VersionOp.LT
+            inner.startsWith("=") -> VersionOp.EQ
+            else -> null
+        } ?: return DepConstraint(name = name, raw = raw, parseError = "不支持的比较操作符: '$raw'")
+        val opLen = op.symbol.length
+        val ver = inner.substring(opLen).trim()
+        if (ver.isEmpty() || ver.any { it.isWhitespace() }) {
+            return DepConstraint(name = name, raw = raw, parseError = "版本号无效: '$raw'")
+        }
+        return DepConstraint(name = name, constraint = VersionConstraint(op, ver), raw = raw)
+    }
+
+    private fun parseProvidedVirtuals(raw: String): List<ProvidedVirtual> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(',').mapNotNull { token ->
+            val trimmed = token.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
+            val parsed = parseDepConstraint(trimmed)
+            if (parsed.parseError != null) {
+                ProvidedVirtual(name = parsed.name, parseError = parsed.parseError)
+            } else if (parsed.constraint != null && parsed.constraint.op != VersionOp.EQ) {
+                ProvidedVirtual(
+                    name = parsed.name,
+                    parseError = "Provides 仅支持 '=' 精确版本声明: '$trimmed'"
+                )
+            } else {
+                ProvidedVirtual(name = parsed.name, version = parsed.constraint?.version)
+            }
         }
     }
 
@@ -556,25 +841,44 @@ object TermuxAptClient {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun readInstalledManifest(manifestFile: File): Map<String, Pair<String, String>> {
+    private data class InstalledPackageRecord(
+        val version: String,
+        val sampleRel: String,
+        val sharedLibRels: List<String> = emptyList()
+    )
+
+    private fun readInstalledManifest(manifestFile: File): Map<String, InstalledPackageRecord> {
         if (!manifestFile.isFile) return emptyMap()
-        val out = LinkedHashMap<String, Pair<String, String>>()
+        val out = LinkedHashMap<String, InstalledPackageRecord>()
         runCatching {
             manifestFile.forEachLine(Charsets.UTF_8) { line ->
                 val parts = line.split('\t')
                 if (parts.size >= 2 && parts[0].isNotBlank()) {
-                    out[parts[0]] = parts[1] to (parts.getOrNull(2) ?: "")
+                    val libs = parts.getOrNull(3).orEmpty()
+                        .split('|')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                    out[parts[0]] = InstalledPackageRecord(
+                        version = parts[1],
+                        sampleRel = parts.getOrNull(2).orEmpty(),
+                        sharedLibRels = libs
+                    )
                 }
             }
         }
         return out
     }
 
-    private fun writeInstalledManifest(manifestFile: File, entries: Map<String, Pair<String, String>>) {
+    private fun writeInstalledManifest(manifestFile: File, entries: Map<String, InstalledPackageRecord>) {
         runCatching {
             manifestFile.parentFile?.mkdirs()
-            val body = entries.entries.joinToString("\n") { (name, pair) ->
-                "$name\t${pair.first}\t${pair.second}"
+            val body = entries.entries.joinToString("\n") { (name, rec) ->
+                val libsCol = rec.sharedLibRels.joinToString("|")
+                if (libsCol.isEmpty()) {
+                    "$name\t${rec.version}\t${rec.sampleRel}"
+                } else {
+                    "$name\t${rec.version}\t${rec.sampleRel}\t$libsCol"
+                }
             }
             manifestFile.writeText(if (body.isEmpty()) "" else "$body\n", Charsets.UTF_8)
         }

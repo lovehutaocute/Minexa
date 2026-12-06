@@ -38,7 +38,8 @@ class BootstrapInstaller(private val context: Context) {
 
     private val readyFile: File get() = File(context.filesDir, ".bootstrap_ready")
     private val uninstalledFile: File get() = File(context.filesDir, ".native_runtime_uninstalled")
-    private val migratedFile: File get() = File(context.filesDir, ".native_runtime_migrated_v1")
+    private val legacyMigratedV1File: File get() = File(context.filesDir, ".native_runtime_migrated_v1")
+    private val migratedFile: File get() = File(context.filesDir, ".native_runtime_migrated_v2")
 
     var onLog: ((String) -> Unit)? = null
     var onSpeed: ((Long, Long) -> Unit)? = null
@@ -108,7 +109,8 @@ class BootstrapInstaller(private val context: Context) {
         onLog?.invoke(msg)
     }
 
-    fun isReady(): Boolean = readyFile.exists() && nativeRuntimeDir.isDirectory
+    fun isReady(): Boolean =
+        readyFile.exists() && nativeRuntimeDir.isDirectory && migratedFile.exists()
 
     /** 用户是否通过设置/环境管理主动执行过彻底卸载（避免下次启动立刻静默重建）。 */
     fun isExplicitlyUninstalled(): Boolean = uninstalledFile.exists()
@@ -184,6 +186,7 @@ class BootstrapInstaller(private val context: Context) {
             deleteRetry(nativeDir)
             runtimeDir.listFiles()?.forEach { deleteRetry(it) }
             File(context.filesDir, ".dpkg_finalized").delete()
+            legacyMigratedV1File.delete()
             migratedFile.delete()
         } else {
             runtimeDir.listFiles()?.forEach { runCatching { FileOps.deleteRecursively(it) } }
@@ -229,7 +232,8 @@ class BootstrapInstaller(private val context: Context) {
     private fun ensureDirectories() {
         listOf(
             nativeRuntimeDir,
-            File(nativeRuntimeDir, "usr/lib/jvm"),
+            File(nativeRuntimeDir, "lib"),
+            File(nativeRuntimeDir, "lib/jvm"),
             File(nativeRuntimeDir, "etc/fonts"),
             File(nativeRuntimeDir, "share/fonts"),
             File(nativeRuntimeDir, "tmp"),
@@ -244,30 +248,86 @@ class BootstrapInstaller(private val context: Context) {
 
     /**
      * 旧版本（依赖 Termux Bootstrap）升级到原生运行时后的一次性无损迁移：
-     * - 将已下载的 JDK（Java 11/17/21/25）和字体文件迁入 `native-runtime/`，避免用户重下；
-     * - 清理失效的 Termux rootfs 二进制与 apt/dpkg 缓存，释放存储空间；
-     * - 严格保留用户服务端数据（`home/`、`bds/`、`php-pmmp/`、`ubuntu-*-rootfs/`、`etc/resolv.conf`）。
+     * - 将已下载的 JDK（Java 11/17/21/25）迁入 `native-runtime/lib/jvm/`，避免用户重下；
+     * - 同步抢救旧 `lib/` 下的共享动态库（`libc++_shared.so`、`libandroid-spawn.so` 等）
+     *   与 TLS CA 证书到 `native-runtime/`，确保迁移后的旧 JDK 能正常动态链接；
+     * - 迁移字体文件到 `native-runtime/share/fonts/`；
+     * - 清理失效的 Termux rootfs 二进制与 apt/dpkg 缓存，同时严格保留
+     *   `home/`（存档/PHP）、`var/lib/mineserve/`（PRoot 容器/BDS/信任库）等用户数据。
      */
-    private fun migrateLegacyTermuxDataIfNeeded() {
+    internal fun migrateLegacyTermuxDataIfNeeded() {
         if (migratedFile.exists()) return
-        if (!rootDir.isDirectory) {
+        if (!rootDir.isDirectory && !File(nativeRuntimeDir, "usr/lib/jvm").isDirectory) {
             migratedFile.writeText("clean\n")
             return
         }
 
         var movedJdks = 0
+        // 包含 native-runtime/usr/lib/jvm：挽救曾运行过 v1 迁移而被放错目录的旧版 JDK
         val legacyJvmRoots = listOf(
+            File(nativeRuntimeDir, "usr/lib/jvm"),
             File(rootDir, "usr/lib/jvm"),
             File(rootDir, "lib/jvm"),
             File(rootDir, "data/data/com.termux/files/usr/lib/jvm")
         )
-        val targetJvmRoot = File(nativeRuntimeDir, "usr/lib/jvm").apply { mkdirs() }
+        val targetJvmRoot = File(nativeRuntimeDir, "lib/jvm").apply { mkdirs() }
         for (srcRoot in legacyJvmRoots) {
             if (!FileOps.existsNoFollow(srcRoot) || !srcRoot.isDirectory) continue
             srcRoot.listFiles().orEmpty().filter { it.isDirectory }.forEach { entry ->
                 val dst = File(targetJvmRoot, entry.name)
                 if (!dst.exists() && moveDirOrCopy(entry, dst)) {
                     movedJdks++
+                }
+            }
+        }
+        val wrongNativeUsrDir = File(nativeRuntimeDir, "usr")
+        if (wrongNativeUsrDir.isDirectory && File(wrongNativeUsrDir, "lib/jvm").listFiles().isNullOrEmpty()) {
+            runCatching { FileOps.deleteRecursively(wrongNativeUsrDir) }
+        }
+
+        // 迁移旧版 JDK 依赖的共享动态库（如 libc++_shared.so / libandroid-spawn.so / libz.so）
+        val legacyLibRoots = listOf(
+            File(rootDir, "lib"),
+            File(rootDir, "usr/lib"),
+            File(rootDir, "data/data/com.termux/files/usr/lib")
+        )
+        val targetLibDir = File(nativeRuntimeDir, "lib").apply { mkdirs() }
+        var movedLibs = 0
+        for (srcLibDir in legacyLibRoots) {
+            if (!FileOps.existsNoFollow(srcLibDir) || !srcLibDir.isDirectory) continue
+            srcLibDir.listFiles().orEmpty().forEach { entry ->
+                val name = entry.name
+                val isSharedLib = name.endsWith(".so") || name.contains(".so.")
+                if (!isSharedLib) return@forEach
+                val resolved = runCatching { entry.canonicalFile }.getOrNull() ?: return@forEach
+                if (!resolved.isFile) return@forEach
+                val dst = File(targetLibDir, name)
+                if (!FileOps.existsNoFollow(dst)) {
+                    val copied = runCatching {
+                        resolved.copyTo(dst, overwrite = false)
+                        dst.setReadOnly()
+                        runCatching { android.system.Os.chmod(dst.absolutePath, 0b100_100_100) }
+                        true
+                    }.getOrDefault(false)
+                    if (copied) movedLibs++
+                }
+            }
+        }
+
+        // 迁移 TLS/SSL 证书目录（避免旧 JDK 访问 HTTPS 时找不到根证书）
+        val legacyEtcRoots = listOf(
+            File(rootDir, "etc"),
+            File(rootDir, "usr/etc"),
+            File(rootDir, "data/data/com.termux/files/usr/etc")
+        )
+        val targetEtcDir = File(nativeRuntimeDir, "etc").apply { mkdirs() }
+        for (srcEtc in legacyEtcRoots) {
+            if (!FileOps.existsNoFollow(srcEtc) || !srcEtc.isDirectory) continue
+            for (sub in listOf("tls", "ssl", "ca-certificates")) {
+                val srcSub = File(srcEtc, sub)
+                val dstSub = File(targetEtcDir, sub)
+                if (FileOps.existsNoFollow(srcSub) && srcSub.isDirectory && !dstSub.exists()) {
+                    moveDirOrCopy(srcSub, dstSub)
                 }
             }
         }
@@ -287,10 +347,12 @@ class BootstrapInstaller(private val context: Context) {
             }
         }
 
-        // 清理已废弃的 Termux rootfs 子目录（绝不动 home/bds/php-pmmp/ubuntu-*-rootfs）
+        // 清理已废弃的 Termux rootfs 子目录（绝不动 home/ 与 var/lib/mineserve/ 等容器及 BDS 目录）
         listOf(
-            "bin", "lib", "libexec", "share", "var", "usr", "data",
-            "include", "opt", "etc/apt", "etc/dpkg", "etc/bash.bashrc", "etc/profile"
+            "bin", "lib", "libexec", "share", "usr", "data",
+            "include", "opt",
+            "var/cache", "var/log", "var/lib/apt", "var/lib/dpkg",
+            "etc/apt", "etc/dpkg", "etc/bash.bashrc", "etc/profile"
         ).forEach { rel ->
             val f = File(rootDir, rel)
             if (FileOps.existsNoFollow(f)) {
@@ -301,10 +363,11 @@ class BootstrapInstaller(private val context: Context) {
             runCatching { it.delete() }
         }
         File(context.filesDir, ".dpkg_finalized").delete()
+        legacyMigratedV1File.delete()
 
-        migratedFile.writeText("migrated_jdks=$movedJdks\n")
+        migratedFile.writeText("migrated_jdks=$movedJdks\nmigrated_libs=$movedLibs\n")
         if (movedJdks > 0) {
-            log("已从旧版 Termux 环境无损迁移 $movedJdks 套 JDK 到原生运行时")
+            log("已从旧版 Termux 环境无损迁移 $movedJdks 套 JDK（及 $movedLibs 个运行库）到原生运行时")
         }
     }
 

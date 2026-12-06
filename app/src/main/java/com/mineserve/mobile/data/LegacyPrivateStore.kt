@@ -157,11 +157,34 @@ object ProviderHealth {
     fun check(context: Context): Report {
         val authority = LegacyPrivateStore.providerAuthority(context)
         val currentVersion = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionCode
+            val pm = context.packageManager
+            val pkgInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, 0)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode
+            }
         }.getOrDefault(0)
 
         val info: ProviderInfo? = runCatching {
-            context.packageManager.resolveContentProvider(authority, 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.resolveContentProvider(
+                    authority,
+                    android.content.pm.PackageManager.ComponentInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.resolveContentProvider(authority, 0)
+            }
         }.getOrNull()
 
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

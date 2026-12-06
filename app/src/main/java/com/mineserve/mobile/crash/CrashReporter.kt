@@ -94,6 +94,16 @@ object CrashReporter {
     }
 
     /**
+     * 检查是否存在待补发的崩溃记录（只读目录探测，不创建目录、不触发 WorkManager 初始化）。
+     * 必须在 IO 线程调用。
+     */
+    fun hasPendingReports(context: Context): Boolean {
+        val dir = File(context.applicationContext.filesDir, PENDING_DIR)
+        if (!dir.isDirectory) return false
+        return dir.list()?.isNotEmpty() == true
+    }
+
+    /**
      * 把上次没发出去的崩溃排进 WorkManager。
      *
      * 只做"排个任务"，真正的网络请求在后台线程做，所以调用者不必自己开线程。
@@ -192,15 +202,25 @@ object CrashReporter {
         files.take(files.size - MAX_PENDING_FILES).forEach { runCatching { it.delete() } }
     }
 
+    private fun packageInfoCompat(app: Context): android.content.pm.PackageInfo {
+        val pm = app.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(app.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(app.packageName, 0)
+        }
+    }
+
     private fun appVersionName(app: Context): String {
         return runCatching {
-            app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: ""
+            packageInfoCompat(app).versionName ?: ""
         }.getOrDefault("")
     }
 
     private fun appVersionCode(app: Context): Int {
         return runCatching {
-            val info = app.packageManager.getPackageInfo(app.packageName, 0)
+            val info = packageInfoCompat(app)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode.toInt()
             } else {

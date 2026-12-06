@@ -10,32 +10,34 @@
 
 </div>
 
-Minexa 是一款 Android 原生应用，可在手机上运行 Minecraft **Java 版与基岩版**服务端：Java 系走 Termux 运行时、PRoot 容器或原生 JRE，基岩版既可用 PowerNukkitX / PocketMine-MP / Allay，也可以直接跑 **Mojang 官方基岩版专用服务器（BDS）**。它提供多核心管理、插件与模组管理、Modrinth 对接、内网穿透与组网、自动备份、崩溃报告、后台保活、定时任务、MCP 远程管理与 FTP 服务，全程免 Root。
+Minexa 是一款 Android 原生应用（targetSdk 36 / Android 16，仅 `arm64-v8a`，全原生二进制支持 16 KB 页对齐），可在手机上运行 Minecraft **Java 版与基岩版**服务端：Java 系通过 NDK 原生启动器 `liblaunch.so` 运行宿主原生运行时（纯 Kotlin APT 安装 JDK）、PRoot Linux 容器（`libproot.so`）或 Pojav/FCL 原生 JRE；基岩版既可用 PowerNukkitX / PocketMine-MP（`libphploader.so`） / Allay，也可以直接跑 **Mojang 官方基岩版专用服务器（BDS）**。它提供多核心管理、插件与模组管理、Modrinth 对接、区块优化、内网穿透与组网、低功耗待机唤醒、自动备份、崩溃报告、后台保活、定时任务、MCP 远程管理与 FTP 服务，全程免 Root。
 
 ## ✨ 特性
 
-- **无需 root**：内置 Termux bootstrap 运行时；Java 11/17/21/25 直接运行，Java 8 与需要标准 glibc 的服务端使用 PRoot Linux 容器（Ubuntu 20.04 / 22.04）。
+- **无需 root · 符合 Android 16 (targetSdk 36) W^X 规范**：移除内置 Termux bootstrap 压缩包与 21 个预编译 `.so` 冗余库；宿主 JDK 与依赖（`libc++`、`libandroid-support` 等）由纯 Kotlin APT 客户端（`TermuxAptClient` / `DebArchiveExtractor`）直接拉取 `.deb` 解包，并通过 `nativeLibraryDir` 内的 NDK 可执行文件（`liblaunch.so`、`libmksh.so`、`libproot.so`、`libphploader.so`）启动。Java 11/17/21/25 直接运行，Java 8 与需要标准 glibc 的服务端使用 PRoot Linux 容器（Ubuntu 20.04 / 22.04）。
 - **官方基岩版（BDS）**：PRoot Ubuntu + box64 把 Mojang 的 x86_64 `bedrock_server` 转译到 arm64 运行；box64 与 x86_64 运行库随 APK 内置，首次初始化只下约 32MB 容器。
-- **运行环境可选**：Java / PHP / BDS 三套运行时并存，界面上选定后启动即按所选环境执行；PocketMine-MP 使用内置 PHP 运行时。
-- **18 类核心**：Paper、Purpur、Leaves、Leaf、Spigot、CraftBukkit、Fabric、Forge、NeoForge、Quilt、Vanilla、Velocity、BungeeCord、PowerNukkitX、PocketMine-MP、Allay、BDS（含 Preview 通道与历史版本）。
+- **运行环境可选**：Java / PHP / BDS 三套运行时并存，界面上选定后启动即按所选环境执行；PocketMine-MP 使用 Android aarch64 PHP 运行时并由用户态 ELF 加载器 `libphploader.so` 承载。
+- **18 个核心选项**：Paper、Purpur、Leaves、Leaf、Spigot、CraftBukkit、Fabric、Forge、NeoForge、Quilt、Vanilla、Velocity、BungeeCord、PowerNukkitX、PocketMine-MP、Allay、BDS（含 Preview 通道与历史版本），外加「未知」占位。
 - **多核心管理**：多个服务器隔离存放，一键切换；世界、配置、插件和模组互不干扰。
 - **导入服务器**：文件夹、压缩包、单个 JAR 与 Modrinth `.mrpack` 独立导入入口，自动识别核心和版本。
 - **插件与模组**：扫描、启停、SAF 上传、URL 安装和 Modrinth 搜索下载。
+- **世界区块优化**：纯 Kotlin 实现的 Anvil `.mca` 区块清理器（主世界 / 下界 / 末地），支持按 `InhabitedTime` 阈值预览、清理前可选自动备份与原子压缩写回。
 - **网络**：自建 frp、SakuraFrp、ME Frp 三家隧道，STUN 打洞直连与 EasyTier 组网两条独立通道；概览页同时展示局域网与公网地址。
-- **自动化**：每日定时开停服、任意周期任务（开服 / 停服 / 重启 / 世界备份 / 整服备份 / 广播 / 自定义命令）、按间隔自动备份。
+- **自动化与低功耗待机唤醒**：每日定时开停服、任意周期任务（开服 / 停服 / 重启 / 世界备份 / 整服备份 / 广播 / 自定义命令）、按间隔自动备份；支持**低功耗待机自动唤醒**（停服后释放唤醒锁，监听 Java TCP SLP / 基岩 UDP RakNet 探测包并在玩家连接时自动拉起服务端）。
+- **交互式 PTY 终端**：基于 `libminexapty.so` 的真伪终端与 VT100/ANSI 缓冲（`TerminalBuffer` + `TerminalKeyMap`），支持 Raw PTY / 命令行双模式切换、命令历史、23 个快捷指令，以及原生 `mksh`、独立可选 Termux、PRoot 容器多会话标签页。
 - **备份与崩溃报告**：世界/整服备份、SAF 导出；异常退出保存关键日志片段与原生报告，并汇总各服务器的 `crash-reports/`。
 - **文件管理**：内置完整文件管理器 —— 新建、重命名、复制粘贴、批量删除、排序、隐藏文件、详情与路径复制。
 - **远程管理**：内嵌 MCP 服务器（Streamable HTTP，57 个工具，Bearer 鉴权）与 FTP 服务器（默认端口 2121）。
-- **后台保活**：前台服务、唤醒锁、开机自启、周期检查和可选状态悬浮条。
+- **后台保活**：`specialUse` 前台服务、唤醒锁（仅在开服/运行期间持有）、开机自启、周期检查和可选状态悬浮条。
 - **桌面小组件**：概览、控制台、事件日志、模组/插件四种组件，带操作按钮，由周期任务刷新。
-- **Material 3 UI**：Jetpack Compose 构建，底部 7 个主 Tab + 「更多」二级页，二级页有完整返回栈。
+- **Material 3 UI**：Jetpack Compose 构建，底部 6 个主 Tab + 「更多」入口（共 7 个底栏项），二级页有完整返回栈（含设置页内的「支持与赞助」页）。
 
 ## 📋 系统要求
 
-- Android 8.0（API 26）及以上，`arm64-v8a`。
+- Android 8.0（API 26）及以上，`arm64-v8a`（目标平台 Android 16 / API 36，支持 16 KB 内存页）。
 - Android 11 及以上首次使用需授予「所有文件访问」权限，否则无法读写服务器目录。
 - 建议至少 4 GB RAM；BDS 额外需要约 380 MB 磁盘（容器 + box64 + 核心副本）。
-- 首次初始化、下载核心和整合包导入需要网络。
+- 安装 JDK/运行环境、下载核心和整合包导入需要网络。
 
 ## 💾 服务器存放位置
 
@@ -124,15 +126,16 @@ APK 位于 `app/build/outputs/apk/debug/`。
 
 | 分类 | 说明 | 可安装版本 |
 |---|---|---|
-| **Termux JDK** | Termux 环境内的 openjdk，apt 安装 | Java 11 / 17 / 21 / 25 |
-| **Pojav JRE** | 原生 Android JRE（`.ecpkg`），自带 IPv6 支持 | Java 17 / 21 / 25 |
-| **PRoot 容器** | 标准 glibc 容器，App 内下载 rootfs 后 apt 安装 | Java 8 / 11 / 17 / 21（随发行版） |
+| **宿主 / Termux JDK** | 通过纯 Kotlin APT（`TermuxAptClient`）直接安装至 `native-runtime/`，由 `liblaunch.so` 启动 | Java 11 / 17 / 21 / 25 |
+| **Pojav / FCL JRE** | 原生 Android JRE（`.ecpkg`），自带 IPv6 支持，由 `liblaunch.so` 启动 | Java 17 / 21 / 25 |
+| **PRoot 容器** | 标准 glibc 容器（`libproot.so`），App 内下载 rootfs 后 apt 安装 | Java 8 / 11 / 17 / 21（随发行版） |
 
 - Ubuntu 20.04 (focal)：Java 8 / 11 / 17；Ubuntu 22.04 (jammy)：Java 11 / 17 / 21。**Java 8 只在 focal 提供**，Java 25 在容器中不可用（arm64 源没有该包）。
 - 同一容器可并存多个 Java 版本，再装别的版本不需要重下 rootfs；卸载某一版只影响那一版。
 - 容器内不提供 Root 权限（PRoot 是用户态兼容层）；服务端目录以 `/srv/mineserve` 进入容器，文件位置与用法不变。
+- **独立 Termux 终端环境**（`TermuxBootstrapInstaller`，位于 `filesDir/termux/`）与服务端宿主运行时完全解耦，仅在终端页打开 Termux 标签时按需安装。
 
-- PHP 运行时为 Android aarch64 原生构建，约 10MB 按需下载，多个 PocketMine 服务端共享同一份。
+- PHP 运行时为 Android aarch64 原生构建，约 10MB 按需下载，多个 PocketMine 服务端共享同一份，由 `libphploader.so` 在用户态加载执行以符合 W^X 限制。
 - **BDS 环境独立**：不属于任何 Java 来源，也不出现在 Java 版本列表里；初始化分「容器 → box64 → 实测」三段显示进度，失败按类型给原因，可原地重试或移除重装，另提供「环境体检」（DNS / TCP / TLS / CA 证书）。
 
 ### 🔌 插件、模组与文件
@@ -167,7 +170,7 @@ APK 位于 `app/build/outputs/apk/debug/`。
 
 ## 📱 手机是如何运行 MC 服务端的？
 
-Java 11/17/21/25 服务端通过 Android shell 启动内置 Termux 运行时；需要标准 glibc 的服务端（含 Java 8）在 PRoot Linux 容器中运行；PocketMine-MP 由内置 PHP 运行时执行；BDS 由 PRoot Ubuntu + box64 转译执行。它们都是应用管理的普通子进程，不需要 Root。
+Java 11/17/21/25（以及 Pojav/FCL JRE）服务端通过 `nativeLibraryDir` 内的 `liblaunch.so` 直接 `dlopen(libjli.so)` 启动，满足 `targetSdk 36` W^X 限制；需要标准 glibc 的服务端（含 Java 8）在 PRoot Linux 容器（`libproot.so` + `libproot-loader.so`）中运行；PocketMine-MP 由用户态 ELF 加载器 `libphploader.so` 承载 AndroidPHP 执行；BDS 由 PRoot Ubuntu + box64 转译执行。它们都是应用通过 `libminexapty.so`（PTY）或 `ProcessBuilder` 管理的普通子进程，不需要 Root。
 
 控制台命令写入进程 stdin，输出实时显示并保存为 `logs/latest.log`。服务端监听手机网络端口：Java 版 TCP（默认 25565），基岩版 UDP（默认 19132）；局域网用手机 IP 连接，公网依赖隧道或端口映射，无法绕过 NAT、CGNAT 与防火墙。
 

@@ -19,13 +19,22 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
         // App 进程被杀后 mcProcess 引用已丢失，isMcRunning 必为 false；
         // 因此用 /proc 扫描判断 Termux 环境内是否仍有 java/proot 进程存活（孤儿进程场景）。
         val alive = runCatching { app.termuxRuntime.isMcRunning() }.getOrDefault(false) || anyMcProcessAlive()
+        val startupPending = runCatching { app.termuxRuntime.isStartupPending() }.getOrDefault(false)
         app.repository.updateServerState { st ->
             if (alive) {
-                st.copy(
-                    isRunning = true,
-                    runningSinceMs = st.runningSinceMs.takeIf { it > 0L }
-                        ?: android.os.SystemClock.elapsedRealtime()
-                )
+                // 服务端正在启动中（如 BDS 转译启动）：绝不能在这里提前写入 runningSinceMs，
+                // 否则 UI 会把仍在加载的核心误判为「已启动完成」。
+                if (startupPending || (st.isRunning && st.runningSinceMs == 0L)) {
+                    st
+                } else {
+                    st.copy(
+                        isRunning = true,
+                        runningSinceMs = st.runningSinceMs.takeIf { it > 0L }
+                            ?: android.os.SystemClock.elapsedRealtime()
+                    )
+                }
+            } else if (startupPending) {
+                st
             } else {
                 st.copy(isRunning = false, runningSinceMs = 0L)
             }
@@ -34,13 +43,14 @@ class WidgetRefreshWorker(context: Context, params: WorkerParameters) : Coroutin
         return Result.success()
     }
 
-    /** MC 以 App 私有 Termux 环境运行：cmdline 含应用私有路径且为 java/proot 启动。 */
+    /** MC 以 App 私有环境运行：cmdline 含应用私有路径且为 java/bedrock_server/php 进程。 */
     private fun anyMcProcessAlive(): Boolean = runCatching {
         File("/proc").listFiles { f -> f.isDirectory && f.name.toIntOrNull() != null }
             ?.any { p ->
                 runCatching {
                     val cmd = File(p, "cmdline").readBytes().decodeToString()
-                    cmd.contains("com.mineserve.mobile/files/home") && cmd.contains("java")
+                    cmd.contains("com.mineserve.mobile/files/home") &&
+                        (cmd.contains("java") || cmd.contains("bedrock_server") || cmd.contains("php"))
                 }.getOrDefault(false)
             } ?: false
     }.getOrDefault(false)

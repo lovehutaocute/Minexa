@@ -10,23 +10,33 @@ Minexa 在无 Root 的 Android 设备上运行 Minecraft 服务端进程。它�
 Compose UI
   -> McViewModel / Repository (StateFlow + DataStore)
   -> McServerController (下载、安装、启动参数)
-  -> TermuxRuntime (环境、进程 I/O、文件)
-  -> /system/bin/sh -c "... exec java ..."
+  -> TermuxRuntime / ServerProcessRunner (统一进程启动与监控入口)
+  -> PtyProcess (libminexapty.so 伪终端，不可用时回退 ProcessBuilder)
+     ├─ 宿主 JDK / FCL JRE -> liblaunch.so (dlopen libjli.so)
+     ├─ PRoot 来宾 JVM / BDS -> libproot.so + libproot-loader.so
+     └─ PocketMine-MP PHP -> libphploader.so (用户态静态 ELF 加载器)
   -> Minecraft 服务端子进程
-       -> stdin: 控制台命令
-       -> stdout/stderr: console flow + logs/latest.log
+       -> stdin / PTY master: 控制台命令 / 原始字节
+       -> stdout/stderr / PTY: VT100 缓冲 + 去 ANSI 后写入 logs/latest.log
 ```
 
-`BootstrapInstaller` 在首次初始化时下载并校验 Termux bootstrap rootfs。`CommandExecutor` 提供 Termux 兼容环境，包括 `PATH`、`LD_LIBRARY_PATH`、`PREFIX`、`HOME` 和临时目录。应用使用 Android `ProcessBuilder`，不依赖 tmux。
+项目已移除内置 Termux bootstrap 压缩包与 21 个预编译 `.so` 冗余库，改为**原生运行时 + 纯 Kotlin APT + NDK 自编译可执行体**架构（`targetSdk 36`，所有原生产物全局开启 `-Wl,-z,max-page-size=16384` 以满足 Android 15+ 16 KB 页对齐，并通过 `useLegacyPackaging = true` 解压至 `nativeLibraryDir` 满足 Android W^X 执行白名单）：
+
+- `BootstrapInstaller` 不再下载任何 bootstrap 压缩包：`ensureInstalled()` 在本地初始化 `native-runtime/` 目录结构与 `fonts.conf`，并通过 `migrateLegacyTermuxDataIfNeeded()`（标记 `.native_runtime_migrated_v2`）将旧版 Termux 目录中的 JDK、`.so`（`0444`）、证书与字体迁移至 `native-runtime/`，清理冗余旧目录并保留 `home/` 与 `var/lib/mineserve/`。
+- `TermuxAptClient` + `DebArchiveExtractor` 用纯 Kotlin 替代原生 `apt-get` / `dpkg` / `gpgv` / `perl`：直接解析 RFC822 `Packages`（支持 `.gz`/`.xz`，6 小时缓存）、解析依赖闭包（显式注入 `libc++`、`libandroid-support`、`zlib` 等 `ESSENTIAL_RUNTIME_LIBS`，并剔除 X11/音频等无头端冗余依赖）、校验 SHA-256 并解包 `.deb`（`.so` 设 `0444` 只读以符合 Android 14+ W^X）。
+- `TermuxBootstrapInstaller` 负责**完全独立的 Termux 终端环境**（`filesDir/termux/`），与服务端宿主运行时彻底解耦，仅在终端页打开 Termux 会话时按需安装，并通过 `libproot.so` 挂载运行。
+- `CommandExecutor` 优先直接执行 `nativeLibraryDir` 内的原生可执行体，否则通过 NDK 编译的 `libmksh.so`（`mksh`，加载 `native-runtime/etc/minexa.mkshrc`）执行命令，不再依赖 `/system/bin/sh` 拼接复杂环境。
 
 ### 四条并存的运行时链路
 
 | 链路 | 承载 | 启动方式 |
 |---|---|---|
-| A. Termux 宿主 JVM | Java 11 / 17 / 21 / 25 | `sh -c "... exec java ..."` |
-| B. PRoot 来宾 JVM | Java 8 / 11 / 17 / 21 | `sh -c "... exec proot ..."`，来宾内 `exec /usr/lib/jvm/.../bin/java` |
-| C. FCL 原生 JRE | Java 17 / 21 / 25 | 直接执行解压出的 Android 原生 `java` |
-| D. PocketMine-MP | 无 JVM | 下载 aarch64 原生 PHP 后 `php PocketMine-MP.phar` |
+| A. 宿主原生 JVM（Termux APT） | Java 11 / 17 / 21 / 25 | `liblaunch.so`（`dlopen(libjli.so)`，经 `JvmArgfileExpander` 展开 `@argfile`） |
+| B. PRoot 来宾 JVM | Java 8 / 11 / 17 / 21 | `libproot.so` + `libproot-loader.so`，来宾内 `exec /usr/lib/jvm/.../bin/java` |
+| C. FCL 原生 JRE | Java 17 / 21 / 25 | `liblaunch.so` + `FclLaunchSpecBuilder`（设置 `launchMechanism=FORK` 等） |
+| D. PocketMine-MP | 无 JVM | 下载 aarch64 原生 PHP（`0444`）后由 `libphploader.so` 用户态加载 `php PocketMine-MP.phar` |
+
+> `libphploader.so`（`phploader.c`）在用户态将静态 `ET_EXEC` ELF 映射至 `0x400000` 并严格按 `PF_*` 权限 `mprotect`（避开 `RW→RX` 违规），建立 8 MB 栈与 `auxv`，导出 `MINEXA_PHP_BIN` 以支持 `proc_open`，并安装 `SECCOMP_RET_TRAP` `SIGSYS` 处理器将 FUSE 上不兼容的 `flock()` 转为 `fcntl(F_SETLK/F_SETLKW)`。
 
 链路 A 与 B 的分派由**唯一**谓词 `isProotGuestRuntime(vendor, version)` 决定：`Proot → true`；`Termux → version == Java8`；`Fcl → false`。所有 `when (javaVersion)` 分支都应查这一个谓词，不要在各处重新判断。
 
@@ -169,7 +179,7 @@ PocketMine-MP 不经过 JVM：首次使用时下载 Android aarch64 原生 PHP �
 
 ### 权限
 
-`StorageAccess` 是唯一判据，且判据是**能不能写**而不是权限位：`targetSdk=28` 在 Android 11+ 仍走旧存储模型，部分设备不给「所有文件访问」也能写公共存储；只看权限位会把这些设备误判成未授权。权限位只用于决定要不要提示。
+应用已升级至 `targetSdk = 36`（Android 16），Manifest 声明 `MANAGE_EXTERNAL_STORAGE`、`READ_EXTERNAL_STORAGE`（`maxSdkVersion="32"`）、`WRITE_EXTERNAL_STORAGE`（`maxSdkVersion="29"`）且 `requestLegacyExternalStorage="false"`。`StorageAccess` 仍以**公共存储实际能否写入**作为唯一判据，权限位仅用于决定是否触发授权引导：
 
 - 冷启动 → `StorageAccess.consumeAutoPrompt()` 每次进程启动最多弹一次（拒绝后下次启动再弹，同一次运行不连环弹）；
 - Android 10- → 运行时 `WRITE_EXTERNAL_STORAGE`；Android 11+ → 只能跳设置页，失败退回应用详情页；
@@ -188,15 +198,25 @@ PocketMine-MP 不经过 JVM：首次使用时下载 Android aarch64 原生 PHP �
 实际 Android 包路径会因安装而变化；以下路径相对 app `filesDir`：
 
 ```text
+native-runtime/                    宿主原生运行时根目录（取代旧 Termux bootstrap）
+  lib/                             APT 解包的共享库（0444）与 lib/jvm/（宿主 JDK）
+  etc/
+    minexa.mkshrc                  libmksh.so 入口环境脚本
+    fonts/fonts.conf               Fontconfig 配置
+    tls/, ssl/                     CA 证书与 OpenSSL 配置
+  var/lib/minexa-apt-installed.tsv 纯 Kotlin APT 已安装包记录
+  apt-index/                       APT Packages 索引缓存（6 小时 TTL）
+  tmp/                             运行时临时目录
+termux/                            独立可选 Termux 终端环境（TermuxBootstrapInstaller）
+  files/{usr,home}/, tmp/          仅终端页 Termux 会话使用，由 libproot.so 挂载
 home/
-  bin/, lib/, etc/                 Termux 兼容运行时
   home/
     servers/{dirName}/             仅旧版本遗留（Legacy）；新服务器在公共存储
       server.jar, eula.txt, server.properties
       plugins/, mods/, worlds/, logs/latest.log
     snapshots/                     备份归档
     crash-logs/                    应用生成的崩溃报告
-  php-pmmp/                      PocketMine-MP 专用 PHP 运行时（多服务端共享）
+  php-pmmp/                      PocketMine-MP 专用 PHP 运行时（0444，多服务端共享）
   jvm-fcl/                       FCL 原生 JRE（Java 17 / 21 / 25）
   var/lib/mineserve/
     focal-rootfs/                Ubuntu 20.04 来宾 rootfs（Java 8 只在这里）
@@ -205,7 +225,7 @@ home/
 tmp/
   proot-<distro>/                PROOT_TMP_DIR（guest 路径重写用的 glue 文件）
   <distro>-resolv.conf           来宾 DNS 配置（宿主 /etc/resolv.conf 不可读）
-runtime/, native/                 bootstrap/运行时工作目录
+runtime/, native/                 运行时辅助工作目录
 ```
 
 容器路径**只按发行版命名，不编码 Java 版本**：同一个 rootfs 本就能装任意受支持的 JDK，因此 focal 装完 Java 8 再装 Java 17 不必重下 rootfs。就绪标记的含义是「该容器本身已装好（rootfs 解压完成 + apt 可用）」，不是「里面装了哪个 Java」—— 某个 Java 版本是否可用由 `isContainerJavaReady(profile)` 逐版本判断。
@@ -485,13 +505,12 @@ CurseForge 整合包没有实现直接导入，因为它的元数据/API 流程�
 
 ## UI 结构与导航
 
-导航不是 `NavHost`，而是 `ui/NavStack.kt` 里的一套自建栈 —— 因为目标 SDK 是 28、没有引入
-navigation-compose，而且需要「二级页隐藏底栏、返回时恢复列表滚动位置」这种细粒度控制。
+导航不是 `NavHost`，而是 `ui/NavStack.kt` 里的一套自建栈 —— 因为没有引入 `navigation-compose`，且需要「二级页隐藏底栏、返回时恢复列表滚动位置」这种细粒度控制。
 
 | 层级 | 内容 | 行为 |
 |---|---|---|
-| 一级 | 底部 7 个 Tab：概览 / 下载 / 服务器管理 / 玩家 / 文件 / 终端 / 设置，外加一个「更多」 | 底栏常驻；Tab 之间切换不压栈 |
-| 二级 | `SubPage` 共 20 项（网络、备份、诊断、保活、崩溃报告、MCP、FTP、自动化、属性、插件、世界、图标、环境管理等） | 压入 `List<NavEntry>`，隐藏底栏、左上角浮出返回键 |
+| 一级 | 底部 6 个 `McTab`（概览 / 下载 / 服务器管理 / 文件 / 终端 / 设置），外加「更多」（共 7 个底栏项） | 底栏常驻；Tab 之间切换不压栈 |
+| 二级 | `SubPage` 共 24 项（网络、备份、诊断、保活、崩溃报告、MCP、FTP、自动化、属性、插件、世界、图标、环境管理、赞助支持 `Donate` 等）；`MoreScreen` 展示 9 项核心入口 | 压入 `List<NavEntry>`，隐藏底栏、左上角浮出返回键 |
 
 关键规则：
 
@@ -500,20 +519,22 @@ navigation-compose，而且需要「二级页隐藏底栏、返回时恢复列�
 - 系统返回键与返回按钮共用 `goBack()`，不会出现两个返回语义；
 - `SubPage.More` 视为 root level，从任何 Tab 都能直达且不隐藏底栏 —— 它本来就是给「找不到入口」的人准备的。
 
-1.5.0 重做了两页，都是信息架构问题而不是视觉问题：
+UI 近期重构要点：
 
-- **设置页**从一张平铺列表改成四组：通用 / 下载与更新 / 运行与保活 / 关于与支持。
-  APT 源这类次要配置收进折叠区，外部链接收敛为底部三个图标；此前 20 多项平铺，用户找不到「自动备份」在哪。
-- **终端页**给了独立的深浅色（默认深色，与全局主题解耦）、会话标签、标题栏溢出菜单、空状态，
-  并把输入行改为自绘命令行 —— 原先复用的 `TextField` 在长命令 + 中文输入法下会把提示符挤出行外。
+- **设置页**收拢为三组（`TonalSurfaceCard`）：通用（语言、3 档事件通知）/ 下载与更新（下载源与测速、内联折叠 APT 源、多线程滑块）/ 关于与支持（版本、检查更新、下载帮助、开源许可、**支持与赞助 `DonateScreen`**）。外部链接收敛为底部三个图标（GitHub、邮箱、QQ 群）。
+- **终端页**升级为基于 `libminexapty.so` 的真伪终端（`TerminalBuffer` 支持 1000 行滚动缓冲、UTF-8 跨包拼接、SGR 16/256/RGB、CSI 光标控制、CJK 宽字符；`TerminalKeyMap` 支持粘滞 `CTRL`/`ALT` 与功能键），支持 Raw PTY / 命令行双模式切换、100 条历史记录、23 个快捷指令，以及 Native（`mksh`）/ 独立 Termux / PRoot 三类容器会话。
+- **世界页与自动化页**新增纯 Kotlin Anvil `.mca` **区块优化器**（`ChunkOptimizer`，支持 `InhabitedTime` 阈值预设、Dry-Run 扫描与清理前备份）以及**低功耗待机自动唤醒**开关。
+- **赞助支持页（`DonateScreen`）**：支持微信/支付宝收款码切换、保存至相册与一键跳转，配置由 `DonateRepository` 从 Cloudflare Worker 主源（`cloudflare-donate/`）与 GitHub 镜像双源拉取并做 Schema/URL 白名单校验。
 
 ## 后台运行与状态
 
-`McForegroundService` 管理前台通知、可选 CPU/Wi-Fi 唤醒锁和可选的可拖动状态悬浮条。服务返回 `START_STICKY`；`BootReceiver`、周期 WorkManager 和 `onTaskRemoved` 的非精确闹钟尝试提供额外恢复路径。这些都只能尽力保活，无法覆盖 Android/厂商的省电策略。
+`McForegroundService` 与 `EasyTierVpnService` 在 `targetSdk 36` 下统一声明 `foregroundServiceType="specialUse"`（并实现 `onTimeout()` 优雅停止），`McForegroundService` 管理前台通知、唤醒锁和可选的可拖动状态悬浮条。服务返回 `START_STICKY`；`BootReceiver`、周期 WorkManager 和 `onTaskRemoved` 的非精确闹钟尝试提供额外恢复路径。这些都只能尽力保活，无法覆盖 Android/厂商的省电策略。
+
+- **按需持锁与低功耗待机唤醒**：`syncLocks(alive)` 仅在服务端进程存活或启动中时持有 `PARTIAL_WAKE_LOCK` 与 `WifiLock`；当停服且开启「待机自动唤醒」时主动释放锁，并由 `StandbyPingManager` / `StandbyPingListener` 在配置端口监听 Java TCP SLP（回复 Standby MOTD）或 Bedrock UDP RakNet Ping（回复 Unconnected Pong），收到玩家探测/连接请求时立即拉起服务端。
 
 悬浮条从仓库状态获取进程 CPU 和内存。CPU 采样会在系统允许时跟踪子进程；Android 沙盒和 PRoot 对 `/proc` 的限制可能使该值不可用。
 
-Java 与 PHP 运行时的安装状态都通过探测可执行文件是否存在且具备可执行位来判定（`isJavaInstalled` / `isPhpInstalled`），修复与安装流程结束后统一刷新，避免 UI 出现"已安装"与"不可用"不一致。
+Java 与 PHP 运行时的安装状态都通过探测可执行文件是否存在且具备可执行/加载条件来判定（`isJavaInstalled` / `isPhpInstalled`：`libphploader.so` 存在时 PHP 仅需 `0444` 只读），修复与安装流程结束后统一刷新，避免 UI 出现"已安装"与"不可用"不一致。
 
 ## 配置写入与并发
 
@@ -536,10 +557,18 @@ Minecraft 通过手机的普通网络套接字监听。局域网连接使用手�
 | `McApplication` | 应用级运行时、仓库、bootstrap 状态 |
 | `McViewModel` | UI 状态与功能协调；配置写入统一走仓库的原子读改写 |
 | `ServerRepository` | 权威配置内存态、原子写入与 DataStore 落盘、服务器状态 |
-| `BootstrapInstaller` | bootstrap 下载、校验和解压 |
-| `CommandExecutor` | shell 环境与命令输出 Flow |
+| `BootstrapInstaller` | 本地初始化 `native-runtime/`、生成 `fonts.conf` 与遗留 Termux JDK/库迁移（`.native_runtime_migrated_v2`） |
+| `TermuxBootstrapInstaller` | 独立可选的 Termux 终端环境（`filesDir/termux/`）下载与安装 |
+| `TermuxAptClient` / `DebArchiveExtractor` | 纯 Kotlin APT 索引解析、依赖闭包求解与 `.deb` 解包（`.so` 设 `0444`） |
+| `CommandExecutor` | 优先直连 `nativeLibraryDir` 可执行体，否则经 `libmksh.so`（`mksh`）执行命令 |
 | `TermuxRuntime` | Java/PRoot/PHP 启动、进程 I/O、运行时文件 |
+| `ServerProcessRunner` / `PtyProcess` | 统一进程启动与监控入口、`libminexapty.so` 伪终端与进程组信号桥接 |
+| `JvmArgfileExpander` / `FclLaunchSpecBuilder` | `@argfile` 展开与 `liblaunch.so` 启动参数构建 |
+| `ProotCommandBuilder` | 集中构建 Ubuntu 与独立 Termux 的 PRoot 挂载参数 |
 | `McServerController` | 核心版本、下载、installer、启动 |
+| `StandbyPingManager` / `StandbyPingListener` | 低功耗待机监听（Java TCP SLP / Bedrock UDP RakNet）与玩家连接唤醒 |
+| `ChunkOptimizer` | 纯 Kotlin Anvil `.mca` 区块清理器（按 `InhabitedTime` 裁剪并原子压缩） |
+| `DonateRepository` / `DonateConfig` | 赞助配置双源拉取（Cloudflare Worker + GitHub 镜像）、校验与缓存 |
 | `ProotDistro` / `ProotContainerProfile` | PRoot 发行版目录与「发行版 × Java 版本」画像（路径唯一真相来源） |
 | `JavaVendor` / `JavaRuntime` | Java 来源分类（Termux / Fcl / Proot）与「来源 + 版本」坐标 |
 | `isProotGuestRuntime` / `LegacyJava8Distro` / `normalizeProotRuntime` | 「这个组合跑在哪个容器」的唯一谓词、遗留 Java 8 的发行版常量、历史配置归一 |

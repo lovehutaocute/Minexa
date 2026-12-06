@@ -1,14 +1,24 @@
 package com.mineserve.mobile.data.skin
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.File
 import java.io.OutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,60 +46,129 @@ data class SkinState(
     val activeId: String = "",
     /** 已加载的运行时；light/dark 的解析交给 Compose 层（见 MineServeMobileTheme）。 */
     val active: SkinRuntime? = null,
+    /** 当前 [active] 在主屏目标宽度下的位图是否已预热完成（防止复用实例时被 Compose 跳过重组）。 */
+    val activeAssetsReady: Boolean = false,
     /**
-     * 毛玻璃的手动设置：null = 没手动设过，跟随主题（启用主题包就开、用默认配色就关）。
+     * 毛玻璃的手动设置：null = 没手动设过，跟随主题（启用主题包就开、未启用就关）。
      *
-     * 单独存一个「没设过」的状态，是为了满足两条互相拉扯的要求：
-     * 默认关闭、启用主题时默认开启，同时又不让用户的手动选择被切主题覆盖。
+     * 用户在「外观」页拨动开关后会持久化为明确布尔值，应用重启后保持不变。
      */
     val glassOverride: Boolean? = null,
+    /** 用户在「外观」页配置的自定义配色与自定义背景元数据。 */
+    val appearance: AppearanceConfig = AppearanceConfig(),
+    /** 已解码的自定义背景图（与主题包背景互斥叠加，优先于主题包背景）。 */
+    val customBackdrop: ImageBitmap? = null,
+    /** 自定义背景图的预模糊小图（供毛玻璃面板采样）。 */
+    val customBlurredBackdrop: ImageBitmap? = null,
+    /** 最近一次从背景图提取出的色板，用于外观页展示候选提取色。 */
+    val extractedPalette: ExtractedPalette? = null,
     /** 一次性提示，消费后置空。 */
     val message: String? = null
 ) {
     /** 当前是否启用毛玻璃 = 手动设置优先，否则跟随主题包是否启用。 */
     val glassEnabled: Boolean get() = glassOverride ?: activeId.isNotEmpty()
+
+    /** 当前是否具备可提取色调的背景图片（自定义背景图或当前生效主题包的背景图）。 */
+    val hasBackdropImage: Boolean
+        get() = customBackdrop != null ||
+            appearance.hasCustomBackdrop ||
+            (active != null && !active.isFallback && active.backgroundFile() != null)
 }
 
 /** DataStore 委托必须是顶层属性：放在类里会对每个实例重复创建，触发多实例崩溃。 */
 private val Context.skinDataStore: DataStore<Preferences> by preferencesDataStore(name = "skin")
 
 /**
- * 主题仓库：装了什么、当前用哪个、导入/导出/删除。
+ * 主题与外观仓库：管理已安装主题包、自定义主题颜色、自定义背景图片、提取色调与卡片毛玻璃开关。
  *
- * 只负责到「已加载的运行时」这一层；深色/浅色的令牌选择交给 Compose（`resolve(dark, width)`），
- * 这样将来加「跟随系统 / 强制浅色 / 强制深色」时不必回来改这里。
+ * 所有设置持久化于 DataStore，冷启动同步预解析色彩令牌避免首帧闪烁，位图解码放 IO 线程。
  */
 class SkinRepository(
     private val context: Context,
-    private val installer: SkinInstaller
+    private val installer: SkinInstaller,
+    private val dataStore: DataStore<Preferences> = context.skinDataStore
 ) {
     private val _state = MutableStateFlow(SkinState())
     val state: StateFlow<SkinState> = _state.asStateFlow()
+
+    @Volatile private var cachedBackdropVersion: Long = 0L
+    @Volatile private var cachedBackdrop: ImageBitmap? = null
+    @Volatile private var cachedBlurredBackdrop: ImageBitmap? = null
 
     private object Key {
         val ACTIVE = stringPreferencesKey("active_id")
 
         /** 毛玻璃手动设置：`on` / `off` / 不存在（跟随主题）。 */
         val GLASS = stringPreferencesKey("glass_mode")
+
+        val PRIMARY_COLOR = intPreferencesKey("appearance_primary")
+        val SECONDARY_COLOR = intPreferencesKey("appearance_secondary")
+        val TERTIARY_COLOR = intPreferencesKey("appearance_tertiary")
+        val BACKGROUND_COLOR = intPreferencesKey("appearance_background")
+        val SURFACE_COLOR = intPreferencesKey("appearance_surface")
+        val BACKDROP_VERSION = longPreferencesKey("appearance_backdrop_ver")
     }
 
-    /** DataStore 里的字符串 ↔ 三态设置。未知值一律当「没设过」。 */
     private fun glassOf(raw: String?): Boolean? = when (raw) {
         "on" -> true
         "off" -> false
         else -> null
     }
 
+    private fun appearanceDir(): File = File(context.filesDir, "appearance").apply { mkdirs() }
+
+    /** 用户自定义背景图在私有目录的持久化落盘路径（重启与系统重启后永久可读）。 */
+    fun customBackdropFile(): File = File(appearanceDir(), "custom_backdrop.jpg")
+
+    private fun readAppearance(prefs: Preferences): AppearanceConfig {
+        val storedVer = prefs[Key.BACKDROP_VERSION] ?: 0L
+        val effectiveVer = if (storedVer > 0L && customBackdropFile().isFile) storedVer else 0L
+        return AppearanceConfig(
+            primaryColor = prefs[Key.PRIMARY_COLOR],
+            secondaryColor = prefs[Key.SECONDARY_COLOR],
+            tertiaryColor = prefs[Key.TERTIARY_COLOR],
+            backgroundColor = prefs[Key.BACKGROUND_COLOR],
+            surfaceColor = prefs[Key.SURFACE_COLOR],
+            customBackdropVersion = effectiveVer
+        )
+    }
+
+    private fun targetDisplayWidthPx(): Int =
+        context.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+
+    private fun loadCustomBackdropIfNeeded(version: Long): Pair<ImageBitmap?, ImageBitmap?> {
+        if (version <= 0L) {
+            cachedBackdropVersion = 0L
+            cachedBackdrop = null
+            cachedBlurredBackdrop = null
+            return null to null
+        }
+        if (cachedBackdropVersion == version && cachedBackdrop != null) {
+            return cachedBackdrop to cachedBlurredBackdrop
+        }
+        val file = customBackdropFile()
+        if (!file.isFile) {
+            cachedBackdropVersion = 0L
+            cachedBackdrop = null
+            cachedBlurredBackdrop = null
+            return null to null
+        }
+        val bmp = SkinRuntime.decodeBitmap(file, targetDisplayWidthPx())
+        val blur = bmp?.let { SkinRuntime.blurDownscale(it) }
+        cachedBackdropVersion = if (bmp != null) version else 0L
+        cachedBackdrop = bmp
+        cachedBlurredBackdrop = blur
+        return bmp to blur
+    }
+
     /**
-     * 冷启动同步预解析：只读 DataStore + 解析 JSON，不碰 Bitmap（解码要 30–60ms，
-     * 放进 Application.onCreate 会让冷启动肉眼可见地变慢）。
-     *
-     * 目的是消除「首帧 M3 淡紫」：图片晚一帧到位不会闪白，配色晚一帧会。
+     * 冷启动同步预解析：只读 DataStore + 解析 JSON，不碰 Bitmap（解码放 IO 线程）。
+     * 保证首帧即应用用户的自定义主色、卡片色、毛玻璃状态与已选主题包配色。
      */
     fun primeSync() {
         runCatching {
             val dir = installer.themesDir()
-            val prefs = runBlocking { context.skinDataStore.data.first() }
+            val prefs = runBlocking { dataStore.data.first() }
             val stored = prefs[Key.ACTIVE]
             val id = stored?.takeIf { SkinPack.validId(it) && File(dir, it).isDirectory } ?: ""
             val runtime = id.takeIf { it.isNotEmpty() }
@@ -98,42 +177,108 @@ class SkinRepository(
             _state.value = _state.value.copy(
                 activeId = id,
                 active = runtime,
+                activeAssetsReady = runtime.isPrewarmed(targetDisplayWidthPx()),
                 glassOverride = glassOf(prefs[Key.GLASS]),
+                appearance = readAppearance(prefs),
                 loading = false
             )
         }
     }
 
-    /** 首启解压内置包 + 清残留 + 组装列表。进程内只应调用一次（幂等，重复调用只是重扫）。 */
+    /**
+     * 异步轻量预解析（与 [primeSync] 等价，但运行在调用方的 IO 协程上，不阻塞主线程）。
+     * 先把色彩令牌、自定义颜色与毛玻璃状态发给 UI，再继续扫描目录和解码位图。
+     */
+    private suspend fun primeTokensAsync() {
+        runCatching {
+            val dir = installer.themesDir()
+            val prefs = dataStore.data.first()
+            val stored = prefs[Key.ACTIVE]
+            val id = stored?.takeIf { SkinPack.validId(it) && File(dir, it).isDirectory } ?: ""
+            val runtime = id.takeIf { it.isNotEmpty() }
+                ?.let { SkinRuntime.load(File(dir, it), it in SkinRuntime.BUILTIN_IDS) }
+                ?: SkinRuntime.builtin()
+            _state.value = _state.value.copy(
+                activeId = id,
+                active = runtime,
+                activeAssetsReady = runtime.isPrewarmed(targetDisplayWidthPx()),
+                glassOverride = glassOf(prefs[Key.GLASS]),
+                appearance = readAppearance(prefs),
+                loading = false
+            )
+        }
+    }
+
+    /** 初始化主题目录：先快速发色彩令牌，再清残留、按需清理历史内置包、预热位图并组装完整状态。 */
     suspend fun bootstrap() = withContext(Dispatchers.IO) {
+        if (_state.value.loading) {
+            primeTokensAsync()
+        }
         val dir = installer.themesDir()
-        // 清理上次异常退出留下的半成品
-        dir.listFiles { f -> f.name.startsWith(".staging-") || f.name.startsWith(".trash-") }
-            ?.forEach { runCatching { it.deleteRecursively() } }
+        dir.listFiles { f ->
+            (f.name.startsWith(".staging-") || f.name.startsWith(".trash-")) &&
+                !SkinInstaller.isTempDirActive(f.name)
+        }?.forEach { runCatching { it.deleteRecursively() } }
 
         val marker = File(dir, ".bootstrapped")
         val packNames = runCatching {
             context.assets.list("themes")?.filter { it.endsWith(".mctheme") }?.sorted().orEmpty()
         }.getOrDefault(emptyList())
-        // 标记里带「包名 + APK 内体积」而不是一个 "1"：App 升级换了内置包时能自动重解压，
-        // 否则老用户永远停在上一个版本的内置主题上。
-        val signature = packNames.joinToString("|") { name ->
-            val size = runCatching { context.assets.open("themes/$name").use { it.readBytes().size } }.getOrDefault(0)
-            "$name:$size"
-        }
-        if (signature.isNotEmpty() && marker.takeIf { it.isFile }?.readText() != signature) {
-            runCatching {
-                packNames.forEach { name ->
-                    context.assets.open("themes/$name").use { installer.installStream(it) }
+
+        if (packNames.isEmpty()) {
+            // 当前版本不内置任何主题包：若旧版本曾自动解压过内置包，清理掉旧版自动解压的残留，
+            // 保留用户自行导入的任何第三方主题包。
+            if (marker.isFile) {
+                val oldSig = runCatching { marker.readText() }.getOrDefault("")
+                var removedActive = false
+                val currentActive = runCatching { dataStore.data.first()[Key.ACTIVE] }.getOrNull()
+                SkinRuntime.LEGACY_BUILTIN_IDS.forEach { legacyId ->
+                    if (oldSig.contains("$legacyId.mctheme")) {
+                        runCatching { installer.delete(legacyId) }
+                        if (currentActive == legacyId) removedActive = true
+                    }
                 }
-                marker.writeText(signature)
+                if (removedActive) {
+                    runCatching { dataStore.edit { it.remove(Key.ACTIVE) } }
+                }
+                runCatching { marker.delete() }
+            }
+        } else {
+            val signature = packNames.joinToString("|") { name ->
+                val size = runCatching {
+                    context.assets.openFd("themes/$name").use { it.length }
+                }.getOrElse {
+                    runCatching {
+                        context.assets.open("themes/$name").use { stream ->
+                            val buf = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val n = stream.read(buf)
+                                if (n <= 0) break
+                                total += n
+                            }
+                            total
+                        }
+                    }.getOrDefault(0L)
+                }
+                "$name:$size"
+            }
+            if (marker.takeIf { it.isFile }?.readText() != signature) {
+                runCatching {
+                    packNames.forEach { name ->
+                        context.assets.open("themes/$name").use { installer.installStream(it) }
+                    }
+                    marker.writeText(signature)
+                }
             }
         }
-        refresh()
+        refresh(reuseActiveRuntime = true)
     }
 
-    /** 扫目录 + 读 DataStore → 组装 state。不做 light/dark 解析。 */
-    suspend fun refresh() = withContext(Dispatchers.IO) {
+    /** 扫目录 + 读 DataStore + 预热位图 → 组装 state。 */
+    suspend fun refresh() = refresh(reuseActiveRuntime = false)
+
+    private suspend fun refresh(reuseActiveRuntime: Boolean) = withContext(Dispatchers.IO) {
         val dir = installer.themesDir()
         val entries = dir.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }
             ?.map { entry ->
@@ -161,22 +306,40 @@ class SkinRepository(
             ?.sortedWith(compareBy({ !it.isBuiltin }, { it.name }))
             ?: emptyList()
 
-        val prefs = context.skinDataStore.data.first()
+        val prefs = dataStore.data.first()
         val stored = prefs[Key.ACTIVE]
         val glassStored = prefs[Key.GLASS]
         val activeId = stored?.takeIf { id -> entries.any { it.id == id && !it.broken } } ?: ""
 
+        val currentActive = _state.value.active
         val runtime = activeId.takeIf { it.isNotEmpty() }
-            ?.let { id -> SkinRuntime.load(File(dir, id), id in SkinRuntime.BUILTIN_IDS) }
-            ?: SkinRuntime.builtin()
+            ?.let { id ->
+                val targetDir = File(dir, id)
+                if (reuseActiveRuntime &&
+                    currentActive != null &&
+                    !currentActive.isFallback &&
+                    currentActive.manifest.id == id &&
+                    currentActive.dir == targetDir
+                ) {
+                    currentActive
+                } else {
+                    SkinRuntime.load(targetDir, id in SkinRuntime.BUILTIN_IDS)
+                }
+            }
+            ?: if (currentActive != null && currentActive.isFallback) currentActive else SkinRuntime.builtin()
 
-        // 预解码图片：resolve() 是在组合里同步跑的，不预热就会在主线程解码背景图。
-        runCatching { runtime.prewarm(context.resources.displayMetrics.widthPixels) }
+        val targetWidth = targetDisplayWidthPx()
+        runCatching { runtime.prewarm(targetWidth) }
+
+        val storedBackdropVer = prefs[Key.BACKDROP_VERSION] ?: 0L
+        val appearance = readAppearance(prefs)
+        if (storedBackdropVer > 0L && !appearance.hasCustomBackdrop) {
+            runCatching { dataStore.edit { it.remove(Key.BACKDROP_VERSION) } }
+        }
+        val (backdropBmp, blurredBmp) = loadCustomBackdropIfNeeded(appearance.customBackdropVersion)
 
         if (stored != null && stored != activeId) {
-            // activeId 指向的主题已被删除/损坏：把 DataStore 复位成「不使用主题包」，
-            // 而不是留在那里每次启动都失败一次。
-            runCatching { context.skinDataStore.edit { it.remove(Key.ACTIVE) } }
+            runCatching { dataStore.edit { it.remove(Key.ACTIVE) } }
         }
 
         _state.value = SkinState(
@@ -184,18 +347,18 @@ class SkinRepository(
             installed = entries,
             activeId = activeId,
             active = runtime,
-            glassOverride = glassOf(glassStored)
+            activeAssetsReady = !runtime.isFallback && runtime.isPrewarmed(targetWidth),
+            glassOverride = glassOf(glassStored),
+            appearance = appearance,
+            customBackdrop = backdropBmp,
+            customBlurredBackdrop = blurredBmp,
+            extractedPalette = _state.value.extractedPalette
         )
     }
 
-    /**
-     * 设置毛玻璃：`true` / `false` 是用户手动选择，`null` 表示恢复「跟随主题」。
-     *
-     * 手动值只在这里写，切主题（[select]）不碰它 —— 否则「换主题顺手把用户的开关改回去」
-     * 就是一次无声的配置覆盖。
-     */
+    /** 设置卡片毛玻璃效果开关（持久化，重启后保留）。 */
     suspend fun setGlass(enabled: Boolean?) = withContext(Dispatchers.IO) {
-        context.skinDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             when (enabled) {
                 null -> prefs.remove(Key.GLASS)
                 true -> prefs[Key.GLASS] = "on"
@@ -205,12 +368,185 @@ class SkinRepository(
         _state.value = _state.value.copy(glassOverride = enabled)
     }
 
-    /** 导入用户包。成功后自动切换到新主题（用户刚导入，最可能需要看效果）。 */
+    /** 更新单个颜色角色（传 `null` 恢复该角色默认值）。 */
+    suspend fun setColor(role: AppearanceColorRole, argb: Int?) = withContext(Dispatchers.IO) {
+        val opaque = argb?.let { it or 0xFF000000.toInt() }
+        dataStore.edit { prefs ->
+            val key = keyFor(role)
+            if (opaque == null) prefs.remove(key) else prefs[key] = opaque
+        }
+        val next = _state.value.appearance.withRole(role, opaque)
+        _state.value = _state.value.copy(appearance = next)
+    }
+
+    /** 恢复全部自定义主题颜色为默认。 */
+    suspend fun resetColors() = withContext(Dispatchers.IO) {
+        dataStore.edit { prefs -> clearColorKeys(prefs) }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.clearColors(),
+            extractedPalette = null
+        )
+    }
+
+    /**
+     * 更换应用背景图片：从 SAF Uri 复制、按 EXIF 校正方向并适度缩放后落盘至私有目录，
+     * 同步生成毛玻璃预模糊底图并持久化版本号。
+     */
+    suspend fun setCustomBackdrop(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+        val tmp = File(context.cacheDir, "backdrop-import-${System.nanoTime()}.img")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_BACKDROP_IMPORT_BYTES) {
+                            return@withContext Result.failure(IllegalStateException("图片体积超过 24MB"))
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            } ?: return@withContext Result.failure(IllegalStateException("无法读取所选图片"))
+            saveNormalizedBackdrop(tmp)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** 供内部与单测复用的文件落盘路径。 */
+    internal suspend fun saveNormalizedBackdrop(sourceFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.path, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "不是有效的图片文件" }
+
+            val longest = max(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (longest / (sample * 2) >= MAX_BACKDROP_EDGE) sample *= 2
+
+            val decoded = BitmapFactory.decodeFile(
+                sourceFile.path,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            ) ?: error("图片解码失败")
+
+            val oriented = applyExifOrientation(decoded, sourceFile)
+            val normalized = downscaleIfNeeded(oriented, MAX_BACKDROP_EDGE)
+            if (oriented !== decoded) decoded.recycle()
+            if (normalized !== oriented) oriented.recycle()
+
+            val target = customBackdropFile()
+            val staging = File(target.parentFile, "${target.name}.tmp-${System.nanoTime()}")
+            try {
+                staging.outputStream().use { out ->
+                    check(normalized.compress(Bitmap.CompressFormat.JPEG, 92, out)) { "保存背景图片失败" }
+                }
+                if (target.exists() && !target.delete()) {
+                    staging.copyTo(target, overwrite = true)
+                    staging.delete()
+                } else if (!staging.renameTo(target)) {
+                    staging.copyTo(target, overwrite = true)
+                    staging.delete()
+                }
+            } finally {
+                normalized.recycle()
+                if (staging.exists()) staging.delete()
+            }
+
+            val version = System.currentTimeMillis().coerceAtLeast(cachedBackdropVersion + 1L)
+            dataStore.edit { it[Key.BACKDROP_VERSION] = version }
+            val (bmp, blur) = loadCustomBackdropIfNeeded(version)
+            check(bmp != null) { "背景图片加载失败" }
+
+            _state.value = _state.value.copy(
+                appearance = _state.value.appearance.copy(customBackdropVersion = version),
+                customBackdrop = bmp,
+                customBlurredBackdrop = blur,
+                extractedPalette = null
+            )
+        }
+    }
+
+    /** 清除自定义背景图，恢复纯色（或当前主题包自带背景）。 */
+    suspend fun clearCustomBackdrop() = withContext(Dispatchers.IO) {
+        runCatching { customBackdropFile().delete() }
+        dataStore.edit { it.remove(Key.BACKDROP_VERSION) }
+        cachedBackdropVersion = 0L
+        cachedBackdrop = null
+        cachedBlurredBackdrop = null
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.copy(customBackdropVersion = 0L),
+            customBackdrop = null,
+            customBlurredBackdrop = null,
+            extractedPalette = null
+        )
+    }
+
+    /**
+     * 提取当前生效背景图片的主要色调（优先自定义背景图，其次当前主题包背景图），
+     * 自动写入主色 / 辅助色 / 点缀色并持久化生效。
+     */
+    suspend fun extractAndApplyBackdropColors(): Result<ExtractedPalette> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = _state.value
+            val backdropFile = when {
+                current.appearance.hasCustomBackdrop && customBackdropFile().isFile -> customBackdropFile()
+                else -> current.active?.takeIf { !it.isFallback }?.backgroundFile()
+            } ?: error("当前未设置背景图片")
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(backdropFile.path, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取当前背景图片" }
+
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) sample *= 2
+            val bmp = BitmapFactory.decodeFile(
+                backdropFile.path,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            ) ?: error("背景图片解码失败")
+
+            val palette = try {
+                WallpaperColorExtractor.extract(bmp) ?: error("未能从背景图片提取到有效色调")
+            } finally {
+                bmp.recycle()
+            }
+
+            dataStore.edit { prefs ->
+                prefs[Key.PRIMARY_COLOR] = palette.primary
+                prefs[Key.SECONDARY_COLOR] = palette.secondary
+                prefs[Key.TERTIARY_COLOR] = palette.tertiary
+            }
+            val nextAppearance = _state.value.appearance.copy(
+                primaryColor = palette.primary,
+                secondaryColor = palette.secondary,
+                tertiaryColor = palette.tertiary
+            )
+            _state.value = _state.value.copy(
+                appearance = nextAppearance,
+                extractedPalette = palette
+            )
+            palette
+        }
+    }
+
+    /** 导入用户包。成功后自动切换到新主题，并清除旧的自定义色彩/背景覆盖，确保主题包完整展现。 */
     suspend fun install(uri: Uri): Result<SkinManifest> = withContext(Dispatchers.IO) {
         when (val result = installer.install(uri)) {
             is SkinInstaller.Result.Failed -> Result.failure(SkinInstallException(result.reason))
             is SkinInstaller.Result.Ok -> {
-                runCatching { context.skinDataStore.edit { it[Key.ACTIVE] = result.manifest.id } }
+                clearCustomOverridesOnPackSwitch()
+                runCatching { dataStore.edit { it[Key.ACTIVE] = result.manifest.id } }
                 refresh()
                 val warn = result.warnings.size
                 _state.value = _state.value.copy(
@@ -221,12 +557,13 @@ class SkinRepository(
         }
     }
 
-    /** 切换主题。传空串表示「不使用主题包」，回到 App 自带的默认配色。 */
+    /** 切换主题。传空串表示「不使用主题包」，回到默认/自定义外观。 */
     suspend fun select(id: String) = withContext(Dispatchers.IO) {
         if (id.isEmpty()) {
-            context.skinDataStore.edit { it.remove(Key.ACTIVE) }
+            dataStore.edit { it.remove(Key.ACTIVE) }
         } else {
-            context.skinDataStore.edit { it[Key.ACTIVE] = id }
+            clearCustomOverridesOnPackSwitch()
+            dataStore.edit { it[Key.ACTIVE] = id }
         }
         refresh()
     }
@@ -237,7 +574,6 @@ class SkinRepository(
         if (id == current.activeId) {
             return@withContext Result.failure(SkinInstallException("正在使用该主题，请先切换到其它主题"))
         }
-        // 内置包不带「重新下载」入口，删掉就永久少了两个默认主题，因此直接拒绝。
         if (id in SkinRuntime.BUILTIN_IDS) {
             return@withContext Result.failure(SkinInstallException("内置主题不能删除"))
         }
@@ -253,6 +589,69 @@ class SkinRepository(
 
     fun consumeMessage() {
         if (_state.value.message != null) _state.value = _state.value.copy(message = null)
+    }
+
+    private suspend fun clearCustomOverridesOnPackSwitch() {
+        runCatching { customBackdropFile().delete() }
+        cachedBackdropVersion = 0L
+        cachedBackdrop = null
+        cachedBlurredBackdrop = null
+        dataStore.edit { prefs ->
+            clearColorKeys(prefs)
+            prefs.remove(Key.BACKDROP_VERSION)
+        }
+        _state.value = _state.value.copy(extractedPalette = null)
+    }
+
+    private fun clearColorKeys(prefs: MutablePreferences) {
+        prefs.remove(Key.PRIMARY_COLOR)
+        prefs.remove(Key.SECONDARY_COLOR)
+        prefs.remove(Key.TERTIARY_COLOR)
+        prefs.remove(Key.BACKGROUND_COLOR)
+        prefs.remove(Key.SURFACE_COLOR)
+    }
+
+    private fun keyFor(role: AppearanceColorRole): Preferences.Key<Int> = when (role) {
+        AppearanceColorRole.Primary -> Key.PRIMARY_COLOR
+        AppearanceColorRole.Secondary -> Key.SECONDARY_COLOR
+        AppearanceColorRole.Tertiary -> Key.TERTIARY_COLOR
+        AppearanceColorRole.Background -> Key.BACKGROUND_COLOR
+        AppearanceColorRole.Surface -> Key.SURFACE_COLOR
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, file: File): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(file.path).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrDefault(bitmap)
+    }
+
+    private fun downscaleIfNeeded(bitmap: Bitmap, maxEdge: Int): Bitmap {
+        val longest = max(bitmap.width, bitmap.height)
+        if (longest <= maxEdge) return bitmap
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val w = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
+        val h = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+    }
+
+    private companion object {
+        const val MAX_BACKDROP_IMPORT_BYTES = 24L * 1024 * 1024
+        const val MAX_BACKDROP_EDGE = 2160
     }
 }
 

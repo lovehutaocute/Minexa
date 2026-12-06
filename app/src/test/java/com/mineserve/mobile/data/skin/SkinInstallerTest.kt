@@ -1,9 +1,11 @@
 package com.mineserve.mobile.data.skin
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -18,95 +20,81 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * 主题包安装链路的验收用例。
  *
- * 锁的都是「放过去就会变成线上事故」的那几条：
+ * 覆盖：
+ * - 内置主题包（`assets/themes/furina-cloud.mctheme` 存在且 `BUILTIN_IDS` 包含 `furina-cloud`）；
  * - zip slip / 可执行内容 / 非法颜色 / 缺 background / 校验和不符 —— 必须拒绝；
- * - 正常包 —— 必须装成功，且解析出来的配色与包里写的一致；
- * - 内置包 —— 必须真的能装上（`assets/themes/` 下的 `.mctheme` 就是这个功能的默认内容）。
+ * - 正常 `.mctheme` 包 —— 必须能正常导入、解析、导出且字节一致。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = android.app.Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SkinInstallerTest {
 
     private val context = org.robolectric.RuntimeEnvironment.getApplication()
     private val installer = SkinInstaller(context)
 
-    private fun internalPack(name: String): File =
-        File("src/main/assets/themes/$name").also { require(it.isFile) { "缺少内置包 $name" } }
-
-    /** 取内置包里的真实背景图，用来让「其它方面都合法」的测试包能通过图片预检。 */
-    private fun realBackground(): ByteArray = ZipFile(internalPack("mist-neutral.mctheme")).use { zip ->
-        zip.getInputStream(zip.getEntry("assets/background.webp")).readBytes()
+    /** 生成一张合法的测试 PNG 背景图。 */
+    private fun samplePng(width: Int = 64, height: Int = 96, color: Int = android.graphics.Color.rgb(63, 90, 138)): ByteArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawColor(color)
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        return out.toByteArray()
     }
 
-    private fun install(name: String) = installer.installStream(internalPack(name).inputStream())
+    @Test
+    fun `内置主题包随安装包分发并可通过流安装校验`() {
+        assertTrue("BUILTIN_IDS 应包含 furina-cloud", "furina-cloud" in SkinRuntime.BUILTIN_IDS)
+        val assetsThemesDir = File("src/main/assets/themes")
+        val bundled = assetsThemesDir.listFiles { f -> f.name.endsWith(".mctheme") }.orEmpty()
+        assertTrue(
+            "assets/themes 应内置 furina-cloud.mctheme",
+            bundled.any { it.name == "furina-cloud.mctheme" }
+        )
+        val bundledFile = bundled.first { it.name == "furina-cloud.mctheme" }
+        val result = installer.installStream(bundledFile.inputStream())
+        assertTrue("内置主题流安装失败：$result", result is SkinInstaller.Result.Ok)
+    }
 
     @Test
-    fun `内置最小包可安装并可解析出配色`() {
-        val result = install("mist-neutral.mctheme")
+    fun `外部主题包可正常安装并解析出配色与背景`() {
+        val pack = zipOf(
+            "demo.mctheme",
+            mapOf(
+                "manifest.json" to MANIFEST.toByteArray(),
+                "tokens.json" to TOKENS.toByteArray(),
+                "assets/bg.png" to samplePng()
+            )
+        )
+        val result = installer.installStream(pack.inputStream())
         assertTrue("安装失败：$result", result is SkinInstaller.Result.Ok)
-        val runtime = SkinRuntime.load(File(installer.themesDir(), "mist-neutral"), isBuiltin = true)
+        val runtime = SkinRuntime.load(File(installer.themesDir(), "demo"), isBuiltin = false)
         assertNotNull(runtime)
         val resolved = runtime!!.resolve(dark = false, targetWidthPx = 1080)
-        assertEquals("mist-neutral", resolved.id)
-        // tokens.json 里 color.light.primary = #3F5A8A
+        assertEquals("demo", resolved.id)
         assertEquals(Color(0xFF3F5A8A), resolved.scheme.primary)
-    }
-
-    @Test
-    fun `内置蝶翼主题能装上且 14 个槽位全部就位`() {
-        val result = install("firefly-pearl.mctheme")
-        assertTrue("安装失败：$result", result is SkinInstaller.Result.Ok)
-        val runtime = SkinRuntime.load(File(installer.themesDir(), "firefly-pearl"), true)!!
-        val light = runtime.resolve(dark = false, targetWidthPx = 1080)
-        val dark = runtime.resolve(dark = true, targetWidthPx = 1080)
-        assertTrue(light.scheme.background != dark.scheme.background)
-        assertNotNull("整屏背景必须解码出来", light.assets.background)
-
-        // 这套主题不给 hero/accent 插画，Hero 卡整块用贴图（heroCard），所以那两个必须为空
-        assertNull(light.assets.hero)
-        assertNull(light.assets.accent)
-        assertEquals(false, light.assets.heroOverflow)
-        assertEquals(false, light.assets.accentOverflow)
-
-        // 14 个组件槽位一个不少
-        SkinTileSlots.ALL.forEach { slot ->
-            assertNotNull("槽位 $slot 没有贴图", light.assets.tiles[slot])
-        }
-
-        // ── 落点令牌：锁的是「主题包写的值真的被界面读到了」 ──
-        assertEquals(0f, light.metrics.heroScrim, 0.001f)
-        assertEquals(Color(0xFF253671), light.ext.pillStart)
-        assertEquals(Color(0xFF3B4C9C), light.ext.pillEnd)
-        assertEquals(Color(0xFF6E86B8), light.ext.heroTrack)
-        assertEquals(Color(0xFF1DB396), light.ext.heroBarStart)
-        assertEquals(Color(0xFF7FE3C6), light.ext.heroBarEnd)
-        assertEquals(Color(0xFFFCFDFB), light.ext.glassTop)
-        assertEquals(Color(0xFFDCE4EF), light.ext.cardRim)
-        assertEquals(Color(0xFFCFF2E5), light.ext.navActiveStart)
-        // 金线描边只做在「显式写了 gold」的包上
-        assertTrue(light.ext.hasExplicitGold)
-        assertEquals(Color(0xFFC9A65A), light.ext.gold)
-        // 深色压罩用主题自己的夜色，而不是纯黑
-        assertEquals(Color(0xFF080F1E), dark.ext.deep)
+        assertNotNull("整屏背景必须解码出来", resolved.assets.background)
+        assertNotNull("预模糊底图必须生成", resolved.assets.blurredBackground)
     }
 
     @Test
     fun `导出与导入字节一致`() {
-        // 同类里前面的用例已经装过同一个内置包；落位是「先解压到 staging、再整体替换」，
-        // 目标目录残留时替换会失败，而失败只会让随后的 export 报「主题不存在」——
-        // 报错位置离真因很远，本机（Windows 文件锁）全量跑时就这样偶发红过。
-        // 这里先清干净再装，并把安装结果断言出来。
-        File(installer.themesDir(), "mist-neutral").deleteRecursively()
-        File(installer.themesDir(), "mist-neutral.source").delete()
-        val result = install("mist-neutral.mctheme")
+        File(installer.themesDir(), "demo").deleteRecursively()
+        File(installer.themesDir(), "demo.source").delete()
+        val pack = zipOf(
+            "demo-export.mctheme",
+            mapOf(
+                "manifest.json" to MANIFEST.toByteArray(),
+                "tokens.json" to TOKENS.toByteArray(),
+                "assets/bg.png" to samplePng()
+            )
+        )
+        val result = installer.installStream(pack.inputStream())
         assertTrue("安装失败：$result", result is SkinInstaller.Result.Ok)
         val out = File(context.cacheDir, "exported.mctheme")
-        out.outputStream().use { installer.export("mist-neutral", it) }
-        assertEquals(
-            internalPack("mist-neutral.mctheme").readBytes().size,
-            out.readBytes().size
-        )
+        out.outputStream().use { installer.export("demo", it) }
+        assertEquals(pack.readBytes().size, out.readBytes().size)
     }
 
     @Test
@@ -144,7 +132,7 @@ class SkinInstallerTest {
             mapOf(
                 "manifest.json" to MANIFEST.toByteArray(),
                 "tokens.json" to badTokens.toByteArray(),
-                "assets/bg.webp" to realBackground()
+                "assets/bg.png" to samplePng()
             )
         )
         val failed = assertRejected(bad)
@@ -153,7 +141,7 @@ class SkinInstallerTest {
 
     @Test
     fun `缺 background 被拒绝`() {
-        val noBg = MANIFEST.replace("{\"background\":\"assets/bg.webp\"}", "{}")
+        val noBg = MANIFEST.replace("{\"background\":\"assets/bg.png\"}", "{}")
         val bad = zipOf(
             "nobg.mctheme",
             mapOf("manifest.json" to noBg.toByteArray(), "tokens.json" to TOKENS.toByteArray())
@@ -168,7 +156,7 @@ class SkinInstallerTest {
             mapOf(
                 "manifest.json" to MANIFEST.toByteArray(),
                 "tokens.json" to TOKENS.toByteArray(),
-                "assets/bg.webp" to realBackground(),
+                "assets/bg.png" to samplePng(),
                 "checksums.json" to
                     """{"algorithm":"sha256","files":{"tokens.json":"sha256:deadbeef"}}""".toByteArray()
             )
@@ -184,7 +172,7 @@ class SkinInstallerTest {
             mapOf(
                 "manifest.json" to MANIFEST.replace("\"demo\"", "\"Demo Theme\"").toByteArray(),
                 "tokens.json" to TOKENS.toByteArray(),
-                "assets/bg.webp" to realBackground()
+                "assets/bg.png" to samplePng()
             )
         )
         assertRejected(bad)
@@ -196,7 +184,6 @@ class SkinInstallerTest {
         assertNull(parseHexColor("#3A55A"))
         assertNull(parseHexColor("rgb(1,2,3)"))
         assertNotNull(parseHexColor("#3A55A8"))
-        // 8 位色值超过 Int.MAX_VALUE，必须走 Long 截断而不是崩溃
         assertNotNull(parseHexColor("#F53A55A8"))
     }
 
@@ -205,9 +192,32 @@ class SkinInstallerTest {
         val white = parseRgba("#FFFFFF")!!
         val black = parseRgba("#000000")!!
         assertEquals(21.0, contrastRatio(white, black), 0.01)
-        // 50% 透明的前景在白底上，对比度必须远小于纯黑
         val half = parseRgba("#80000000")!!
         assertTrue(contrastRatio(half, white) < 4.5)
+    }
+
+    @Test
+    fun `内置 furina-cloud 主题包可通过完整校验且包含全部槽位`() {
+        val packFile = File("src/main/assets/themes/furina-cloud.mctheme").takeIf { it.isFile }
+            ?: File("docs/furina-cloud.mctheme")
+        assertTrue("缺少 furina-cloud.mctheme: ${packFile.absolutePath}", packFile.isFile)
+        val result = installer.installStream(packFile.inputStream())
+        assertTrue("安装失败：$result", result is SkinInstaller.Result.Ok)
+        val ok = result as SkinInstaller.Result.Ok
+        assertEquals("furina-cloud", ok.manifest.id)
+        assertTrue("不应有对比度警告：${ok.warnings}", ok.warnings.isEmpty())
+
+        val runtime = SkinRuntime.load(File(installer.themesDir(), "furina-cloud"), isBuiltin = true)
+        assertNotNull(runtime)
+        val light = runtime!!.resolve(dark = false, targetWidthPx = 1080)
+        assertTrue(light.assets.heroOverflow)
+        assertTrue(light.assets.heroOverflowRightRatio > 0f)
+        assertEquals("cover", light.assets.tiles[SkinTileSlots.HERO_CARD]?.scale)
+        assertNotNull(light.assets.tiles[SkinTileSlots.NAV_DASHBOARD])
+        assertNotNull(light.assets.tiles[SkinTileSlots.NAV_MORE])
+        val dark = runtime.resolve(dark = true, targetWidthPx = 1080)
+        assertNotNull(dark.assets.tilesDark[SkinTileSlots.HERO_CARD])
+        assertNotNull(dark.assets.tilesDark[SkinTileSlots.CARD])
     }
 
     private fun assertRejected(pack: File): SkinInstaller.Result.Failed {
@@ -239,7 +249,7 @@ class SkinInstallerTest {
           "description": "d",
           "minAppVersionCode": 1,
           "supportsDark": true,
-          "assets": {"background":"assets/bg.webp"}
+          "assets": {"background":"assets/bg.png"}
         }
         """
 
@@ -262,7 +272,6 @@ class SkinInstallerTest {
             "gold", "goldInk", "topGlow", "navSurface"
         )
 
-        /** 32 角色色 + 24 扩展色各两套，全部用同一个合法色值，只为通过结构校验。 */
         val TOKENS: String = buildString {
             append("{\"schemaVersion\":1,\"shape\":{},\"metrics\":{},")
             append("\"color\":{")

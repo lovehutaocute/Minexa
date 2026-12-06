@@ -645,4 +645,55 @@ class StartupPhaseTest {
         }
         assertTrue("下载档之后不应回落到准备环境", trace.last().progress >= 0.40f)
     }
+
+    @Test
+    fun bdsAcceptingClientsIsNotPrematurelyTreatedAsReady() {
+        // 真实 BDS 1.26.63.1 启动日志序列：
+        // Accepting clients on [::]:19311 出现在 Pack Stack 与信令登录之前，
+        // 在 box64 转译下距离真正就绪（Server started.）仍有数十秒到数分钟。
+        val beforeReady = listOf(
+            "[bds] 正在准备可执行副本（公共存储不可执行，需复制到应用私有目录）",
+            "[bds] 正在以 box64 转译启动 BDS 1.26.63.1（首次启动较慢，转译执行性能低于原生）",
+            "[bds] 若见到 box64 的 Loading needed libs 提示可忽略，以出现 Starting Server 为准",
+            "NO LOG FILE! - setting up server logging...",
+            "NO LOG FILE! - [2026-11-09 12:34:08:401 INFO] Starting Server",
+            "NO LOG FILE! - [2026-11-09 12:34:08:401 INFO] Version: 1.26.63.1",
+            "NO LOG FILE! - [2026-11-09 12:34:08:404 INFO] Level Name: mv_seed",
+            "NO LOG FILE! - [2026-11-09 12:34:09:510 INFO] Opening level 'worlds/mv_seed/db'",
+            "NO LOG FILE! - [2026-11-09 12:34:09:562 INFO] Accepting clients on [::]:19311",
+            "NO LOG FILE! - [2026-11-09 12:34:10:421 INFO] Pack Stack - [00] BP_func",
+            "NO LOG FILE! - [2026-11-09 12:34:11:297 INFO] Signed in to signaling service successfully"
+        )
+        val traceBefore = foldPhases(beforeReady, StartupPhase.PreparingEnvironment)
+        assertTrue(
+            "Server started. 之前绝不能判为 Ready，实际轨迹: $traceBefore",
+            traceBefore.none { it == StartupPhase.Ready }
+        )
+        assertEquals(StartupPhase.CreatingWorld, traceBefore.last())
+
+        // Accepting clients on 应归属网络监听阶段，而非 Ready
+        assertEquals(
+            StartupPhase.StartingNetwork,
+            startupPhaseForLog("NO LOG FILE! - [2026-11-09 12:34:09:562 INFO] Accepting clients on [::]:19311")
+        )
+        assertEquals(
+            StartupPhase.StartingNetwork,
+            startupPhaseForLog("NO LOG FILE! - [2026-11-09 12:33:02:560 INFO] IPv4 supported, port: 19311: Used for gameplay")
+        )
+
+        // 直到核心真正输出 Server started. 才进入 Ready
+        val fullTrace = foldPhases(
+            beforeReady + "NO LOG FILE! - [2026-11-09 12:34:13:569 INFO] Server started.",
+            StartupPhase.PreparingEnvironment
+        )
+        assertEquals(StartupPhase.Ready, fullTrace.last())
+    }
+
+    @Test
+    fun nonServerSubsystemLogsNeverTriggerReady() {
+        assertNull(startupPhaseForLog("[tunnel] start proxy success - done!"))
+        assertNull(startupPhaseForLog("[auto] 「定时任务」启动完成"))
+        assertNull(startupPhaseForLog("[import] 导入完成 (server started)"))
+        assertNull(startupPhaseForLog("[bds] 若见到 box64 的 Loading needed libs 提示可忽略，以出现 Starting Server 为准"))
+    }
 }

@@ -56,11 +56,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FileUpload
-import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.skin.SkinEntry
-import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.McSurfaceCard
+import com.mineserve.mobile.ui.SubPageTopHeader
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.McIcon
@@ -78,6 +78,7 @@ import com.mineserve.mobile.ui.components.AppDialog
  * - 删除当前生效主题会被仓库拒绝，界面照抄仓库给的提示，不做「先自动切走」的隐式行为；
  * - 导入走 SAF（不限 MIME），不申请任何存储权限 —— 主题包来自任意位置，也可能被改名成 `.zip`。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun ThemeScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -134,7 +135,10 @@ fun ThemeScreen(onBack: () -> Unit) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
     ) {
-        BackBar(title = stringResource(R.string.theme_title), onBack = onBack)
+        SubPageTopHeader(
+            title = stringResource(R.string.theme_title),
+            subtitle = stringResource(R.string.theme_pack_subtitle)
+        )
         Spacer(Modifier.height(4.dp))
         Text(
             stringResource(R.string.theme_intro),
@@ -144,14 +148,6 @@ fun ThemeScreen(onBack: () -> Unit) {
             modifier = Modifier.padding(horizontal = McSpacing.Page)
         )
         Spacer(Modifier.height(8.dp))
-
-        // 毛玻璃开关：默认跟随主题（启用主题包就开、默认配色就关），手动拨过就记住。
-        GlassCard(
-            checked = state.glassEnabled,
-            following = state.glassOverride == null,
-            onToggle = { on -> scope.launch { repo.setGlass(on) } },
-            onFollow = { scope.launch { repo.setGlass(null) } }
-        )
 
         if (notice != null) {
             Card(
@@ -193,7 +189,7 @@ fun ThemeScreen(onBack: () -> Unit) {
                 entry = entry,
                 selected = entry.id == state.activeId,
                 onApply = { if (entry.id != state.activeId) scope.launch { repo.select(entry.id) } },
-                onDelete = { pendingDelete = entry },
+                onDelete = if (entry.isBuiltin) null else { { pendingDelete = entry } },
                 onExport = {
                     pendingExportId = entry.id
                     exporter.launch("${entry.id}-${entry.version.ifBlank { "1" }}.mctheme")
@@ -248,65 +244,6 @@ fun ThemeScreen(onBack: () -> Unit) {
     }
 }
 
-@Composable
-private fun GlassCard(
-    checked: Boolean,
-    following: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onFollow: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = McSpacing.Page, vertical = 4.dp),
-        shape = McShape.Card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line)
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.theme_glass_title),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        stringResource(R.string.theme_glass_desc),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = Muted
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                McSwitch(checked = checked, onCheckedChange = onToggle)
-            }
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (following) {
-                    Text(
-                        stringResource(
-                            if (checked) R.string.theme_glass_following_on
-                            else R.string.theme_glass_following_off
-                        ),
-                        fontSize = 10.sp,
-                        color = Muted,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                    // 只有手动设过才给「跟随主题」的回头路，否则这是一行空按钮。
-                    TextButton(onClick = onFollow, modifier = Modifier.heightIn(min = 32.dp)) {
-                        Text(stringResource(R.string.theme_glass_follow), fontSize = 11.sp, color = Indigo)
-                    }
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThemeRow(
@@ -316,20 +253,20 @@ private fun ThemeRow(
     onDelete: (() -> Unit)?,
     onExport: (() -> Unit)?
 ) {
-    Card(
+    McSurfaceCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = McSpacing.Page, vertical = 4.dp)
+            .clip(McShape.Card)
             .combinedClickable(
                 onClick = onApply,
                 onLongClick = if (onDelete != null) onDelete else null
             ),
         shape = McShape.Card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = if (selected) {
             androidx.compose.foundation.BorderStroke(1.5.dp, Indigo)
         } else {
-            androidx.compose.foundation.BorderStroke(1.dp, Line)
+            null
         }
     ) {
         Row(

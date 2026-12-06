@@ -109,11 +109,16 @@ object StorageAccess {
      */
     fun allFilesSettingsIntent(context: Context): Intent? {
         if (!requiresAllFilesAccess()) return null
-        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+        val appSpecific = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return intent.takeIf { it.resolveActivity(context.packageManager) != null }
+        if (appSpecific.resolveActivity(context.packageManager) != null) return appSpecific
+        // 部分 Android 11–17 定制 ROM / TV 拦截带 package URI 的专项页，退回全局「所有文件访问」列表页
+        val generic = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return generic.takeIf { it.resolveActivity(context.packageManager) != null }
     }
 
     /** 兜底：应用详情页（几乎所有 ROM 都可用，用户可在「权限」里手动给存储） */

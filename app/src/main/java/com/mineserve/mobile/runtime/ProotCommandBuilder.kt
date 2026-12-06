@@ -199,4 +199,67 @@ object ProotCommandBuilder {
         "export PROOT_TMP_DIR='$prootTmpDir'; " +
             "export TMPDIR='$prootTmpDir'; exec " +
             args.joinToString(" ") { quote(it) }
+
+    /**
+     * 构建 Termux 容器（通过 PRoot 挂载标准 `/data/data/com.termux/files/{usr,home}`）的启动参数。
+     *
+     * 说明：
+     * - 使用 `-r /` 继承系统目录并绑定 Termux 独立前缀，利用 `libproot-loader.so`
+     *   绕过 Android `targetSdk >= 29` 的 `app_data_file` 执行限制；
+     * - **不传 `--change-id=0:0`**：Termux 的 `pkg`/`apt` 在检测到 `uid == 0` 时会告警或拒绝执行。
+     */
+    fun buildTermuxArgs(
+        prootPath: String,
+        usrDir: String,
+        homeDir: String,
+        workspaceDir: String? = null,
+        timeZoneId: String? = null,
+        command: String? = null
+    ): List<String> {
+        val args = mutableListOf<String>()
+        args += prootPath
+        args += "--kill-on-exit"
+        args += "--link2symlink"
+        args += "-L"
+        args += "-r"
+        args += "/"
+        args += "-b"
+        args += "$usrDir:${TermuxBootstrapInstaller.TERMUX_GUEST_USR}"
+        args += "-b"
+        args += "$homeDir:${TermuxBootstrapInstaller.TERMUX_GUEST_HOME}"
+        if (!workspaceDir.isNullOrBlank()) {
+            args += "-b"
+            args += "$workspaceDir:/srv/minexa"
+        }
+        args += "-w"
+        args += TermuxBootstrapInstaller.TERMUX_GUEST_HOME
+
+        args += "${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/bin/env"
+        args += "-i"
+        args += "HOME=${TermuxBootstrapInstaller.TERMUX_GUEST_HOME}"
+        args += "PREFIX=${TermuxBootstrapInstaller.TERMUX_GUEST_USR}"
+        args += "PATH=${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/bin:${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/bin/applets:/system/bin:/system/xbin"
+        args += "LD_LIBRARY_PATH=${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/lib"
+        args += "TMPDIR=${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/tmp"
+        args += "TERM=xterm-256color"
+        args += "COLORTERM=true"
+        args += "LANG=en_US.UTF-8"
+        args += "SSL_CERT_FILE=${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/etc/tls/cert.pem"
+        args += "CURL_CA_BUNDLE=${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/etc/tls/cert.pem"
+        if (!timeZoneId.isNullOrBlank()) {
+            args += "TZ=$timeZoneId"
+        }
+
+        val bash = "${TermuxBootstrapInstaller.TERMUX_GUEST_USR}/bin/bash"
+        if (command == null) {
+            args += bash
+            args += "-l"
+            args += "-i"
+        } else {
+            args += bash
+            args += "-c"
+            args += command
+        }
+        return args
+    }
 }

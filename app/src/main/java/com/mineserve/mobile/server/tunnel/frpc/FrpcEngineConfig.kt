@@ -51,7 +51,7 @@ object FrpcEngineConfig {
      *
      * 若要换成分发自己的引擎，替换本地址即可，不必重新发版。
      */
-    const val METADATA_URL = "https://edgecubemc.com/app/ecpkg/metadata/frp/frpc0.69.1.json"
+    const val METADATA_URL = "https://edgecubemc.com/app/ecpkg/metadata/frp/frpc0.70.1.json"
 
     /**
      * ecpkg 目录清单，用于**自动发现** frpc 元数据地址。
@@ -137,7 +137,7 @@ object FrpcEngineConfig {
     }
 
     /** 国内直连通常比「GitHub 原始地址 + 反代」更快的域名。 */
-    private val DOMESTIC_HOSTS = listOf("gitee.com", "gitee.io")
+    private val DOMESTIC_HOSTS = listOf("gitcode.com", "gitee.com", "gitee.io")
 
     /**
      * 把国内可达的源提到前面（Gitee）。

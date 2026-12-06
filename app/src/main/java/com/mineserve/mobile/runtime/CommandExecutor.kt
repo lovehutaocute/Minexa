@@ -20,11 +20,18 @@ import java.util.concurrent.TimeUnit
 class CommandExecutor(
     private val installer: BootstrapInstaller,
     /**
-     * 随 APK 打包的共享库目录（nativeLibraryDir），用于兜底链接缺失的 Termux 依赖。
-     * 为 null 时行为与加这个参数之前完全一致。
+     * 随 APK 打包的共享库目录（nativeLibraryDir）的惰性提供器，用于兜底链接缺失的 Termux 依赖。
+     * 延迟到真正执行命令时才求值，避免冷启动主线程扫描 nativeLibraryDir。
      */
-    private val extraLibraryDir: String? = null
+    private val extraLibraryDirProvider: () -> String? = { null }
 ) {
+    constructor(
+        installer: BootstrapInstaller,
+        extraLibraryDir: String?
+    ) : this(installer, extraLibraryDirProvider = { extraLibraryDir })
+
+    private val extraLibraryDir: String?
+        get() = extraLibraryDirProvider()
 
     /** 一次带超时的执行结果：退出码 + 输出尾部。 */
     data class ExecResult(val code: Int, val tail: String)
@@ -85,7 +92,10 @@ class CommandExecutor(
             add("/system/bin")
             add("/system/xbin")
         }.distinct().joinToString(":")
-        return linkedMapOf(
+        val tz = runCatching { java.util.TimeZone.getDefault().id }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() && it != "GMT" }
+        return linkedMapOf<String, String>(
             "HOME" to "$prefix/home",
             "PATH" to pathDirs,
             "TMPDIR" to tmpDir,
@@ -96,10 +106,12 @@ class CommandExecutor(
             "TERM" to "xterm-256color",
             "LANG" to "en_US.UTF-8",
             "COLORTERM" to "true"
-        )
+        ).apply {
+            if (tz != null) put("TZ", tz)
+        }
     }
 
-    /** 构建命令执行参数：优先直连 nativeLibraryDir 二进制或原生 libshell.so，摆脱 app_data_file 执行限制 */
+    /** 构建命令执行参数：优先直连 nativeLibraryDir 二进制或原生 libmksh.so，摆脱 app_data_file 执行限制 */
     private fun buildExecCommand(command: List<String>): List<String> {
         val first = command.firstOrNull()
         if (first != null && isBundledNativeExecutable(first)) {
@@ -112,7 +124,7 @@ class CommandExecutor(
         val rcFile = File(nativeRuntime, "etc/minexa.mkshrc").takeIf { it.isFile }
         val rcPrefix = if (nativeShell != null && rcFile != null) ". ${shellQuote(rcFile.absolutePath)}; " else ""
         val envSetup = buildString {
-            listOf("PATH", "LD_LIBRARY_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "PREFIX", "HOME", "TMPDIR").forEach { key ->
+            listOf("PATH", "LD_LIBRARY_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "PREFIX", "HOME", "TMPDIR", "TZ").forEach { key ->
                 envMap[key]?.let { value -> append("export ").append(key).append('=').append(shellQuote(value)).append("; ") }
             }
             append(rcPrefix)

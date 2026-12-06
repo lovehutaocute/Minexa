@@ -27,7 +27,9 @@ import java.io.File
 abstract class FrpcBackend(
     protected val runtime: FrpcRuntime,
     protected val processManager: FrpcProcessManager,
-    final override val type: TunnelType
+    final override val type: TunnelType,
+    protected val slotId: String = FrpcProcessManager.DEFAULT_SLOT,
+    protected val logTag: String? = null
 ) : TunnelBackend {
 
     private val _state = MutableStateFlow(TunnelState())
@@ -40,8 +42,16 @@ abstract class FrpcBackend(
     protected val tunnelDir: File
         get() = File(runtime.engineDir.parentFile ?: runtime.engineDir, "tunnel").apply { mkdirs() }
 
+    /** 用于配置文件命名的安全后缀；默认槽位返回 null，保持既有文件名不变。 */
+    protected val slotFileSuffix: String?
+        get() = if (slotId == FrpcProcessManager.DEFAULT_SLOT) null
+        else slotId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48)
+
     final override fun attachLog(logger: (String) -> Unit) {
         this.logger = logger
+        // 多隧道独立槽位不抢占默认槽位的全局 logSink/stateSinks。
+        if (slotId != FrpcProcessManager.DEFAULT_SLOT) return
+
         // 管理器常驻（应用级单例），界面重建后要能重新接到当前日志流上，
         // 所以每次 attach 都把日志回调重挂一遍，并回放历史。
         //
@@ -71,7 +81,7 @@ abstract class FrpcBackend(
                 if (stoppingIntentionally) {
                     updateState(TunnelStatus.Stopped)
                 } else {
-                    val output = processManager.logSnapshot().joinToString("\n")
+                    val output = processManager.slotLogSnapshot(slotId).joinToString("\n")
                     updateState(
                         TunnelStatus.Failed,
                         errorMessage = diagnoseFailure(exitCode ?: -1, output)
@@ -117,13 +127,25 @@ abstract class FrpcBackend(
                 )
             }
 
-            processManager.clearLog()
+            processManager.clearSlotLog(slotId)
             stoppingIntentionally = false
 
             val configFile = prepareConfig(config)
             log("配置已写入 ${configFile.name}")
 
-            processManager.start(configFile, runtime, extraEnv(config), owner = self)
+            if (slotId == FrpcProcessManager.DEFAULT_SLOT) {
+                processManager.start(configFile, runtime, extraEnv(config), owner = self)
+            } else {
+                processManager.startSlot(
+                    slotId = slotId,
+                    configFile = configFile,
+                    runtime = runtime,
+                    extraEnv = extraEnv(config),
+                    logTag = logTag,
+                    onLog = { line -> logger?.invoke(line) },
+                    onState = { status, exitCode -> onProcessState(status, exitCode) }
+                )
+            }
             onProcessStarted(config)
         }
     }.onFailure { e ->
@@ -137,7 +159,7 @@ abstract class FrpcBackend(
     final override suspend fun stop() {
         stoppingIntentionally = true
         // 等它真的退出：不等的话紧接着切到另一条隧道时，新旧进程会短暂争同一个本地端口。
-        processManager.stopAndWait()
+        processManager.stopSlotAndWait(slotId)
         updateState(TunnelStatus.Stopped)
     }
 

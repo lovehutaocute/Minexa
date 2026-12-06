@@ -56,10 +56,21 @@ class BdsVersionMatrixTest {
     private val seedOnly: Boolean = System.getProperty("bdsMatrixSeedOnly") == "1"
 
     /** 与 APK 一起分发的 x86 运行库（判断「缺库」时必须算进来） */
-    private fun bundledX86LibDir(): File? = listOf(
-        File("src/main/assets/box64/x86libs"),
-        File("app/src/main/assets/box64/x86libs")
-    ).firstOrNull { it.isDirectory }
+    private fun bundledX86LibDir(): File? {
+        listOf(
+            File("src/main/assets/box64/x86libs"),
+            File("app/src/main/assets/box64/x86libs")
+        ).firstOrNull { it.isDirectory }?.let { return it }
+        val archive = listOf(
+            File("src/main/assets/box64/x86libs.tar.xz"),
+            File("app/src/main/assets/box64/x86libs.tar.xz")
+        ).firstOrNull { it.isFile } ?: return null
+        val extracted = File("build/bds-matrix/x86libs")
+        if (!File(extracted, "libc.so.6").isFile) {
+            archive.inputStream().use { BdsRuntime.extractX86LibsTarXz(it, extracted) }
+        }
+        return extracted.takeIf { it.isDirectory }
+    }
 
     private val outDir = File("build/bds-matrix").apply { mkdirs() }
 

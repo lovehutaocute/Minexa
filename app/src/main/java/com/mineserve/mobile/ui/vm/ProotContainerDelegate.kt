@@ -19,6 +19,7 @@ internal class ProotContainerDelegate(
     private val isInstalling: StateFlow<Boolean>,
     private val setJavaOperation: (String?) -> Unit,
     private val refreshJava: () -> Unit,
+    private val onBeforeDeleteContainer: (ProotDistro) -> Unit = {},
     private val reportMessage: (String) -> Unit,
     private val reportError: (String) -> Unit
 ) {
@@ -67,6 +68,7 @@ internal class ProotContainerDelegate(
             return
         }
         setJavaOperation(str(R.string.msg_java_op_deleting, distro.displayName))
+        onBeforeDeleteContainer(distro)
         scope.launch {
             try {
                 val ok = withContext(Dispatchers.IO) {

@@ -84,8 +84,10 @@ class SkinInstaller(private val context: Context) {
             return Result.Failed("主题包文件数过多（${entries.size} > ${SkinPack.MAX_ENTRIES}）")
         }
 
-        // 2. 解压到 staging
-        val staging = File(themesDir(), ".staging-${System.nanoTime()}").apply { mkdirs() }
+        // 2. 解压到 staging（登记为活跃临时目录，防止冷启动异步 bootstrap 误清正在解压的目录）
+        val stagingName = ".staging-${System.nanoTime()}"
+        activeTempDirNames.add(stagingName)
+        val staging = File(themesDir(), stagingName).apply { mkdirs() }
         return try {
             unzip(tmp, staging, entries)
             val checked = validate(staging) ?: return Result.Failed(lastError)
@@ -106,6 +108,7 @@ class SkinInstaller(private val context: Context) {
             Result.Failed(friendly(t))
         } finally {
             runCatching { staging.deleteRecursively() }
+            activeTempDirNames.remove(stagingName)
         }
     }
 
@@ -394,17 +397,23 @@ class SkinInstaller(private val context: Context) {
     /** 同分区 rename 是原子的；跨分区（或 rename 失败）退回「复制 + 删除」。 */
     private fun replaceDir(src: File, target: File) {
         val parent = target.parentFile ?: return
-        val trash = File(parent, ".trash-${System.nanoTime()}")
-        if (target.exists()) {
-            if (!target.renameTo(trash)) {
-                target.deleteRecursively()
+        val trashName = ".trash-${System.nanoTime()}"
+        activeTempDirNames.add(trashName)
+        val trash = File(parent, trashName)
+        try {
+            if (target.exists()) {
+                if (!target.renameTo(trash)) {
+                    target.deleteRecursively()
+                }
             }
+            if (!src.renameTo(target)) {
+                src.copyRecursively(target, overwrite = true)
+                src.deleteRecursively()
+            }
+        } finally {
+            trash.deleteRecursively()
+            activeTempDirNames.remove(trashName)
         }
-        if (!src.renameTo(target)) {
-            src.copyRecursively(target, overwrite = true)
-            src.deleteRecursively()
-        }
-        trash.deleteRecursively()
     }
 
     private fun friendly(t: Throwable): String = when (t) {
@@ -412,7 +421,10 @@ class SkinInstaller(private val context: Context) {
         else -> "导入失败：${t.message ?: t.javaClass.simpleName}"
     }
 
-    private companion object {
-        const val TAG = "SkinInstaller"
+    internal companion object {
+        private const val TAG = "SkinInstaller"
+        private val activeTempDirNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        fun isTempDirActive(name: String): Boolean = activeTempDirNames.contains(name)
     }
 }

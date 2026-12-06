@@ -1,11 +1,13 @@
 package com.mineserve.mobile
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.mineserve.mobile.data.ScheduleManager
 import com.mineserve.mobile.data.AutomationScheduler
+import com.mineserve.mobile.data.ServerEventNotifier
 import com.mineserve.mobile.service.McForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,30 +30,30 @@ class BootReceiver : BroadcastReceiver() {
         val isBoot = intentAction == Intent.ACTION_BOOT_COMPLETED ||
             intentAction == "android.intent.action.QUICKBOOT_POWERON" ||
             intentAction == "com.htc.intent.action.QUICKBOOT_POWERON"
-        if (!isBoot) return
+        val isPackageReplaced = intentAction == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (!isBoot && !isPackageReplaced) return
 
-        // 重新注册每日定时开/停服闹钟
+        // 重新注册每日定时开/停服与自动化闹钟（系统重启或应用更新后闹钟会清空）
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                runCatching { McApplication.get(context).repository.configFlow.first() }
+                runCatching { McApplication.get(context).repository.currentConfig() }
                     .getOrNull()
                     ?.let { config ->
                         ScheduleManager.register(context, config)
-                        // 自动化定时任务同样在重启后不保留闹钟，按配置重排最近一条。
-                        AutomationScheduler.register(
-                            context,
-                            AutomationScheduler.withNextRunsAssigned(config.automationTasks)
-                        )
+                        val assigned = AutomationScheduler.withNextRunsAssigned(config.automationTasks)
+                        AutomationScheduler.register(context, assigned)
                     }
                 // 开机后纠正桌面组件（重启前可能停留在“运行中”）
-                com.mineserve.mobile.data.WidgetUpdater.refresh(context)
+                if (isBoot) {
+                    com.mineserve.mobile.data.WidgetUpdater.refresh(context)
+                }
             } finally {
                 pending.finish()
             }
         }
 
-        val bootAuto = context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+        val bootAuto = isBoot && context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_BOOT_AUTO_START, false)
         if (bootAuto) {
             Log.i(TAG, "开机自启：拉起前台保活服务")
@@ -63,6 +65,23 @@ class BootReceiver : BroadcastReceiver() {
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "开机自启前台服务被系统拦截 (targetSdk 35+ 策略或未加电池白名单): ${e.message}")
+                val launchIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val pi = PendingIntent.getActivity(
+                    context,
+                    ServerEventNotifier.ID_BOOT_FGS_BLOCKED,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                ServerEventNotifier.notify(
+                    context = context,
+                    title = context.getString(R.string.boot_fgs_blocked_title),
+                    text = context.getString(R.string.boot_fgs_blocked_text),
+                    id = ServerEventNotifier.ID_BOOT_FGS_BLOCKED,
+                    requiredLevel = 1,
+                    contentIntent = pi
+                )
             }
         }
     }

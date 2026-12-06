@@ -47,13 +47,12 @@ data class SkinAssets(
      * 滚动时只做一次纹理采样，老机器也不会掉帧（不碰 RenderEffect/RenderScript）。
      */
     val blurredBackground: ImageBitmap? = null,
-    /**
-     * 立绘是否允许**探出卡片边界**（`manifest.assetsMeta.hero.scale == "overflow"`）。
-     *
-     * 默认 false = 铺满卡片并裁切（老包的行为）；true 时 hero 图按卡片高度等比放大后
-     * 居中靠右绘制，不再被卡片圆角裁掉，角色可以伸到卡片外面。
-     */
+    /** 立绘是否允许**探出卡片边界**（`manifest.assetsMeta.hero.scale == "overflow"`）。 */
     val heroOverflow: Boolean = false,
+    /** `assetsMeta.hero` 的溢出参数（0/默认表示沿用旧包布局）。 */
+    val heroOverflowScale: Float = 0f,
+    val heroOverflowRightRatio: Float = 0f,
+    val heroOverflowTopFraction: Float = 0.5f,
     /** 启动条插画同上（`assetsMeta.accent.scale == "overflow"`）。 */
     val accentOverflow: Boolean = false,
     /**
@@ -99,7 +98,9 @@ data class SkinTile(
     val designWidth: Float = 0f,
     val designHeight: Float = 0f,
     /** 开则只取形状、按语义色染色（见 `drawSkinTile`）。 */
-    val tint: Boolean = false
+    val tint: Boolean = false,
+    /** 缩放模式：默认拉伸/九宫格；`"cover"` 时等比居中铺满并裁切多余边缘。 */
+    val scale: String = "crop"
 ) {
     val isNinePatch: Boolean get() = left + top + right + bottom > 0f
 
@@ -137,10 +138,18 @@ object SkinTileSlots {
     const val DIALOG = "dialog"
     const val BANNER = "banner"
     const val CHIP = "chip"
+    const val NAV_DASHBOARD = "navDashboard"
+    const val NAV_DOWNLOAD = "navDownload"
+    const val NAV_SERVER = "navServer"
+    const val NAV_FILES = "navFiles"
+    const val NAV_TERMINAL = "navTerminal"
+    const val NAV_SETTINGS = "navSettings"
+    const val NAV_MORE = "navMore"
 
     val ALL = setOf(
         CARD, CARD_COMPACT, START_BUTTON, STOP_BUTTON, PILL_BUTTON, ROW_BUTTON,
-        PRIMARY_BUTTON, HERO_CARD, INPUT_FIELD, HEADER, NAVBAR, DIALOG, BANNER, CHIP
+        PRIMARY_BUTTON, HERO_CARD, INPUT_FIELD, HEADER, NAVBAR, DIALOG, BANNER, CHIP,
+        NAV_DASHBOARD, NAV_DOWNLOAD, NAV_SERVER, NAV_FILES, NAV_TERMINAL, NAV_SETTINGS, NAV_MORE
     )
 }
 
@@ -175,11 +184,24 @@ class SkinRuntime private constructor(
     val isBuiltin: Boolean
 ) {
     private var cached: SkinResolved? = null
-    private var cachedWidth = 0
-    private var cachedAssets: SkinAssets = SkinAssets()
+    private var cachedTokensOnly: SkinResolved? = null
+    @Volatile private var cachedWidth = 0
+    @Volatile private var cachedAssets: SkinAssets = SkinAssets()
 
     /** 是否为 [SkinRuntime.builtin] 生成的兜底实例（无目录、无令牌）。 */
     val isFallback: Boolean get() = dir == null
+
+    /** 当前目标宽度对应的主题位图是否已在后台完成预热。 */
+    fun isPrewarmed(targetWidthPx: Int): Boolean =
+        isFallback || (targetWidthPx > 0 && cachedWidth == targetWidthPx)
+
+    /** 当前主题包的背景图文件（仅非兜底主题包且文件存在时非 null）。 */
+    fun backgroundFile(): File? {
+        val root = dir ?: return null
+        val rel = manifest.assets["background"].orEmpty()
+        if (rel.isBlank()) return null
+        return resolveInside(root, rel)
+    }
 
     /**
      * 在 IO 线程上先把图片解码好。
@@ -191,13 +213,28 @@ class SkinRuntime private constructor(
         if (targetWidthPx > 0) assetsFor(targetWidthPx)
     }
 
-    fun resolve(dark: Boolean, targetWidthPx: Int): SkinResolved {
+    /**
+     * 解析主题令牌与位图。
+     *
+     * @param allowSyncAssetDecode 为 false 时若位图尚未在 IO 线程预热完成，则先返回纯配色/形状令牌
+     *   与空 [SkinAssets]，绝不在主线程同步解码大图与贴图，避免阻塞冷启动首帧或转屏首帧。
+     */
+    fun resolve(
+        dark: Boolean,
+        targetWidthPx: Int,
+        allowSyncAssetDecode: Boolean = true
+    ): SkinResolved {
         val key = dark to targetWidthPx
-        cached?.let { if (it.cacheKey == key) return it }
-        return build(dark, targetWidthPx).also { cached = it }
+        val useAssets = allowSyncAssetDecode || isPrewarmed(targetWidthPx)
+        if (useAssets) {
+            cached?.let { if (it.cacheKey == key) return it }
+            return build(dark, targetWidthPx, decodeAssets = true).also { cached = it }
+        }
+        cachedTokensOnly?.let { if (it.cacheKey == key) return it }
+        return build(dark, targetWidthPx, decodeAssets = false).also { cachedTokensOnly = it }
     }
 
-    private fun build(dark: Boolean, targetWidthPx: Int): SkinResolved {
+    private fun build(dark: Boolean, targetWidthPx: Int, decodeAssets: Boolean): SkinResolved {
         val tokens = this.tokens
         val useDark = dark && manifest.supportsDark
         val base = if (useDark) darkColorScheme() else lightColorScheme()
@@ -271,7 +308,7 @@ class SkinRuntime private constructor(
                 navSurface = ext.navSurface.colorOr(scheme.surface)
             ),
             shape = tokens.shape, metrics = tokens.metrics, typography = tokens.typography,
-            assets = assetsFor(targetWidthPx), isBuiltin = isBuiltin, isDark = dark,
+            assets = if (decodeAssets) assetsFor(targetWidthPx) else SkinAssets(), isBuiltin = isBuiltin, isDark = dark,
             cacheKey = dark to targetWidthPx
         )
     }
@@ -281,12 +318,16 @@ class SkinRuntime private constructor(
         if (targetWidthPx == cachedWidth) return cachedAssets
         val dir = dir ?: return SkinAssets()          // 兜底主题无目录 → 无图
         val background = decode(File(dir, manifest.assets["background"].orEmpty()), targetWidthPx)
+        val heroMeta = manifest.assetsMeta["hero"]
         cachedAssets = SkinAssets(
             background = background,
             hero = decode(File(dir, manifest.assets["hero"].orEmpty()), targetWidthPx),
             accent = decode(File(dir, manifest.assets["accent"].orEmpty()), targetWidthPx),
             blurredBackground = background?.let { blurDownscale(it) },
-            heroOverflow = manifest.assetsMeta["hero"]?.scale == "overflow",
+            heroOverflow = heroMeta?.scale == "overflow",
+            heroOverflowScale = heroMeta?.overflowScale?.takeIf { it > 0f } ?: 0f,
+            heroOverflowRightRatio = heroMeta?.overflowRightRatio?.coerceIn(0f, 0.2f) ?: 0f,
+            heroOverflowTopFraction = heroMeta?.overflowTopFraction?.coerceIn(0f, 1f) ?: 0.5f,
             accentOverflow = manifest.assetsMeta["accent"]?.scale == "overflow",
             tiles = decodeTiles(dir, manifest.assets, manifest.assetsMeta),
             tilesDark = decodeTiles(dir, manifest.assetsDark, manifest.assetsMetaDark)
@@ -318,7 +359,13 @@ class SkinRuntime private constructor(
             val np = meta?.ninePatch
             val dw = meta?.width ?: 0
             val dh = meta?.height ?: 0
-            val base = SkinTile(bmp, tint = meta?.tint == true, designWidth = dw.toFloat(), designHeight = dh.toFloat())
+            val base = SkinTile(
+                bitmap = bmp,
+                tint = meta?.tint == true,
+                designWidth = dw.toFloat(),
+                designHeight = dh.toFloat(),
+                scale = meta?.scale ?: "crop"
+            )
             if (np == null || np.size != 4 || dw <= 0 || dh <= 0) {
                 out[slot] = base
                 continue
@@ -344,49 +391,15 @@ class SkinRuntime private constructor(
         f
     }.getOrNull()
 
-    /**
-     * 把背景缩到 1/[BLUR_DIVISOR] 边长，得到「毛玻璃用的底图」。
-     *
-     * 为什么这样做就是模糊：双线性缩小会把每个输出像素变成一片区域的平均色（盒式模糊），
-     * 绘制时再按面板尺寸放大，插值会把这层低频信息还原成一片柔和的色晕 —— 这正是磨砂玻璃
-     * 透出来的东西。分两级缩小（先 1/4 再 1/[BLUR_DIVISOR]）比一次缩到位更接近高斯模糊，
-     * 也避免一次大跨度采样产生摩尔纹。
-     *
-     * 代价：一张 1080×2378 的图变成 60×132（约 32KB），绘制时是一次纹理采样，
-     * 与画一个纯色块同量级 —— 这是它比 RenderEffect 更合适低端机的原因。
-     */
-    private fun blurDownscale(src: ImageBitmap): ImageBitmap? = runCatching {
-        val bmp = src.asAndroidBitmap()
-        val targetW = (bmp.width / BLUR_DIVISOR).coerceAtLeast(8)
-        val targetH = ((bmp.height.toFloat() * targetW / bmp.width).toInt()).coerceAtLeast(8)
-        val quarterW = (bmp.width / 4).coerceAtLeast(targetW)
-        val quarterH = ((bmp.height.toFloat() * quarterW / bmp.width).toInt()).coerceAtLeast(targetH)
-        val quarter = Bitmap.createScaledBitmap(bmp, quarterW, quarterH, true)
-        val blurred = Bitmap.createScaledBitmap(quarter, targetW, targetH, true)
-        if (quarter !== blurred) quarter.recycle()
-        blurred.asImageBitmap()
-    }.getOrNull()
-
     /** 单次降采样解码。bounds 预检失败/文件不存在一律返回 null，由调用方降级。 */
-    private fun decode(file: File, targetW: Int): ImageBitmap? {
-        if (!file.isFile) return null
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            if (bounds.outWidth <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= targetW && sample < 8) sample *= 2
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            BitmapFactory.decodeFile(file.path, opts)?.asImageBitmap()
-        }.getOrNull()
-    }
+    private fun decode(file: File, targetW: Int): ImageBitmap? = decodeBitmap(file, targetW)
 
     companion object {
-        /** assets 里预置的包，id 固定，不允许用户包同名覆盖。 */
-        val BUILTIN_IDS = setOf("firefly-pearl", "mist-neutral")
+        /** assets/themes 内置的主题包 id；由应用随包解包并允许选用，不可被外部导入覆盖或删除。 */
+        val BUILTIN_IDS: Set<String> = setOf("furina-cloud")
+
+        /** 历史版本曾内置的包 id，用于升级时清理旧版自动解压的残留内置包。 */
+        internal val LEGACY_BUILTIN_IDS: Set<String> = setOf("firefly-pearl", "mist-neutral")
 
         /**
          * 毛玻璃底图的缩小倍数。18 → 1080 宽的图剩 60px 宽，
@@ -403,8 +416,39 @@ class SkinRuntime private constructor(
          */
         private const val TILE_MAX_PX = 1024
 
-        /** 默认生效的内置主题（首启）。 */
-        const val DEFAULT_BUILTIN_ID = "mist-neutral"
+        /**
+         * 把背景缩到 1/[BLUR_DIVISOR] 边长，得到「毛玻璃用的底图」。
+         *
+         * 供主题包背景与用户自定义背景图共用同一套高性能预模糊管线。
+         */
+        internal fun blurDownscale(src: ImageBitmap): ImageBitmap? = runCatching {
+            val bmp = src.asAndroidBitmap()
+            val targetW = (bmp.width / BLUR_DIVISOR).coerceAtLeast(8)
+            val targetH = ((bmp.height.toFloat() * targetW / bmp.width).toInt()).coerceAtLeast(8)
+            val quarterW = (bmp.width / 4).coerceAtLeast(targetW)
+            val quarterH = ((bmp.height.toFloat() * quarterW / bmp.width).toInt()).coerceAtLeast(targetH)
+            val quarter = Bitmap.createScaledBitmap(bmp, quarterW, quarterH, true)
+            val blurred = Bitmap.createScaledBitmap(quarter, targetW, targetH, true)
+            if (quarter !== blurred) quarter.recycle()
+            blurred.asImageBitmap()
+        }.getOrNull()
+
+        /** 单次降采样解码。bounds 预检失败/文件不存在一律返回 null，由调用方降级。 */
+        internal fun decodeBitmap(file: File, targetW: Int): ImageBitmap? {
+            if (!file.isFile) return null
+            return runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.path, bounds)
+                if (bounds.outWidth <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= targetW && sample < 8) sample *= 2
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(file.path, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
 
         /** 解析一个解包后的主题目录。JSON 非法 / id 非法时返回 null。 */
         fun load(dir: File, isBuiltin: Boolean = false): SkinRuntime? = runCatching {

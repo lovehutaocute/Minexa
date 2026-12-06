@@ -65,13 +65,25 @@ internal object StatusOverlay {
             addView(TextView(context).also { info = it }.apply { text = context.getString(R.string.sox_running_stats, "--%", "--M"); setTextColor(0xFFE6EDF7.toInt()); textSize = 11f; maxLines = 1; layoutParams = LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f) })
         }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
-        val params = WindowManager.LayoutParams(dp(180), dp(32), type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = dp(10); y = dp(80) }
+        val params = WindowManager.LayoutParams(dp(180), dp(32), type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START; x = dp(10); y = dp(80)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         var downX = 0f; var downY = 0f; var originX = 0; var originY = 0
         row.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; originX = params.x; originY = params.y; true }
                 MotionEvent.ACTION_MOVE -> { params.x = originX + (event.rawX - downX).roundToInt(); params.y = originY + (event.rawY - downY).roundToInt(); runCatching { wm.updateViewLayout(row, params) }; true }
-                MotionEvent.ACTION_UP -> { if (kotlin.math.abs(event.rawX - downX) < dp(8) && kotlin.math.abs(event.rawY - downY) < dp(8)) context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)); true }
+                MotionEvent.ACTION_UP -> {
+                    if (kotlin.math.abs(event.rawX - downX) < dp(8) && kotlin.math.abs(event.rawY - downY) < dp(8)) {
+                        runCatching {
+                            context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                        }
+                    }
+                    true
+                }
                 else -> true
             }
         }

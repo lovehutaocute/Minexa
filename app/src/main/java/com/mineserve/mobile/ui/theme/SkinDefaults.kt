@@ -189,7 +189,8 @@ internal object SkinDefaults {
             metrics = MetricTokens(),
             typography = TypographyTokens(),
             assets = SkinAssets(),
-            isBuiltin = true
+            isBuiltin = true,
+            isDark = dark
         )
     }
 }

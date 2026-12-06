@@ -13,8 +13,10 @@ import java.io.File
  */
 class FrpBackend(
     runtime: FrpcRuntime,
-    processManager: FrpcProcessManager
-) : FrpcBackend(runtime, processManager, TunnelType.Frp) {
+    processManager: FrpcProcessManager,
+    slotId: String = FrpcProcessManager.DEFAULT_SLOT,
+    logTag: String? = null
+) : FrpcBackend(runtime, processManager, TunnelType.Frp, slotId, logTag) {
 
     override fun prepareConfig(config: McConfig): File {
         val raw = config.frpConfigText.trim()
@@ -23,7 +25,8 @@ class FrpBackend(
         }
 
         val toml = sanitize(raw)
-        val file = File(tunnelDir, "frpc.toml")
+        val fileName = slotFileSuffix?.let { "frpc-$it.toml" } ?: "frpc.toml"
+        val file = File(tunnelDir, fileName)
         file.writeText(toml)
         log("配置 ${toml.length} 字符")
 

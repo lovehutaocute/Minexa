@@ -73,6 +73,12 @@ internal class ServerPropertiesDelegate(
         scope.launch { refreshServerPropertiesNow() }
     }
 
+    /** 清空内存镜像（无激活核心时调用，避免切掉/删除核心后概览页残留上一个核心的提示）。 */
+    fun clearServerProperties() {
+        _serverProperties.value = emptyMap()
+        _serverPropertiesExist.value = null
+    }
+
     /**
      * 重新读一遍服务端配置文件，并**等它读完**。
      *
@@ -83,7 +89,11 @@ internal class ServerPropertiesDelegate(
      * 启动前先把真源读回来，这条坑就不存在了。
      */
     suspend fun refreshServerPropertiesNow() {
-        val dirName = activeDirName() ?: return
+        val dirName = activeDirName()
+        if (dirName == null) {
+            clearServerProperties()
+            return
+        }
         try {
             val pnx = isPowerNukkitXActive()
             // PNX 的真实配置是 pnx.yml，Java 系是 server.properties，两者要分别判定，

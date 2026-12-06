@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
 import com.mineserve.mobile.ui.theme.BackdropFrame
 import com.mineserve.mobile.ui.theme.LocalBackdropState
@@ -35,33 +37,38 @@ fun SkinBackdrop(modifier: Modifier = Modifier) {
 
     // 把「背景画在哪、用的什么变换」交给毛玻璃面板：它们按这个框在自己位置采样模糊图。
     // 写成绘制阶段读的状态；这里只在几何变化（转屏、切主题）时写，不会每帧触发重组。
-    val publishGeometry: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit = { coords ->
-        if (backdrop != null) {
-            val next = if (background != null && blurred != null) {
-                BackdropFrame(
-                    blur = blurred,
-                    imageWidth = background.width,
-                    imageHeight = background.height,
-                    size = coords.size,
-                    origin = coords.positionInWindow()
-                )
-            } else {
-                null
+    val publishGeometry = remember(backdrop, background, blurred) {
+        { coords: androidx.compose.ui.layout.LayoutCoordinates ->
+            if (backdrop != null) {
+                val next = if (background != null && blurred != null) {
+                    BackdropFrame(
+                        blur = blurred,
+                        imageWidth = background.width,
+                        imageHeight = background.height,
+                        size = coords.size,
+                        origin = coords.positionInWindow()
+                    )
+                } else {
+                    null
+                }
+                if (backdrop.frame != next) backdrop.frame = next
             }
-            if (backdrop.frame != next) backdrop.frame = next
         }
     }
 
     Box(
         modifier
             .fillMaxSize()
-            .onGloballyPositioned(publishGeometry)
+            .onPlaced(publishGeometry)
     ) {
         if (background != null) {
             Image(
                 bitmap = background,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 独立 RenderNode 缓存整屏静态插画位图，避免前景卡片滚动重绘时反复上传/重录背景
+                    .graphicsLayer(),
                 contentScale = ContentScale.Crop
             )
             // 深色主题按 backdropScrimDark 压黑（浅色插画在深色模式下太刺眼）；

@@ -53,14 +53,15 @@ class McpServerManager(
     private val repo: ServerRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val controller = McServerController(app.termuxRuntime, repo)
-    private val pluginManager = PluginManager(app.termuxRuntime, app)
+    // 以下组件只在启用 MCP 并收到工具调用时才需要，改为惰性构造避免拖慢冷启动主线程
+    private val controller by lazy { McServerController(app.termuxRuntime, repo) }
+    private val pluginManager by lazy { PluginManager(app.termuxRuntime, app) }
 
     /** 长任务注册表：安装运行时、下载核心、还原快照等异步任务都在这里排队执行 */
-    private val jobs = McpJobRegistry()
+    private val jobs by lazy { McpJobRegistry() }
 
     /** 新增的「开发/测试」工具集（环境依赖、核心安装、配置、快照、插件、诊断、测试辅助） */
-    private val tools = McpToolRunner(app, repo, controller, pluginManager, jobs)
+    private val tools by lazy { McpToolRunner(app, repo, controller, pluginManager, jobs) }
 
     /** 串行化 Termux 一次性执行（与 UI 终端共享 interactiveInput 全局句柄） */
     private val termuxMutex = Mutex()
@@ -740,7 +741,11 @@ class McpServerManager(
         }
         target.mkdirs()
         val stats = try {
-            withContext(Dispatchers.IO) { McpArchive.extract(archive, target) }
+            withContext(Dispatchers.IO) {
+                McpArchive.extract(archive, target).also {
+                    com.mineserve.mobile.server.ServerImportLayout.organizeExtractedDirectory(target)
+                }
+            }
         } catch (e: Exception) {
             target.deleteRecursively()
             throw e

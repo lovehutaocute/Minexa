@@ -1,5 +1,6 @@
 package com.mineserve.mobile.runtime
 
+import com.mineserve.mobile.server.tunnel.PlayitBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,7 +38,8 @@ class BundledLibrariesTest {
      */
     private val extraJniLibs = setOf(
         NativeLibraryBundler.HEAP_TAG_FIX_LIB,
-        NativeLibraryBundler.IPV6_FIX_LIB
+        NativeLibraryBundler.IPV6_FIX_LIB,
+        PlayitBackend.BINARY_NAME
     )
 
     /** 单元测试的工作目录是模块目录（app/），但兼容从仓库根目录运行的情况。 */
@@ -149,5 +151,24 @@ class BundledLibrariesTest {
                 val machine = (head[18].toInt() and 0xff) or ((head[19].toInt() and 0xff) shl 8)
                 assertEquals("${f.name} 不是 arm64 架构（e_machine=$machine）", 0xB7, machine)
             }
+    }
+
+    @Test
+    fun shellLibraryNameAvoidsTencentLeguFalsePositive() {
+        assertTrue(
+            "内置 Shell 不得命名为 libshell.so，否则会被查壳工具误报为腾讯乐固加固",
+            NativeLibraryBundler.SHELL_LIB != "libshell.so"
+        )
+        val cmakeCandidates = listOf(
+            File("src/main/cpp/CMakeLists.txt"),
+            File("app/src/main/cpp/CMakeLists.txt")
+        )
+        val cmake = cmakeCandidates.firstOrNull { it.isFile }
+            ?: error("找不到 CMakeLists.txt")
+        val content = cmake.readText()
+        assertTrue(
+            "CMakeLists.txt 不应再产出 libshell.so（OUTPUT_NAME \"shell\"）",
+            !Regex("""OUTPUT_NAME\s+"shell"""").containsMatchIn(content)
+        )
     }
 }

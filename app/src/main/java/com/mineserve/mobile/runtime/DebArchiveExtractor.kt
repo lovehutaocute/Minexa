@@ -128,6 +128,7 @@ object DebArchiveExtractor {
                             entry.isFile -> {
                                 if (entry.size in 0..MAX_ENTRY_BYTES) {
                                     dest.parentFile?.mkdirs()
+                                    runCatching { Files.deleteIfExists(dest.toPath()) }
                                     if (dest.exists()) dest.delete()
                                     copyExact(tar, dest, entry.size)
                                     filesWritten++
@@ -236,13 +237,15 @@ object DebArchiveExtractor {
         if (!lexical.startsWith(rootPath)) {
             throw IOException("检测到非法路径穿越条目: $relPath")
         }
-        val candidate = File(canonicalRoot, relPath).canonicalFile
+        val rawTarget = File(canonicalRoot, relPath)
+        val parent = rawTarget.parentFile ?: canonicalRoot
+        val parentCanon = parent.canonicalFile
         val rootStr = canonicalRoot.path
-        val candStr = candidate.path
-        if (candStr != rootStr && !candStr.startsWith(rootStr + File.separator)) {
+        val parentStr = parentCanon.path
+        if (parentStr != rootStr && !parentStr.startsWith(rootStr + File.separator)) {
             throw IOException("检测到软链穿越根目录条目: $relPath")
         }
-        return candidate
+        return File(parentCanon, rawTarget.name)
     }
 
     private fun isSharedLibraryName(name: String): Boolean =

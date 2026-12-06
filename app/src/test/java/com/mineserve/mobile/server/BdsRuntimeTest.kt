@@ -74,11 +74,24 @@ class BdsRuntimeTest {
      */
     @Test
     fun bundledBox64AssetIsAarch64Executable() {
-        // 单测的工作目录是 app 模块根
-        val asset = File("src/main/assets/box64/box64")
-        assertTrue("内置 box64 资源缺失: ${asset.absolutePath}", asset.isFile)
-        assertTrue("内置 box64 过小，疑被截断: ${asset.length()}", asset.length() > 20L * 1024 * 1024)
-        assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(asset))
+        // 单测的工作目录是 app 模块根；支持 LZMA2+ARM64 BCJ 压缩的 box64.xz（默认）与历史裸文件
+        val xzAsset = File("src/main/assets/box64/box64.xz")
+        val rawAsset = File("src/main/assets/box64/box64")
+        val unpacked: File = when {
+            xzAsset.isFile -> {
+                val out = temp.newFile("box64-unpacked")
+                xzAsset.inputStream().buffered().use { raw ->
+                    org.tukaani.xz.XZInputStream(raw).use { xz ->
+                        out.outputStream().use { os -> xz.copyTo(os, 256 * 1024) }
+                    }
+                }
+                out
+            }
+            rawAsset.isFile -> rawAsset
+            else -> throw AssertionError("内置 box64 资源缺失: ${xzAsset.absolutePath}")
+        }
+        assertTrue("内置 box64 过小，疑被截断: ${unpacked.length()}", unpacked.length() > 20L * 1024 * 1024)
+        assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(unpacked))
         assertTrue(File("src/main/assets/box64/box64.box64rc").isFile)
     }
 
@@ -89,8 +102,17 @@ class BdsRuntimeTest {
      */
     @Test
     fun bundledX86LibsCoverEveryNeededEntry() {
-        val dir = File("src/main/assets/box64/x86libs")
-        assertTrue("x86 运行库资源目录缺失", dir.isDirectory)
+        val archive = File("src/main/assets/box64/x86libs.tar.xz")
+        val rawDir = File("src/main/assets/box64/x86libs")
+        val dir = when {
+            archive.isFile -> {
+                val out = temp.newFolder("x86libs-unpacked")
+                archive.inputStream().use { BdsRuntime.extractX86LibsTarXz(it, out) }
+                out
+            }
+            rawDir.isDirectory -> rawDir
+            else -> throw AssertionError("x86 运行库资源缺失: ${archive.absolutePath}")
+        }
         BdsRuntime.REQUIRED_X86_LIBS.forEach { name ->
             val lib = File(dir, name)
             assertTrue("缺少 $name", lib.isFile)

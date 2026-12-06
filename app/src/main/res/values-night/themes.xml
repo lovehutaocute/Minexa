@@ -8,4 +8,9 @@
         <item name="android:windowLightStatusBar" tools:targetApi="m">false</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
     </style>
+
+    <!-- Android 8–11 深色冷启动预览窗 -->
+    <style name="Theme.MineServeMobile.Splash" parent="Theme.MineServeMobile">
+        <item name="android:windowBackground">@drawable/launch_screen</item>
+    </style>
 </resources>

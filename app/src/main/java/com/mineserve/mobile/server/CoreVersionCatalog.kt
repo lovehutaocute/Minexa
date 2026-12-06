@@ -143,7 +143,7 @@ internal class CoreVersionCatalog(
         return DEFAULT_MC_VERSIONS
     }
 
-    fun resolveDownload(core: ServerCore, version: String): CoreDownload {
+    fun resolveDownload(core: ServerCore, version: String, loaderVersion: String? = null): CoreDownload {
         return when (core) {
             ServerCore.Paper -> resolvePaperUrl(version)
             ServerCore.Purpur -> CoreDownload(resolvePurpurUrl(version))
@@ -151,9 +151,9 @@ internal class CoreVersionCatalog(
             ServerCore.Leaf -> resolveLeafUrl(version)
             ServerCore.Spigot -> CoreDownload("https://cdn.getbukkit.org/spigot/spigot-$version.jar")
             ServerCore.CraftBukkit -> CoreDownload("https://cdn.getbukkit.org/craftbukkit/craftbukkit-$version.jar")
-            ServerCore.Fabric -> CoreDownload(resolveFabricUrl(version))
-            ServerCore.Forge -> resolveForgeUrl(version)
-            ServerCore.NeoForge -> resolveNeoForgeUrl(version)
+            ServerCore.Fabric -> CoreDownload(resolveFabricUrl(version, loaderVersion))
+            ServerCore.Forge -> resolveForgeUrl(version, loaderVersion)
+            ServerCore.NeoForge -> resolveNeoForgeUrl(version, loaderVersion)
             ServerCore.Quilt -> resolveQuiltUrl(version)
             ServerCore.Vanilla -> resolveVanillaUrl(version)
             ServerCore.Velocity -> resolveVelocityUrl(version)
@@ -172,8 +172,8 @@ internal class CoreVersionCatalog(
         return build.url
     }
 
-    fun resolveDownloadUrls(core: ServerCore, version: String): List<CoreDownload> {
-        val official = resolveDownload(core, version)
+    fun resolveDownloadUrls(core: ServerCore, version: String, loaderVersion: String? = null): List<CoreDownload> {
+        val official = resolveDownload(core, version, loaderVersion)
         val url = official.url
         val mirrors = when (core) {
             ServerCore.Vanilla -> listOf("https://bmclapi2.bangbang93.com/version/$version/server")
@@ -285,33 +285,42 @@ internal class CoreVersionCatalog(
         return CoreDownload(serverUrl, sha1 = sha1)
     }
 
-    private fun resolveFabricUrl(version: String): String {
-        val loaderResp = fetchJsonElement("https://meta.fabricmc.net/v2/versions/loader")
-        val loaders = loaderResp.jsonArray
-        val loaderVer = loaders.firstOrNull()
-            ?.jsonObject?.get("version")?.jsonPrimitive?.content
-            ?: "0.16.5"
+    private fun resolveFabricUrl(version: String, pinnedLoaderVersion: String? = null): String {
+        val loaderVer = pinnedLoaderVersion?.trim()?.takeIf { it.isNotBlank() } ?: run {
+            val loaderResp = runCatching { fetchJsonElement("https://meta.fabricmc.net/v2/versions/loader") }
+                .getOrElse { fetchJsonElement("https://bmclapi2.bangbang93.com/fabric-meta/v2/versions/loader") }
+            loaderResp.jsonArray.firstOrNull()
+                ?.jsonObject?.get("version")?.jsonPrimitive?.content
+                ?: "0.16.5"
+        }
 
-        val installerResp = fetchJsonElement("https://meta.fabricmc.net/v2/versions/installer")
-        val installers = installerResp.jsonArray
-        val installerVer = installers.firstOrNull()
-            ?.jsonObject?.get("version")?.jsonPrimitive?.content
-            ?: "0.11.2"
+        val installerVer = runCatching {
+            val installerResp = runCatching { fetchJsonElement("https://meta.fabricmc.net/v2/versions/installer") }
+                .getOrElse { fetchJsonElement("https://bmclapi2.bangbang93.com/fabric-meta/v2/versions/installer") }
+            installerResp.jsonArray.firstOrNull()
+                ?.jsonObject?.get("version")?.jsonPrimitive?.content
+        }.getOrNull() ?: "1.0.1"
 
         return "https://meta.fabricmc.net/v2/versions/loader/$version/$loaderVer/$installerVer/server/jar"
     }
 
-    private fun resolveForgeUrl(version: String): CoreDownload {
-        val promotionsUrl = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
-        val resp = fetchJson(promotionsUrl)
-        val promos = resp["promos"]?.jsonObject
-            ?: throw RuntimeException("Forge: no promotions found")
+    private fun resolveForgeUrl(version: String, pinnedForgeVersion: String? = null): CoreDownload {
+        val cleanPinned = pinnedForgeVersion?.trim()
+            ?.removePrefix("forge-")
+            ?.removePrefix("$version-")
+            ?.takeIf { it.isNotBlank() }
+        val forgeVer = cleanPinned ?: run {
+            val promotionsUrl = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+            val resp = fetchJson(promotionsUrl)
+            val promos = resp["promos"]?.jsonObject
+                ?: throw RuntimeException("Forge: no promotions found")
 
-        val recommendedKey = "$version-recommended"
-        val latestKey = "$version-latest"
-        val forgeVer = promos[recommendedKey]?.jsonPrimitive?.content
-            ?: promos[latestKey]?.jsonPrimitive?.content
-            ?: throw RuntimeException("Forge: no build for MC $version")
+            val recommendedKey = "$version-recommended"
+            val latestKey = "$version-latest"
+            promos[recommendedKey]?.jsonPrimitive?.content
+                ?: promos[latestKey]?.jsonPrimitive?.content
+                ?: throw RuntimeException("Forge: no build for MC $version")
+        }
 
         val url = "https://maven.minecraftforge.net/net/minecraftforge/forge/$version-$forgeVer/forge-$version-$forgeVer-installer.jar"
         return CoreDownload(url, sha1 = fetchMavenSha1(url))
@@ -407,11 +416,16 @@ internal class CoreVersionCatalog(
         return CoreDownload(url)
     }
 
-    private fun resolveNeoForgeUrl(version: String): CoreDownload {
-        val xml = fetchNeoForgeMavenMetadata()
-        val versions = Regex("<version>([^<]+)</version>").findAll(xml).map { it.groupValues[1] }.toList()
-        val ver = selectNeoForgeVersion(version, versions)
-            ?: throw RuntimeException("NeoForge: 没有适配 MC $version 的构建，请改用其他 MC 版本")
+    private fun resolveNeoForgeUrl(version: String, pinnedNeoForgeVersion: String? = null): CoreDownload {
+        val cleanPinned = pinnedNeoForgeVersion?.trim()
+            ?.removePrefix("neoforge-")
+            ?.takeIf { it.isNotBlank() }
+        val ver = cleanPinned ?: run {
+            val xml = fetchNeoForgeMavenMetadata()
+            val versions = Regex("<version>([^<]+)</version>").findAll(xml).map { it.groupValues[1] }.toList()
+            selectNeoForgeVersion(version, versions)
+                ?: throw RuntimeException("NeoForge: 没有适配 MC $version 的构建，请改用其他 MC 版本")
+        }
         val url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/$ver/neoforge-$ver-installer.jar"
         return CoreDownload(url, sha1 = fetchMavenSha1(url))
     }

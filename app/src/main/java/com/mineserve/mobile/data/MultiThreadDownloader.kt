@@ -782,6 +782,7 @@ object MultiThreadDownloader {
 
     private fun openConn(urlStr: String): HttpURLConnection {
         return (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            Tls13Compat.configure(this)
             instanceFollowRedirects = true
             // 移动网络可能短暂无数据，避免正常的 CDN 停顿被误判为断流。
             connectTimeout = CONNECT_TIMEOUT_MS

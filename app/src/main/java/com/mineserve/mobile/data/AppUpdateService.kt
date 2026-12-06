@@ -85,6 +85,7 @@ object AppUpdateService {
     /** 单端点请求：连通性、状态码、解析都在这里判完，失败一律抛异常。 */
     private fun request(api: String): ReleaseDto {
         val connection = URL(api).openConnection() as HttpURLConnection
+        Tls13Compat.configure(connection)
         try {
             connection.requestMethod = "GET"
             // 两个端点并发后单次超时不用再留那么宽：慢的那条会被快的直接取代，
@@ -109,6 +110,7 @@ object AppUpdateService {
         for (url in urls.distinct()) {
             temp.delete()
             val connection = URL(url).openConnection() as HttpURLConnection
+            Tls13Compat.configure(connection)
             try {
                 connection.instanceFollowRedirects = true
                 connection.connectTimeout = 15_000
@@ -185,24 +187,53 @@ object AppUpdateService {
         val pm = context.packageManager
         val installed = signatureDigests(pm, context.packageName) ?: return false
         val archive = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-            } else {
+            when {
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU ->
+                    pm.getPackageArchiveInfo(
+                        apk.absolutePath,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(
+                            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                        )
+                    )
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P ->
+                    pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                else -> {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
+                }
+            }
+        }.getOrNull()
+        var candidate = archive?.let { extractSignatureDigests(it) }.orEmpty()
+        // Android 9 (API 28) 已知系统缺陷：getPackageArchiveInfo 仅传 GET_SIGNING_CERTIFICATES 时
+        // 部分设备会返回 signingInfo == null，补查 GET_SIGNATURES 避免 Android 9 应用内更新恒报签名不匹配。
+        if (candidate.isEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val legacyArchive = runCatching {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
+            }.getOrNull()
+            if (legacyArchive != null) {
+                candidate = extractSignatureDigests(legacyArchive)
             }
-        }.getOrNull() ?: return false
-        val candidate = extractSignatureDigests(archive)
+        }
         return candidate.isNotEmpty() && candidate.any { it in installed }
     }
 
     private fun signatureDigests(pm: android.content.pm.PackageManager, packageName: String): Set<String>? {
         val info = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            when {
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU ->
+                    pm.getPackageInfo(
+                        packageName,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(
+                            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                        )
+                    )
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P ->
+                    pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                else -> {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+                }
             }
         }.getOrNull() ?: return null
         return extractSignatureDigests(info).ifEmpty { null }

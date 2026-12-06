@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ 使用原生 SplashScreen 属性匹配应用表面色，避免退场出现双图标或白屏闪烁 -->
+    <style name="Theme.MineServeMobile.Splash" parent="Theme.MineServeMobile">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:windowSplashScreenBackground">@color/bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_round</item>
+    </style>
+</resources>

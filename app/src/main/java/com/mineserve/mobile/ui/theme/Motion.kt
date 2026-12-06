@@ -1,23 +1,33 @@
 package com.mineserve.mobile.ui.theme
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 全局动效令牌（2026-11 UI 动效层）。
@@ -69,30 +79,80 @@ object McMotion {
 fun Modifier.pressScale(
     pressedScale: Float = 0.96f,
     enabled: Boolean = true
-): Modifier = composed {
-    if (!enabled) return@composed this
-    var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = 900f
-        ),
-        label = "press-scale"
+): Modifier = if (!enabled) this else this then PressScaleElement(pressedScale)
+
+private data class PressScaleElement(
+    val pressedScale: Float
+) : ModifierNodeElement<PressScaleNode>() {
+    override fun create() = PressScaleNode(pressedScale)
+    override fun update(node: PressScaleNode) {
+        node.pressedScale = pressedScale
+    }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pressScale"
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+private class PressScaleNode(
+    var pressedScale: Float
+) : DelegatingNode(), LayoutModifierNode, PointerInputModifierNode {
+    private val scale = Animatable(1f)
+    private var animJob: Job? = null
+    private val springSpec = spring<Float>(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = 900f
     )
-    this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-        .pointerInput(Unit) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                pressed = true
-                waitForUpOrCancellation()
-                pressed = false
+
+    private val pointerInputNode = delegate(SuspendingPointerInputModifierNode {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            // 延后一小段再开始缩放：手指落在列表项上直接上下滑动时，越过滑动阈值就会被
+            // waitForUpOrCancellation() 取消，避免起手瞬间先缩一下再弹回的微小抖动感。
+            animJob?.cancel()
+            val pending = coroutineScope.launch {
+                delay(48)
+                scale.animateTo(pressedScale, springSpec)
+            }
+            animJob = pending
+            waitForUpOrCancellation()
+            pending.cancel()
+            if (scale.value != 1f || scale.targetValue != 1f) {
+                animateTo(1f)
             }
         }
+    })
+
+    private fun animateTo(target: Float) {
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            scale.animateTo(target, springSpec)
+        }
+    }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val s = scale.value
+                scaleX = s
+                scaleY = s
+            }
+        }
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize
+    ) {
+        pointerInputNode.onPointerEvent(pointerEvent, pass, bounds)
+    }
+
+    override fun onCancelPointerInput() {
+        pointerInputNode.onCancelPointerInput()
+        if (scale.targetValue != 1f) animateTo(1f)
+    }
 }
 
 /**

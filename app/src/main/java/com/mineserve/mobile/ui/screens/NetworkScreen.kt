@@ -1,16 +1,21 @@
 package com.mineserve.mobile.ui.screens
 
-import android.content.res.Configuration
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
-import com.mineserve.mobile.R
-
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,47 +23,60 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,82 +85,93 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mineserve.mobile.R
 import com.mineserve.mobile.data.FrpLocalTarget
 import com.mineserve.mobile.data.FrpProfile
 import com.mineserve.mobile.data.FrpProfileKind
-import com.mineserve.mobile.data.FrpProfiles
 import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.TunnelState
 import com.mineserve.mobile.data.TunnelStatus
+import com.mineserve.mobile.data.skin.SkinTileSlots
+import com.mineserve.mobile.server.tunnel.PlayitBackend
 import com.mineserve.mobile.server.tunnel.StunDiagnostics
 import com.mineserve.mobile.server.tunnel.easytier.EasyTierEngine
 import com.mineserve.mobile.server.tunnel.easytier.EasyTierSettings
 import com.mineserve.mobile.ui.AddressCopyRow
-import com.mineserve.mobile.ui.BackBar
+import com.mineserve.mobile.ui.AnimatedCardVisibility
 import com.mineserve.mobile.ui.DebouncedTextField
-import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.HintNote
-import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.McSwitch
-import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
+import com.mineserve.mobile.ui.MonospaceCodeWell
 import com.mineserve.mobile.ui.StatLine
-import com.mineserve.mobile.ui.StatusPill
+import com.mineserve.mobile.ui.StatusDotPill
+import com.mineserve.mobile.ui.SubPageTopHeader
+import com.mineserve.mobile.ui.TonalSurfaceCard
 import com.mineserve.mobile.ui.WarnNote
+import com.mineserve.mobile.ui.components.AppDialog
+import com.mineserve.mobile.ui.components.skinButtonColors
+import com.mineserve.mobile.ui.components.skinSurface
+import com.mineserve.mobile.ui.components.skinTileOverlay
+import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.preview.PreviewPane
 import com.mineserve.mobile.ui.theme.Coral
+import com.mineserve.mobile.ui.theme.CoralSoft
+import com.mineserve.mobile.ui.theme.DarkTerminalPalette
 import com.mineserve.mobile.ui.theme.FieldBg
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
+import com.mineserve.mobile.ui.theme.Line
+import com.mineserve.mobile.ui.theme.LocalGlassEnabled
 import com.mineserve.mobile.ui.theme.McIcon
+import com.mineserve.mobile.ui.theme.McMotion
 import com.mineserve.mobile.ui.theme.McShape
+import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
-import com.mineserve.mobile.ui.theme.TrackBg
+import com.mineserve.mobile.ui.theme.frostedGlass
+import com.mineserve.mobile.ui.theme.pressScale
+import com.mineserve.mobile.ui.theme.rememberTickHaptic
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import com.mineserve.mobile.data.skin.SkinTileSlots
-import com.mineserve.mobile.ui.components.skinTileOverlay
-import com.mineserve.mobile.ui.components.skinButtonColors
-import com.mineserve.mobile.ui.components.skinContainerColor
-import com.mineserve.mobile.ui.components.AppDialog
+import kotlinx.coroutines.launch
 
 /**
  * 网络页。
  *
- * ## 组织方式
+ * ## 信息层级
  *
- * 页面只有**三条独立的通道**，各自一张卡片、各自一套启停按钮：
- *
- * 1. 本地连接地址 —— 本机与局域网怎么连（不涉及公网）；
- * 2. FRP 卡 —— frp 家族（自建 frp / SakuraFrp / ME Frp）共用一条通道，
- *    靠「多份配置」切换具体用哪一份；
- * 3. STUN 卡 —— 自成一通道，可与 FRP 同时运行；
- * 4. EasyTier 卡 —— App 内 VpnService 组网，与前两条互不干扰。
- *
- * FRP 与 STUN 面向「谁拿到地址谁就能进」；EasyTier 相反 —— 它把服务器和玩家
- * 拉进同一个虚拟局域网，玩家按**局域网的方式**连进来。所以那张卡上没有「公网地址」，
- * 只有「玩家连接地址」，以及一个把网络名/密钥交给玩家的入口（引导页 + 二维码）。
- *
- * 原先那张「连接与穿透状态」卡已删除：它把所有后端的状态糊成一份，
- * 既表达不了「两条同时在跑」，其中的速度/流量统计也只有已下线 bore 后端会上报。
- * 现在每张卡订阅自己的状态流，显示的都是该通道的真实运行结果。
+ * 1. **玩家连接地址（顶部聚合卡片）**：把所有正在运行的公网 / 虚拟局域网地址、局域网 IP、本机地址
+ *    集中在一张卡里，打开页面一眼可复制；服务端未运行时给出状态横幅与一键启动入口。
+ * 2. **穿透方式（4 选 1 分段切换）**：`FRP`（推荐）、`Playit`、`STUN`、`EasyTier` 共用同一面板区，
+ *    标签上带实时运行状态圆点，多通道仍可独立并存运行，互不干扰。
+ * 3. **底部工具列表（折叠分组卡）**：穿透日志、免费 FRP 平台、使用指南按需展开，减少视觉噪音。
  *
  * @param onOpenFrpEditor 打开 FRP 配置编辑页；参数是配置 id，null 表示新建。
  * @param onOpenEasyTierGuide 打开组网引导页（邀请玩家）。
  * @param onOpenEasyTierEngine 打开依赖页的 EasyTier 引擎下载卡片（引擎未下载时用）。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun NetworkScreen(
     vm: McViewModel,
@@ -158,6 +187,8 @@ fun NetworkScreen(
     val lanIp by vm.lanIp.collectAsState()
     val serverState by vm.serverState.collectAsState()
     val frpState by vm.frpState.collectAsState()
+    val frpProfileStates by vm.frpProfileStates.collectAsState()
+    val playitState by vm.playitState.collectAsState()
     val stunState by vm.stunState.collectAsState()
     val easyTierState by vm.easyTierState.collectAsState()
     val stunDiag by vm.stunDiagnostics.collectAsState()
@@ -170,9 +201,8 @@ fun NetworkScreen(
     // 只靠「服务端配置页」那一次读取的话，本页地址栏会一直显示旧端口。
     LaunchedEffect(Unit) { vm.loadServerProperties() }
     // 组网身份补齐：网络名/密钥为空时自动生成一套。
-    // 「填个网络名就能分享给任何人」的前提是用户不用自己想名字，也不该被一个空密钥卡住。
     LaunchedEffect(Unit) { vm.ensureEasyTierIdentity() }
-    // 收集操作结果和错误消息，通过 Snackbar 显示（修复"点击无反应"Bug的关键）
+    // 收集操作结果和错误消息，通过 Snackbar 显示
     LaunchedEffect(Unit) {
         vm.messageFlow.collectLatest { snackbarHostState.showSnackbar(it) }
     }
@@ -180,11 +210,54 @@ fun NetworkScreen(
         vm.errorFlow.collectLatest { snackbarHostState.showSnackbar(it) }
     }
 
-    Scaffold(
+    val runningFrpCount = frpProfileStates.values.count { it.status == TunnelStatus.Running }
+        .let { count ->
+            if (count > 0) count
+            else if (frpState.status == TunnelStatus.Running) 1 else 0
+        }
+    val startingFrpCount = frpProfileStates.values.count { it.status == TunnelStatus.Starting }
+        .let { count ->
+            if (count > 0) count
+            else if (frpState.status == TunnelStatus.Starting) 1 else 0
+        }
+    val frpOverallStatus = when {
+        runningFrpCount > 0 -> TunnelStatus.Running
+        startingFrpCount > 0 -> TunnelStatus.Starting
+        else -> frpState.status
+    }
+    val activeTunnelCount = runningFrpCount + listOf(
+        playitState.status,
+        stunState.status,
+        easyTierState.status
+    ).count { it == TunnelStatus.Running }
 
+    var selectedMethod by remember {
+        mutableStateOf(
+            when {
+                runningFrpCount > 0 || startingFrpCount > 0 -> TunnelMethod.Frp
+                playitState.status == TunnelStatus.Running || playitState.status == TunnelStatus.Starting -> TunnelMethod.Playit
+                stunState.status == TunnelStatus.Running || stunState.status == TunnelStatus.Starting -> TunnelMethod.Stun
+                easyTierState.status == TunnelStatus.Running || easyTierState.status == TunnelStatus.Starting -> TunnelMethod.EasyTier
+                else -> TunnelMethod.Frp
+            }
+        )
+    }
+
+    // 汇总全部已启动通道的玩家连接地址，统一置顶展示
+    val activePublicAddresses = buildActivePublicAddresses(
+        config = config,
+        serverPort = serverPort,
+        frpState = frpState,
+        frpProfileStates = frpProfileStates,
+        playitState = playitState,
+        stunState = stunState,
+        stunDiag = stunDiag,
+        easyTierState = easyTierState
+    )
+
+    Scaffold(
         containerColor = pageSurface(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        // 嵌套在外层 McApp Scaffold 内：insets 已由外层消费，这里不再重复应用，避免顶部空白/白色遮挡
         contentWindowInsets = WindowInsets(0.dp)
     ) { paddingValues ->
         Column(
@@ -193,125 +266,727 @@ fun NetworkScreen(
                 .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
         ) {
-            // 子页面时显示返回栏；作为底部 tab 时由 HeaderBlock 处理状态栏
-            if (showBackBar) {
-                BackBar(title = stringResource(R.string.s541), onBack = onBack)
-            }
-            HeaderBlock(
-                eyebrow = stringResource(R.string.eyebrow_network),
+            SubPageTopHeader(
                 title = stringResource(R.string.s585),
-                statusBarPadding = !showBackBar
+                subtitle = stringResource(R.string.net_header_sub),
+                statusBarPadding = true,
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (activeTunnelCount > 1) {
+                            Surface(
+                                onClick = { vm.stopAllTunnels() },
+                                shape = McShape.Circle,
+                                color = CoralSoft
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.net_stop_all_tunnels),
+                                    color = Coral,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        StatusDotPill(
+                            text = if (activeTunnelCount > 0) {
+                                stringResource(R.string.net_active_tunnels, activeTunnelCount)
+                            } else {
+                                stringResource(R.string.net_idle_badge)
+                            },
+                            color = if (activeTunnelCount > 0) Mint else Muted,
+                            pulsing = activeTunnelCount > 0
+                        )
+                    }
+                }
             )
 
-            // ── 1. 本地连接地址 ────────────────────────────────
-            LocalAddressCard(
-                vm = vm,
+            // ── 1. 顶部聚合卡：玩家连接地址 ───────────────────────────
+            PlayerAddressesHeroCard(
+                serverRunning = serverState.isRunning,
                 serverPort = serverPort,
                 lanIp = lanIp,
-                serverRunning = serverState.isRunning,
-                context = context
+                publicAddresses = activePublicAddresses,
+                onStartServer = { vm.startServer() },
+                onRefreshLanIp = { vm.refreshLanIp() },
+                onCopyPublic = { url -> vm.copyPublicUrl(context, url) },
+                onCopyLan = { vm.copyServerAddress(context) },
+                onCopyLocal = {
+                    vm.copyPublicUrl(context, "127.0.0.1:$serverPort")
+                }
             )
 
-            // ── 2. FRP ────────────────────────────────────────
-            FrpCard(
-                vm = vm,
-                config = config,
+            // ── 2. 穿透方式分段切换器 ─────────────────────────────────
+            TunnelMethodSectionHeader()
+            TunnelMethodSegmentedBar(
+                selected = selectedMethod,
+                onSelect = { selectedMethod = it },
+                statusOf = { method ->
+                    when (method) {
+                        TunnelMethod.Frp -> frpOverallStatus
+                        TunnelMethod.Playit -> playitState.status
+                        TunnelMethod.Stun -> stunState.status
+                        TunnelMethod.EasyTier -> easyTierState.status
+                    }
+                }
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            // ── 3. 当前选中的穿透面板 ─────────────────────────────────
+            AnimatedContent(
+                targetState = selectedMethod,
+                transitionSpec = {
+                    fadeIn(tween(durationMillis = 160)) togetherWith fadeOut(tween(durationMillis = 120))
+                },
+                label = "network-tunnel-panel"
+            ) { method ->
+                when (method) {
+                    TunnelMethod.Frp -> FrpPanel(
+                        vm = vm,
+                        config = config,
+                        frpState = frpState,
+                        frpProfileStates = frpProfileStates,
+                        serverPort = serverPort,
+                        onOpenEditor = onOpenFrpEditor,
+                        onCopy = { url -> vm.copyPublicUrl(context, url) }
+                    )
+
+                    TunnelMethod.Playit -> PlayitPanel(
+                        vm = vm,
+                        config = config,
+                        playitState = playitState,
+                        serverRunning = serverState.isRunning,
+                        context = context,
+                        onStart = { vm.startPlayit() },
+                        onStop = { vm.stopPlayit() },
+                        onCopy = { url -> vm.copyPublicUrl(context, url) }
+                    )
+
+                    TunnelMethod.Stun -> StunPanel(
+                        vm = vm,
+                        config = config,
+                        diagnostics = stunDiag,
+                        stunState = stunState,
+                        serverRunning = serverState.isRunning,
+                        onStart = { vm.startStun() },
+                        onStop = { vm.stopStun() }
+                    )
+
+                    TunnelMethod.EasyTier -> EasyTierPanel(
+                        vm = vm,
+                        config = config,
+                        easyTierState = easyTierState,
+                        serverRunning = serverState.isRunning,
+                        serverPort = serverPort,
+                        onStart = { vm.startEasyTier() },
+                        onStop = { vm.stopEasyTier() },
+                        onOpenGuide = onOpenEasyTierGuide,
+                        onOpenEnginePage = onOpenEasyTierEngine
+                    )
+                }
+            }
+
+            // ── 4. 底部工具分组列表（日志 / 免费平台 / 使用指南）────────
+            NetworkExtrasCard(
+                context = context,
+                consoleLines = consoleLines,
                 frpState = frpState,
-                serverRunning = serverState.isRunning,
-                serverPort = serverPort,
-                onStart = { vm.startFrp() },
-                onStop = { vm.stopFrp() },
-                onOpenEditor = onOpenFrpEditor,
-                onCopy = { url -> vm.copyPublicUrl(context, url) }
+                frpProfileStates = frpProfileStates,
+                playitState = playitState,
+                stunState = stunState
             )
-
-            // ── 3. STUN 直连 ──────────────────────────────────
-            StunCard(
-                vm = vm,
-                config = config,
-                diagnostics = stunDiag,
-                stunState = stunState,
-                serverRunning = serverState.isRunning,
-                onStart = { vm.startStun() },
-                onStop = { vm.stopStun() },
-                onCopy = { url -> vm.copyPublicUrl(context, url) }
-            )
-
-            // ── 4. EasyTier 组网 ──────────────────────────────
-            EasyTierCard(
-                vm = vm,
-                config = config,
-                easyTierState = easyTierState,
-                serverRunning = serverState.isRunning,
-                serverPort = serverPort,
-                onStart = { vm.startEasyTier() },
-                onStop = { vm.stopEasyTier() },
-                onOpenGuide = onOpenEasyTierGuide,
-                onOpenEnginePage = onOpenEasyTierEngine
-            )
-
-            // ── 5. 隧道日志 ───────────────────────────────────
-            TunnelLogPreview(consoleLines, frpState, stunState)
-
-            // ── 6. 免费 FRP 平台 ──────────────────────────────
-            FreeFrpPlatformsCard(context)
-
-            // ── 7. 操作指南 ───────────────────────────────────
-            NetworkGuide()
 
             Spacer(Modifier.height(16.dp))
         }
     }
 }
 
-/** 复制文本到剪贴板（含说明标签，用于系统剪贴板隐私提示）。 */
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+private enum class TunnelMethod {
+    Frp,
+    Playit,
+    Stun,
+    EasyTier
 }
 
-// ── 两张卡共用的骨架 ──────────────────────────────────────────
-//
-// 抽出来是为了让 FRP 与 STUN 的「状态怎么显示、按钮长什么样」出自同一份代码：
-// 各写一遍迟早会漂移成两种视觉语言。
-
-/** 状态 → 语义色与文案。全局唯一一份映射。 */
-@Composable
-private fun statusVisual(status: TunnelStatus): Triple<Color, String, Color> = when (status) {
-    TunnelStatus.Running -> Triple(Mint, stringResource(R.string.net_status_running), Mint)
-    TunnelStatus.Starting -> Triple(Coral, stringResource(R.string.net_status_starting), Coral)
-    TunnelStatus.Failed -> Triple(Coral, stringResource(R.string.net_status_failed), Coral)
-    TunnelStatus.Stopped -> Triple(Muted, stringResource(R.string.net_status_stopped), Muted)
-    TunnelStatus.Idle -> Triple(Muted, stringResource(R.string.net_status_idle), Muted)
+private enum class PlayitBindMode {
+    Claim,
+    Secret
 }
 
-/** 状态行：指示灯/转圈 + 状态胶囊 +（可选）当前方式名。 */
+private data class HeroPublicAddress(
+    val address: String,
+    val sourceSubtitle: String
+)
+
 @Composable
-private fun TunnelStatusHeader(status: TunnelStatus, typeLabel: String?) {
-    val (dotColor, text, color) = statusVisual(status)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (status == TunnelStatus.Starting) {
-            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = color)
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
+private fun buildActivePublicAddresses(
+    config: McConfig,
+    serverPort: Int,
+    frpState: TunnelState,
+    frpProfileStates: Map<String, TunnelState>,
+    playitState: TunnelState,
+    stunState: TunnelState,
+    stunDiag: StunDiagnostics,
+    easyTierState: TunnelState
+): List<HeroPublicAddress> {
+    val result = mutableListOf<HeroPublicAddress>()
+
+    // 1. 运行中的 FRP 配置
+    var addedProfileFrp = false
+    config.frpProfiles.forEach { profile ->
+        val pState = frpProfileStates[profile.id]
+        if (pState?.status == TunnelStatus.Running && pState.publicUrl.isNotBlank()) {
+            result += HeroPublicAddress(
+                address = pState.publicUrl,
+                sourceSubtitle = stringResource(R.string.net_hero_via_frp, profile.name)
+            )
+            addedProfileFrp = true
+        }
+    }
+    if (!addedProfileFrp && frpState.status == TunnelStatus.Running && frpState.publicUrl.isNotBlank()) {
+        val fallbackName = frpState.activeType?.displayName ?: "FRP"
+        result += HeroPublicAddress(
+            address = frpState.publicUrl,
+            sourceSubtitle = stringResource(R.string.net_hero_via_frp, fallbackName)
+        )
+    }
+
+    // 2. 运行中的 Playit（主地址 + 额外同步隧道）
+    if (playitState.status == TunnelStatus.Running) {
+        val primary = playitState.publicUrl.trim()
+        if (primary.isNotBlank()) {
+            result += HeroPublicAddress(
+                address = primary,
+                sourceSubtitle = stringResource(R.string.net_hero_via_playit)
             )
         }
-        Spacer(Modifier.size(8.dp))
-        StatusPill(text, color)
-        if (!typeLabel.isNullOrBlank()) {
-            Spacer(Modifier.size(6.dp))
-            Text("·", color = Muted, fontSize = 11.sp)
-            Spacer(Modifier.size(6.dp))
-            Text(typeLabel, color = Muted, fontSize = 11.sp)
+        if (playitState.extraAddresses.size > 1) {
+            playitState.extraAddresses.forEach { raw ->
+                val pureAddr = raw.substringBefore(" (").trim()
+                if (pureAddr.isNotBlank() && pureAddr != primary) {
+                    val tag = raw.substringAfter("(", "").removeSuffix(")").ifBlank { "Playit" }
+                    result += HeroPublicAddress(
+                        address = pureAddr,
+                        sourceSubtitle = "Playit.gg · $tag"
+                    )
+                }
+            }
+        }
+    }
+
+    // 3. 运行中的 STUN
+    val stunAddress = stunDiag.publicAddress.ifBlank { stunState.publicUrl }.trim()
+    if (stunState.status == TunnelStatus.Running && stunAddress.isNotBlank()) {
+        result += HeroPublicAddress(
+            address = stunAddress,
+            sourceSubtitle = stringResource(R.string.net_hero_via_stun)
+        )
+    }
+
+    // 4. 运行中的 EasyTier
+    if (easyTierState.status == TunnelStatus.Running) {
+        val virtualIp = config.easyTierVirtualIp.trim().ifBlank {
+            val name = config.easyTierNetworkName.trim()
+            if (name.isBlank()) "" else EasyTierSettings.deriveVirtualIp(name)
+        }
+        val etAddress = EasyTierSettings.playerAddress(virtualIp, serverPort)
+        if (etAddress.isNotBlank()) {
+            result += HeroPublicAddress(
+                address = etAddress,
+                sourceSubtitle = stringResource(R.string.net_hero_via_easytier)
+            )
+        }
+    }
+
+    return result
+}
+
+// ── 1. 顶部聚合卡片：玩家连接地址 ─────────────────────────────────
+
+@Composable
+private fun PlayerAddressesHeroCard(
+    serverRunning: Boolean,
+    serverPort: Int,
+    lanIp: String,
+    publicAddresses: List<HeroPublicAddress>,
+    onStartServer: () -> Unit,
+    onRefreshLanIp: () -> Unit,
+    onCopyPublic: (String) -> Unit,
+    onCopyLan: () -> Unit,
+    onCopyLocal: () -> Unit
+) {
+    val haptic = rememberTickHaptic()
+    val lanAddress = if (lanIp == "--") "--:$serverPort" else "$lanIp:$serverPort"
+    val localAddress = "127.0.0.1:$serverPort"
+
+    TonalSurfaceCard(animateSize = true) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.net_hero_title),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            StatusDotPill(
+                text = if (serverRunning) {
+                    stringResource(R.string.s587)
+                } else {
+                    stringResource(R.string.net_hero_server_stopped_badge)
+                },
+                color = if (serverRunning) Mint else Coral,
+                pulsing = serverRunning
+            )
+        }
+
+        if (!serverRunning) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(McShape.Row)
+                    .background(CoralSoft)
+                    .border(1.dp, Coral.copy(alpha = 0.25f), McShape.Row)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.net_hero_server_stopped_banner),
+                    color = Coral,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = { haptic(); onStartServer() },
+                    colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+                    shape = McShape.ControlCompact,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(32.dp)
+                        .pressScale(0.96f)
+                ) {
+                    Text(
+                        text = stringResource(R.string.net_hero_start_server),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            publicAddresses.forEach { item ->
+                HeroAddressRow(
+                    tag = stringResource(R.string.net_hero_public_tag),
+                    value = item.address,
+                    subtitle = item.sourceSubtitle,
+                    isPublic = true,
+                    dimmed = false,
+                    onCopy = { onCopyPublic(item.address) }
+                )
+            }
+
+            HeroAddressRow(
+                tag = stringResource(R.string.net_hero_lan_tag),
+                value = lanAddress,
+                subtitle = null,
+                isPublic = false,
+                dimmed = !serverRunning,
+                onRefresh = onRefreshLanIp,
+                refreshContentDescription = stringResource(R.string.s591),
+                onCopy = onCopyLan
+            )
+
+            HeroAddressRow(
+                tag = stringResource(R.string.net_hero_local_tag),
+                value = localAddress,
+                subtitle = null,
+                isPublic = false,
+                dimmed = !serverRunning,
+                onCopy = onCopyLocal
+            )
+        }
+
+        if (serverRunning) {
+            Spacer(Modifier.height(9.dp))
+            Text(
+                text = stringResource(R.string.s594),
+                color = Muted,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp
+            )
         }
     }
 }
 
-/** 启动/停止按钮行。两张卡必须用同一个，样式才不会漂。 */
+@Composable
+private fun HeroAddressRow(
+    tag: String,
+    value: String,
+    subtitle: String?,
+    isPublic: Boolean,
+    dimmed: Boolean,
+    onCopy: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    refreshContentDescription: String? = null
+) {
+    val haptic = rememberTickHaptic()
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+
+    val rowBg = if (isPublic) MintSoft else FieldBg
+    val rowBorder = if (isPublic) Mint.copy(alpha = 0.4f) else Color.Transparent
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(McShape.Row)
+            .background(rowBg)
+            .then(
+                if (isPublic) Modifier.border(1.dp, rowBorder, McShape.Row) else Modifier
+            )
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = tag,
+            color = if (isPublic) Mint else Muted,
+            fontSize = 10.5.sp,
+            fontWeight = if (isPublic) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier
+                .widthIn(min = 38.dp)
+                .alpha(if (dimmed) 0.7f else 1f)
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alpha(if (dimmed) 0.58f else 1f)
+        ) {
+            Text(
+                text = value,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    color = Muted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (onRefresh != null) {
+            IconButton(
+                onClick = { haptic(); onRefresh() },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = refreshContentDescription,
+                    tint = Muted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        Surface(
+            onClick = {
+                haptic()
+                onCopy()
+                copied = true
+                scope.launch {
+                    delay(1400)
+                    copied = false
+                }
+            },
+            shape = RoundedCornerShape(9.dp),
+            color = if (isPublic) Indigo else MaterialTheme.colorScheme.surface,
+            border = if (isPublic) null else BorderStroke(1.dp, Line),
+            modifier = Modifier
+                .pressScale(0.95f)
+                .alpha(if (dimmed) 0.72f else 1f)
+        ) {
+            Crossfade(
+                targetState = copied,
+                animationSpec = tween(durationMillis = McMotion.DurationPress),
+                label = "hero-copy-state"
+            ) { isCopied ->
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (isCopied) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            tint = if (isPublic) MaterialTheme.colorScheme.onPrimary else Mint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(if (isCopied) R.string.net_copied_short else R.string.s388),
+                        color = when {
+                            isPublic -> MaterialTheme.colorScheme.onPrimary
+                            isCopied -> Mint
+                            else -> Indigo
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ── 2. 穿透方式分段切换器 ─────────────────────────────────────────
+
+@Composable
+private fun TunnelMethodSectionHeader() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = McSpacing.Page + 4.dp, end = McSpacing.Page + 4.dp, top = 8.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = stringResource(R.string.net_method_section_title),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            text = stringResource(R.string.net_method_section_sub),
+            fontSize = 11.sp,
+            color = Muted
+        )
+    }
+}
+
+@Composable
+private fun TunnelMethodSegmentedBar(
+    selected: TunnelMethod,
+    onSelect: (TunnelMethod) -> Unit,
+    statusOf: (TunnelMethod) -> TunnelStatus
+) {
+    val haptic = rememberTickHaptic()
+    val methods = remember { TunnelMethod.entries }
+
+    // 顶部预留 8dp 空间，避免 FRP「推荐」角标在滚动容器内被裁切
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = McSpacing.Page)
+            .padding(top = 6.dp, bottom = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(FieldBg)
+                .border(1.dp, Line.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            methods.forEach { method ->
+                val isSelected = method == selected
+                val status = statusOf(method)
+                val dotColor = when (status) {
+                    TunnelStatus.Running -> Mint
+                    TunnelStatus.Starting -> Coral
+                    else -> Muted.copy(alpha = 0.35f)
+                }
+                val label = when (method) {
+                    TunnelMethod.Frp -> stringResource(R.string.net_method_frp)
+                    TunnelMethod.Playit -> stringResource(R.string.net_method_playit)
+                    TunnelMethod.Stun -> stringResource(R.string.net_method_stun)
+                    TunnelMethod.EasyTier -> stringResource(R.string.net_method_easytier)
+                }
+
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        onClick = {
+                            if (!isSelected) {
+                                haptic()
+                                onSelect(method)
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        border = if (isSelected) BorderStroke(1.dp, Line.copy(alpha = 0.85f)) else null,
+                        shadowElevation = if (isSelected) 1.dp else 0.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = label,
+                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else Muted,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 「推荐」角标浮于第 1 段（FRP）右上角，不被内层 clip 裁掉
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Indigo,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-2).dp, y = (-6).dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.net_method_recommended),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 10.sp,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(3f))
+        }
+    }
+}
+
+// ── 通道卡片公共骨架 ──────────────────────────────────────────────
+
+/** 状态 → 语义色与文案。全局唯一一份映射。 */
+@Composable
+private fun statusVisual(status: TunnelStatus): Pair<String, Color> = when (status) {
+    TunnelStatus.Running -> stringResource(R.string.net_status_running) to Mint
+    TunnelStatus.Starting -> stringResource(R.string.net_status_starting) to Coral
+    TunnelStatus.Failed -> stringResource(R.string.net_status_failed) to Coral
+    TunnelStatus.Stopped -> stringResource(R.string.net_status_stopped) to Muted
+    TunnelStatus.Idle -> stringResource(R.string.net_status_idle) to Muted
+}
+
+/** 通道状态胶囊：运行/启动中带呼吸指示，可选附加后端类型名。 */
+@Composable
+private fun TunnelStatusPill(status: TunnelStatus, typeLabel: String?) {
+    val (text, color) = statusVisual(status)
+    val label = if (!typeLabel.isNullOrBlank()) "$text · $typeLabel" else text
+    if (status == TunnelStatus.Starting) {
+        Row(
+            modifier = Modifier
+                .skinSurface(SkinTileSlots.CHIP, color.copy(alpha = 0.12f), McShape.Circle)
+                .padding(horizontal = 9.dp, vertical = 3.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(10.dp),
+                strokeWidth = 1.6.dp,
+                color = color
+            )
+            Text(
+                text = label,
+                color = color,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else {
+        StatusDotPill(
+            text = label,
+            color = color,
+            pulsing = status == TunnelStatus.Running
+        )
+    }
+}
+
+/** 面板顶部统一标题行：左标题+副标题，右自定义操作或状态胶囊。 */
+@Composable
+private fun TunnelPanelHeader(
+    title: String,
+    subtitle: String,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = Muted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+        trailing()
+    }
+}
+
+/** 启动/停止按钮行：主操作实色 Indigo + 停止柔和珊瑚底，统一圆角与触觉反馈。 */
 @Composable
 private fun TunnelActionRow(
     startText: String,
@@ -321,373 +996,220 @@ private fun TunnelActionRow(
     onStart: () -> Unit,
     onStop: () -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val glass = LocalGlassEnabled.current
+    val haptic = rememberTickHaptic()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(McSpacing.Row)
+    ) {
         Button(
-            onClick = onStart,
+            onClick = { haptic(); onStart() },
             enabled = startEnabled,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = skinContainerColor(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                disabledContainerColor = TrackBg
-            ),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.weight(1f).skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, RoundedCornerShape(18.dp))) {
-            Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(6.dp))
-            Text(startText, color = Color.White)
+            colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+            shape = McShape.ControlCompact,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(38.dp)
+                .pressScale(0.96f, enabled = startEnabled)
+                .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact)
+        ) {
+            Icon(
+                Icons.Outlined.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.size(McIcon.Action)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                startText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         Button(
-            onClick = onStop,
+            onClick = { haptic(); onStop() },
             enabled = stopEnabled,
             colors = ButtonDefaults.buttonColors(
-                containerColor = Muted,
-                disabledContainerColor = TrackBg
+                containerColor = if (glass) Color.Transparent else CoralSoft,
+                contentColor = Coral,
+                disabledContainerColor = FieldBg,
+                disabledContentColor = Muted.copy(alpha = 0.55f)
             ),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.weight(1f)
+            shape = McShape.ControlCompact,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(38.dp)
+                .pressScale(0.96f, enabled = stopEnabled)
+                .frostedGlass(McShape.ControlCompact, enabled = glass && stopEnabled, withRim = false)
         ) {
-            Icon(Icons.Outlined.Stop, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(6.dp))
-            Text(stopText, color = Color.White)
+            Icon(
+                Icons.Outlined.Stop,
+                contentDescription = null,
+                modifier = Modifier.size(McIcon.Action)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                stopText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
-/**
- * 运行前/运行中的提示条，三张卡共用。
- *
- * 「服务端没开」这条提醒必须留在卡里：穿透只是把流量转到本机端口，
- * 服务端没运行就没人接 —— 原先这条挂在已删除的总状态卡上。
- *
- * [serverStoppedText] 用来换掉「服务端未运行」那句：默认文案里点名要按「启动穿透」，
- * 而组网卡上的按钮叫「启动组网」，沿用默认文案会把人指向一个不存在的按钮。
- */
+/** 运行前/运行中的提示条，各面板共用。 */
 @Composable
 private fun TunnelPreconditionNotes(
     state: TunnelState,
     serverRunning: Boolean,
-    serverStoppedText: String? = null
+    serverStoppedText: String? = null,
+    showServerStopped: Boolean = true
 ) {
-    if (!serverRunning && state.status != TunnelStatus.Running) {
-        Spacer(Modifier.height(10.dp))
+    if (showServerStopped && !serverRunning && state.status != TunnelStatus.Running) {
+        Spacer(Modifier.height(McSpacing.CardHeader))
         WarnNote(serverStoppedText ?: stringResource(R.string.net_tunnel_server_stopped))
     }
     if (state.status == TunnelStatus.Failed && state.errorMessage.isNotBlank()) {
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(McSpacing.CardHeader))
         WarnNote(state.errorMessage)
     }
     if (state.status == TunnelStatus.Running && state.publicUrl.isBlank()) {
-        // 隧道通了但拿不到入口地址（自建 frps 未写 remotePort、平台未下发等）。
-        // 不是错误，所以给指引而不是报警。
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(McSpacing.CardHeader))
         WarnNote(stringResource(R.string.net_public_url_unknown))
     }
 }
 
-/**
- * 公网地址展示块。
- *
- * **只在运行中显示**：隧道停止后地址即失效，继续摆在界面上会被当成可用地址发出去。
- */
-@Composable
-private fun PublicAddressBlock(
-    label: String,
-    url: String,
-    state: TunnelState,
-    onCopy: () -> Unit
-) {
-    if (state.status != TunnelStatus.Running || url.isBlank()) return
-    Spacer(Modifier.height(12.dp))
-    AddressCopyRow(
-        label = label,
-        value = url,
-        onCopy = onCopy,
-        accent = Mint,
-        containerColor = MintSoft,
-        borderColor = Mint
-    )
-}
-
-// ── 1. 本地连接地址 ───────────────────────────────────────────
+// ── 3A. FRP 面板（多配置紧凑列表）────────────────────────────────
 
 @Composable
-private fun LocalAddressCard(
-    vm: McViewModel,
-    serverPort: Int,
-    lanIp: String,
-    serverRunning: Boolean,
-    context: Context
-) {
-    McCard(title = stringResource(R.string.s586)) {
-        // 服务端运行状态：与两张隧道卡同一种「胶囊」表达，不再是裸文字
-        StatusPill(
-            if (serverRunning) stringResource(R.string.s587) else stringResource(R.string.s280),
-            if (serverRunning) Mint else Muted
-        )
-        Spacer(Modifier.height(12.dp))
-
-        // 本机回环地址（同设备直连测试用）
-        Text(stringResource(R.string.s588), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        AddressCopyRow(
-            label = stringResource(R.string.s588),
-            value = "127.0.0.1:$serverPort",
-            onCopy = { copyToClipboard(context, "MC Server", "127.0.0.1:$serverPort") }
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(stringResource(R.string.s589), color = Muted, fontSize = 10.sp)
-
-        Spacer(Modifier.height(12.dp))
-
-        // 局域网地址（同网络下其他设备连接用）
-        Text(stringResource(R.string.s590), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        val lanAddress = if (lanIp == "--") "--:$serverPort" else "$lanIp:$serverPort"
-        AddressCopyRow(
-            label = stringResource(R.string.s592),
-            value = lanAddress,
-            onCopy = { vm.copyServerAddress(context) },
-            icon = Icons.Outlined.Lan,
-            accent = Mint,
-            containerColor = MintSoft
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.s594),
-                color = Muted, fontSize = 11.sp,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { vm.refreshLanIp() }, modifier = Modifier.size(McIcon.TouchCompact)) {
-                Icon(
-                    Icons.Outlined.Refresh,
-                    contentDescription = stringResource(R.string.s591),
-                    tint = Muted,
-                    modifier = Modifier.size(McIcon.Inline)
-                )
-            }
-        }
-    }
-}
-
-// ── 2. FRP 卡片 ───────────────────────────────────────────────
-
-/**
- * FRP 卡。
- *
- * frp 家族（自建 frp / SakuraFrp / ME Frp）共用一条通道 —— 它们都由同一个
- * frpc 引擎进程承载，天然互斥。所以这里不提供「多条 FRP 同开」的入口，
- * 而是提供「多份配置、切换着用」。
- */
-@Composable
-private fun FrpCard(
+private fun FrpPanel(
     vm: McViewModel,
     config: McConfig,
     frpState: TunnelState,
-    serverRunning: Boolean,
+    frpProfileStates: Map<String, TunnelState>,
     serverPort: Int,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
     onOpenEditor: (String?) -> Unit,
     onCopy: (String) -> Unit
 ) {
-    val profile = FrpProfiles.active(config)
-    var showPicker by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<FrpProfile?>(null) }
+    val runningCount = config.frpProfiles.count { p ->
+        frpProfileStates[p.id]?.status == TunnelStatus.Running
+    }
+    val startingCount = config.frpProfiles.count { p ->
+        frpProfileStates[p.id]?.status == TunnelStatus.Starting
+    }
 
-    McCard(title = stringResource(R.string.net_frp_card_title)) {
-        TunnelStatusHeader(frpState.status, frpState.activeType?.displayName)
-        Spacer(Modifier.height(12.dp))
+    TonalSurfaceCard(animateSize = true) {
+        TunnelPanelHeader(
+            title = stringResource(R.string.net_frp_card_title),
+            subtitle = stringResource(R.string.net_frp_sub),
+            trailing = {
+                Surface(
+                    onClick = { onOpenEditor(null) },
+                    shape = McShape.ControlCompact,
+                    color = IndigoSoft,
+                    modifier = Modifier.pressScale(0.95f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = Indigo,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            stringResource(R.string.net_frp_add_short),
+                            color = Indigo,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        )
 
-        if (profile == null) {
-            // 空状态：把「下一步做什么」直接摆出来，而不是让用户对着一个禁用的启动键猜。
+        Spacer(Modifier.height(McSpacing.Section))
+
+        if (config.frpProfiles.isEmpty()) {
             HintNote(stringResource(R.string.net_frp_no_profile))
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(McSpacing.Row))
             OutlinedButton(
                 onClick = { onOpenEditor(null) },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Outlined.Edit, contentDescription = null, tint = Indigo, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.net_frp_create), color = Indigo, fontSize = 12.sp)
-            }
-        } else {
-            // 配置行本身就是「切换配置」的入口（整行可点），命中区域够大
-            Row(
+                shape = McShape.ControlCompact,
+                border = BorderStroke(1.dp, Indigo.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(FieldBg)
-                    .clickable { showPicker = true }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .height(38.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.net_frp_profile_label),
-                        color = Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold
+                Icon(Icons.Outlined.Edit, contentDescription = null, tint = Indigo, modifier = Modifier.size(McIcon.Inline))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.net_frp_create), color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            Column {
+                config.frpProfiles.forEachIndexed { index, profile ->
+                    if (index > 0) {
+                        HorizontalDivider(color = Line.copy(alpha = 0.7f))
+                    }
+                    val pState = frpProfileStates[profile.id] ?: TunnelState()
+                    FrpProfileCompactRow(
+                        profile = profile,
+                        state = pState,
+                        serverPort = serverPort,
+                        onStart = { vm.startFrpProfile(profile.id) },
+                        onStop = { vm.stopFrpProfile(profile.id) },
+                        onEdit = { onOpenEditor(profile.id) },
+                        onDelete = { pendingDelete = profile },
+                        onCopy = onCopy
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        FrpProfiles.label(profile),
-                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-                Icon(
-                    Icons.Outlined.ExpandMore,
-                    contentDescription = stringResource(R.string.net_frp_switch_hint),
-                    tint = Indigo,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        // 配置文本里的转发端口和真实端口对不上时必须提前说：这种情况隧道会「显示已通」，
-        // 玩家却进不来，日志里只有一句 connection refused，从字面看不出是端口错了。
-        // 运行中不提示 —— 那时启动链路已经按真实端口对齐过了。
-        if (profile != null &&
-            profile.kind == FrpProfileKind.CustomToml &&
-            frpState.status != TunnelStatus.Running
-        ) {
-            val target = FrpLocalTarget.target(profile.configText)
-            // 指向别的机器的配置是用户有意为之，不该拿游戏端口去提醒他。
-            if (!target.foreignHost) {
-                val only = target.only
-                when {
-                    target.ports.isNotEmpty() && !target.single -> {
-                        Spacer(Modifier.height(8.dp))
-                        WarnNote(stringResource(R.string.net_frp_port_ambiguous, serverPort))
-                    }
-                    only != null && only != serverPort -> {
-                        Spacer(Modifier.height(8.dp))
-                        WarnNote(stringResource(R.string.net_frp_port_mismatch, only, serverPort))
-                    }
                 }
             }
-        }
 
-        TunnelPreconditionNotes(frpState, serverRunning)
-        PublicAddressBlock(
-            label = stringResource(R.string.net_frp_address),
-            url = frpState.publicUrl,
-            state = frpState
-        ) { onCopy(frpState.publicUrl) }
-
-        Spacer(Modifier.height(12.dp))
-        TunnelActionRow(
-            startText = stringResource(R.string.net_frp_start),
-            stopText = stringResource(R.string.net_frp_stop),
-            // 没有配置时启动没有意义（一定会报错），所以在按钮层就拦住；
-            // 「缺引擎」这类运行期问题不在按钮层拦，点了会给出后端真实错误。
-            startEnabled = frpState.status != TunnelStatus.Starting && profile != null,
-            stopEnabled = frpState.status == TunnelStatus.Running ||
-                frpState.status == TunnelStatus.Starting,
-            onStart = onStart,
-            onStop = onStop
-        )
-    }
-
-    if (showPicker) {
-        FrpProfilePickerDialog(
-            vm = vm,
-            config = config,
-            activeId = profile?.id,
-            onDismiss = { showPicker = false },
-            onOpenEditor = { id ->
-                showPicker = false
-                onOpenEditor(id)
-            }
-        )
-    }
-}
-
-/**
- * 配置选择窗口。
- *
- * 交互定稿：**点任意一条 = 选中并自动关闭**（用户明确要求少一步操作），
- * 想编辑或删除再点该行右侧的小图标，不会误触发切换。
- */
-@Composable
-private fun FrpProfilePickerDialog(
-    vm: McViewModel,
-    config: McConfig,
-    activeId: String?,
-    onDismiss: () -> Unit,
-    onOpenEditor: (String?) -> Unit
-) {
-    var pendingDelete by remember { mutableStateOf<FrpProfile?>(null) }
-
-    AppDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.net_frp_dialog_title), fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                config.frpProfiles.forEach { p ->
-                    val selected = p.id == activeId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (selected) IndigoSoft else Color.Transparent)
-                            .clickable {
-                                vm.setActiveFrpProfile(p.id)
-                                onDismiss()
-                            }
-                            .padding(start = 4.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selected,
-                            onClick = {
-                                vm.setActiveFrpProfile(p.id)
-                                onDismiss()
-                            },
-                            colors = RadioButtonDefaults.colors(selectedColor = Indigo)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(
-                                if (p.tunnelLabel.isBlank()) p.kind.displayName
-                                else "${p.kind.displayName} · ${p.tunnelLabel}",
-                                color = Muted, fontSize = 10.sp, maxLines = 2
-                            )
-                        }
-                        IconButton(onClick = { onOpenEditor(p.id) }, modifier = Modifier.size(McIcon.TouchCompact)) {
-                            Icon(
-                                Icons.Outlined.Edit,
-                                contentDescription = stringResource(R.string.net_frp_dialog_edit),
-                                tint = Indigo, modifier = Modifier.size(McIcon.Inline)
-                            )
-                        }
-                        IconButton(onClick = { pendingDelete = p }, modifier = Modifier.size(McIcon.TouchCompact)) {
-                            Icon(
-                                Icons.Outlined.Delete,
-                                contentDescription = stringResource(R.string.net_frp_dialog_delete),
-                                tint = Coral, modifier = Modifier.size(McIcon.Inline)
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { onOpenEditor(null) },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+            if (runningCount >= 2 || (runningCount + startingCount >= 2)) {
+                Spacer(Modifier.height(McSpacing.Section))
+                Button(
+                    onClick = { vm.stopFrp() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CoralSoft,
+                        contentColor = Coral
+                    ),
+                    shape = McShape.ControlCompact,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
                 ) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null, tint = Indigo, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(stringResource(R.string.net_frp_create), color = Indigo, fontSize = 12.sp)
+                    Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(McIcon.Action))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        stringResource(R.string.net_frp_stop_all),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.s402)) }
         }
-    )
+
+        if (frpState.status == TunnelStatus.Failed && frpState.errorMessage.isNotBlank() &&
+            config.frpProfiles.none { frpProfileStates[it.id]?.status == TunnelStatus.Failed }
+        ) {
+            Spacer(Modifier.height(McSpacing.Row))
+            WarnNote(frpState.errorMessage)
+        }
+    }
 
     pendingDelete?.let { target ->
         AppDialog(
             onDismissRequest = { pendingDelete = null },
+            shape = McShape.Dialog,
             title = { Text(stringResource(R.string.net_frp_delete_title), fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = { Text(stringResource(R.string.net_frp_delete_message, target.name), fontSize = 13.sp) },
             confirmButton = {
@@ -695,10 +1217,11 @@ private fun FrpProfilePickerDialog(
                     onClick = {
                         vm.deleteFrpProfile(target.id)
                         pendingDelete = null
-                        // 删光之后选择窗口没有内容可点，直接收起来
-                        if (vm.config.value.frpProfiles.isEmpty()) onDismiss()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Coral),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Coral,
+                        contentColor = MaterialTheme.colorScheme.onTertiary
+                    ),
                     shape = McShape.Control
                 ) { Text(stringResource(R.string.net_frp_dialog_delete)) }
             },
@@ -709,84 +1232,656 @@ private fun FrpProfilePickerDialog(
     }
 }
 
-// ── 3. STUN 直连卡片 ──────────────────────────────────────────
-
-/**
- * STUN 直连卡。
- *
- * 与 FRP 卡**相互独立**：各自订阅自己的状态流、各自的启停按钮，
- * 因此可以同时运行、互不干扰。
- *
- * 界面上不再出现「NAT 等级 / 全锥形 / CGNAT」这类判定结论 —— 用户看不懂，
- * 也无法据此行动。取而代之的是一句能直接指导选择的说明
- * （会暴露家庭 IP、多数家庭宽带用不了、优先用 FRP），
- * 以及失败时后端给出的人话原因。
- */
 @Composable
-private fun StunCard(
+private fun FrpProfileCompactRow(
+    profile: FrpProfile,
+    state: TunnelState,
+    serverPort: Int,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onCopy: (String) -> Unit
+) {
+    val haptic = rememberTickHaptic()
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val isRunning = state.status == TunnelStatus.Running
+    val isStarting = state.status == TunnelStatus.Starting
+    val isActive = isRunning || isStarting
+
+    val customTarget = remember(profile.kind, profile.configText) {
+        if (profile.kind == FrpProfileKind.CustomToml) FrpLocalTarget.target(profile.configText)
+        else null
+    }
+    val mismatchedPort = customTarget?.takeIf { !it.foreignHost }?.only?.takeIf { it != serverPort }
+    val ambiguousPorts = customTarget != null && !customTarget.foreignHost &&
+        customTarget.ports.isNotEmpty() && !customTarget.single
+    val hasPortMismatch = !isRunning && mismatchedPort != null
+
+    val avatarChar = remember(profile.name, profile.kind) {
+        profile.name.trim().firstOrNull()?.uppercaseChar()?.toString()
+            ?: profile.kind.displayName.firstOrNull()?.uppercaseChar()?.toString()
+            ?: "F"
+    }
+
+    val subtitleText = when {
+        isRunning && state.publicUrl.isNotBlank() -> state.publicUrl
+        hasPortMismatch -> stringResource(R.string.net_frp_port_mismatch_short, mismatchedPort!!, serverPort)
+        profile.tunnelLabel.isNotBlank() -> "${profile.kind.displayName} · ${profile.tunnelLabel}"
+        else -> profile.kind.displayName
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 左侧可点击区域：点击进入配置编辑页
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(McShape.Small)
+                    .clickable(onClick = onEdit),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (isRunning) MintSoft else IndigoSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = avatarChar,
+                        color = if (isRunning) Mint else Indigo,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = profile.name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        FrpCompactStatusTag(
+                            status = state.status,
+                            hasPortMismatch = hasPortMismatch
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitleText,
+                        color = if (isRunning && state.publicUrl.isNotBlank()) Mint else Muted,
+                        fontSize = 10.5.sp,
+                        fontFamily = if (isRunning && state.publicUrl.isNotBlank() || hasPortMismatch) {
+                            FontFamily.Monospace
+                        } else {
+                            FontFamily.Default
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 右侧主启停按钮 + 更多操作菜单
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Button(
+                    onClick = {
+                        haptic()
+                        if (isActive) onStop() else onStart()
+                    },
+                    enabled = !isStarting,
+                    colors = if (isActive) {
+                        ButtonDefaults.buttonColors(containerColor = CoralSoft, contentColor = Coral)
+                    } else {
+                        skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo)
+                    },
+                    shape = McShape.ControlCompact,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(32.dp)
+                        .pressScale(0.95f, enabled = !isStarting)
+                ) {
+                    if (isStarting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.6.dp,
+                            color = Coral
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(if (isActive) R.string.net_frp_stop else R.string.net_frp_start_short),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = stringResource(R.string.net_frp_dialog_edit),
+                            tint = Muted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.net_frp_dialog_edit), fontSize = 13.sp) },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEdit()
+                            }
+                        )
+                        if (isRunning && state.publicUrl.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.s388), fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onCopy(state.publicUrl)
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.net_frp_dialog_delete), fontSize = 13.sp, color = Coral) },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Delete, contentDescription = null, tint = Coral, modifier = Modifier.size(16.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (ambiguousPorts && !isRunning) {
+            Spacer(Modifier.height(6.dp))
+            WarnNote(stringResource(R.string.net_frp_port_ambiguous, serverPort))
+        }
+        if (state.status == TunnelStatus.Failed && state.errorMessage.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            WarnNote(state.errorMessage)
+        }
+        if (isRunning && state.publicUrl.isBlank()) {
+            Spacer(Modifier.height(6.dp))
+            WarnNote(stringResource(R.string.net_public_url_unknown))
+        }
+    }
+}
+
+@Composable
+private fun FrpCompactStatusTag(
+    status: TunnelStatus,
+    hasPortMismatch: Boolean
+) {
+    val (label, bg, fg) = when {
+        status == TunnelStatus.Running -> Triple(stringResource(R.string.net_status_running), MintSoft, Mint)
+        status == TunnelStatus.Starting -> Triple(stringResource(R.string.net_status_starting), CoralSoft, Coral)
+        status == TunnelStatus.Failed -> Triple(stringResource(R.string.net_status_failed), CoralSoft, Coral)
+        hasPortMismatch -> Triple(stringResource(R.string.net_frp_port_mismatch_badge), CoralSoft, Coral)
+        else -> Triple(stringResource(R.string.net_status_idle), FieldBg, Muted)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = bg
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+        )
+    }
+}
+
+// ── 3B. Playit.gg 面板（绑定方式二选一）───────────────────────────
+
+@Composable
+private fun PlayitPanel(
+    vm: McViewModel,
+    config: McConfig,
+    playitState: TunnelState,
+    serverRunning: Boolean,
+    context: Context,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onCopy: (String) -> Unit
+) {
+    val haptic = rememberTickHaptic()
+    val isRunningOrStarting = playitState.status == TunnelStatus.Running ||
+        playitState.status == TunnelStatus.Starting
+    val hasSavedSecret = remember(playitState.status, config.playitSecret) {
+        config.playitSecret.isNotBlank() || vm.hasPlayitSavedSecret()
+    }
+    var bindMode by remember {
+        mutableStateOf(
+            if (config.playitSecret.isNotBlank()) PlayitBindMode.Secret else PlayitBindMode.Claim
+        )
+    }
+
+    TonalSurfaceCard(animateSize = true) {
+        TunnelPanelHeader(
+            title = stringResource(R.string.net_playit_card_title),
+            subtitle = stringResource(R.string.net_playit_sub),
+            trailing = { TunnelStatusPill(playitState.status, null) }
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        // 绑定方式 · 二选一
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.net_playit_bind_title),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stringResource(R.string.net_playit_bind_one_of_two),
+                fontSize = 10.5.sp,
+                color = Muted
+            )
+        }
+
+        Spacer(Modifier.height(7.dp))
+
+        // 选项 1：认领设备
+        PlayitBindOptionCard(
+            selected = bindMode == PlayitBindMode.Claim,
+            enabled = !isRunningOrStarting,
+            title = stringResource(R.string.net_playit_bind_claim_title),
+            description = if (hasSavedSecret && config.playitSecret.isBlank()) {
+                stringResource(R.string.net_playit_bind_claim_saved_desc)
+            } else {
+                stringResource(R.string.net_playit_bind_claim_desc)
+            },
+            onClick = {
+                haptic()
+                bindMode = PlayitBindMode.Claim
+                if (config.playitSecret.isNotBlank()) {
+                    vm.updateConfig { it.copy(playitSecret = "") }
+                }
+            }
+        ) {
+            if (hasSavedSecret && config.playitSecret.isBlank() && !isRunningOrStarting) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { vm.clearPlayitSecret() },
+                    shape = McShape.ControlCompact,
+                    border = BorderStroke(1.dp, Coral.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.net_playit_secret_clear),
+                        color = Coral,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(7.dp))
+
+        // 选项 2：填写 Agent Secret Key
+        PlayitBindOptionCard(
+            selected = bindMode == PlayitBindMode.Secret,
+            enabled = !isRunningOrStarting,
+            title = stringResource(R.string.net_playit_bind_secret_title),
+            description = stringResource(R.string.net_playit_bind_secret_desc),
+            onClick = {
+                haptic()
+                bindMode = PlayitBindMode.Secret
+            }
+        ) {
+            Spacer(Modifier.height(8.dp))
+            DebouncedTextField(
+                value = config.playitSecret,
+                onValueChange = { v -> vm.updateConfig { it.copy(playitSecret = v.trim()) } },
+                enabled = !isRunningOrStarting,
+                placeholder = { Text("Agent Secret Key") },
+                singleLine = true,
+                shape = McShape.ControlCompact,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            HintNote(stringResource(R.string.net_playit_secret_hint))
+            if (hasSavedSecret && !isRunningOrStarting) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { vm.clearPlayitSecret() },
+                    shape = McShape.ControlCompact,
+                    border = BorderStroke(1.dp, Coral.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.net_playit_secret_clear),
+                        color = Coral,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // 启动后待认领链接
+        if (playitState.claimUrl.isNotBlank()) {
+            Spacer(Modifier.height(McSpacing.Section))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(McShape.Row)
+                    .background(IndigoSoft)
+                    .border(1.dp, Indigo.copy(alpha = 0.35f), McShape.Row)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    stringResource(R.string.net_playit_claim_title),
+                    color = Indigo,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    playitState.claimUrl,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(playitState.claimUrl)))
+                            }
+                        },
+                        colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+                        shape = McShape.ControlCompact,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.net_playit_claim_open), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { onCopy(playitState.claimUrl) },
+                        shape = McShape.ControlCompact,
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = Indigo, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.net_playit_claim_copy), color = Indigo, fontSize = 11.sp)
+                    }
+                }
+            }
+        } else if (playitState.status == TunnelStatus.Starting && playitState.statusMessage.isNotBlank()) {
+            Spacer(Modifier.height(McSpacing.CardHeader))
+            HintNote(playitState.statusMessage)
+            if (playitState.statusMessage.contains("playit.gg")) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PlayitBackend.AGENTS_DASHBOARD_URL)))
+                        }
+                    },
+                    shape = McShape.ControlCompact,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = Indigo, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(stringResource(R.string.net_playit_dashboard_open), color = Indigo, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        TunnelPreconditionNotes(
+            state = playitState,
+            serverRunning = serverRunning,
+            showServerStopped = false
+        )
+
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.net_playit_hero_hint),
+            color = Muted,
+            fontSize = 10.5.sp,
+            lineHeight = 14.5.sp
+        )
+
+        Spacer(Modifier.height(10.dp))
+        if (isRunningOrStarting) {
+            Button(
+                onClick = { haptic(); onStop() },
+                colors = ButtonDefaults.buttonColors(containerColor = CoralSoft, contentColor = Coral),
+                shape = McShape.ControlCompact,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .pressScale(0.97f)
+            ) {
+                Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(McIcon.Action))
+                Spacer(Modifier.width(5.dp))
+                Text(stringResource(R.string.net_playit_stop), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            Button(
+                onClick = { haptic(); onStart() },
+                colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+                shape = McShape.ControlCompact,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .pressScale(0.97f)
+                    .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact)
+            ) {
+                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(McIcon.Action))
+                Spacer(Modifier.width(5.dp))
+                Text(stringResource(R.string.net_playit_start), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (!serverRunning && playitState.status != TunnelStatus.Running) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.net_tunnel_server_stopped),
+                color = Muted,
+                fontSize = 10.5.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayitBindOptionCard(
+    selected: Boolean,
+    enabled: Boolean,
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+    expandedContent: @Composable () -> Unit = {}
+) {
+    val bg = if (selected) IndigoSoft else MaterialTheme.colorScheme.surface
+    val borderColor = if (selected) Indigo else Line
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(McShape.Row)
+            .background(bg)
+            .border(if (selected) 1.2.dp else 1.dp, borderColor, McShape.Row)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 单选圆点
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(
+                        width = if (selected) 5.dp else 1.8.dp,
+                        color = if (selected) Indigo else Muted.copy(alpha = 0.45f),
+                        shape = CircleShape
+                    )
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = description,
+                    color = Muted,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.5.sp
+                )
+            }
+        }
+
+        AnimatedCardVisibility(visible = selected) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                expandedContent()
+            }
+        }
+    }
+}
+
+// ── 3C. STUN 直连面板 ────────────────────────────────────────────
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StunPanel(
     vm: McViewModel,
     config: McConfig,
     diagnostics: StunDiagnostics,
     stunState: TunnelState,
     serverRunning: Boolean,
     onStart: () -> Unit,
-    onStop: () -> Unit,
-    onCopy: (String) -> Unit
+    onStop: () -> Unit
 ) {
     var showAdvanced by remember { mutableStateOf(false) }
     val address = diagnostics.publicAddress.ifBlank { stunState.publicUrl }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (showAdvanced) 180f else 0f,
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "stun-adv-chevron"
+    )
 
-    McCard(title = stringResource(R.string.stun_card_title)) {
-        TunnelStatusHeader(stunState.status, null)
-        Spacer(Modifier.height(10.dp))
+    TonalSurfaceCard(animateSize = true) {
+        TunnelPanelHeader(
+            title = stringResource(R.string.stun_card_title),
+            subtitle = stringResource(R.string.net_stun_idle_hint),
+            trailing = { TunnelStatusPill(stunState.status, null) }
+        )
+
+        Spacer(Modifier.height(McSpacing.CardHeader))
         HintNote(stringResource(R.string.net_stun_ip_warning))
 
         TunnelPreconditionNotes(stunState, serverRunning)
 
         if (stunState.status == TunnelStatus.Running && address.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
-            AddressCopyRow(
-                label = stringResource(R.string.stun_card_address),
-                value = address,
-                onCopy = { onCopy(address) },
-                accent = Mint,
-                containerColor = MintSoft,
-                borderColor = Mint
-            )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(McSpacing.CardHeader))
             Text(
                 if (diagnostics.portStable) stringResource(R.string.stun_card_address_hint)
                 else stringResource(R.string.stun_card_address_drift, diagnostics.addressChanges),
-                color = Muted, fontSize = 10.sp
+                color = Muted,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp
             )
-        } else if (stunState.status != TunnelStatus.Failed) {
-            // 未启动（或正在启动）：只表明「地址会出现在这里」，不摆任何地址
-            Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.net_stun_idle_hint), color = Muted, fontSize = 11.sp)
         }
 
-        // 运行统计：全部来自真实运行结果，平时为 0 的不显示
         if (stunState.status == TunnelStatus.Running) {
-            Spacer(Modifier.height(12.dp))
-            StatLine(
-                Icons.Outlined.Link,
-                stringResource(R.string.stun_stat_conn, diagnostics.activeConnections)
-            )
-            if (diagnostics.idleTimeouts > 0) {
-                StatLine(
-                    Icons.Outlined.Info,
-                    stringResource(R.string.stun_stat_idle, diagnostics.idleTimeouts)
+            Spacer(Modifier.height(McSpacing.CardHeader))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RuntimeStatChip(
+                    icon = Icons.Outlined.Link,
+                    text = stringResource(R.string.stun_stat_conn, diagnostics.activeConnections)
                 )
-            }
-            if (diagnostics.limitRejects > 0) {
-                StatLine(
-                    Icons.Outlined.DataUsage,
-                    stringResource(R.string.stun_stat_limit, diagnostics.limitRejects)
-                )
+                if (diagnostics.idleTimeouts > 0) {
+                    RuntimeStatChip(
+                        icon = Icons.Outlined.Info,
+                        text = stringResource(R.string.stun_stat_idle, diagnostics.idleTimeouts)
+                    )
+                }
+                if (diagnostics.limitRejects > 0) {
+                    RuntimeStatChip(
+                        icon = Icons.Outlined.DataUsage,
+                        text = stringResource(R.string.stun_stat_limit, diagnostics.limitRejects)
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(McSpacing.Section))
         TunnelActionRow(
             startText = stringResource(R.string.stun_card_start),
             stopText = stringResource(R.string.stun_card_stop),
@@ -797,80 +1892,130 @@ private fun StunCard(
             onStop = onStop
         )
 
-        // ── 高级设置（折叠） ───────────────────────────────────
-        Spacer(Modifier.height(4.dp))
-        TextButton(
-            onClick = { showAdvanced = !showAdvanced },
-            modifier = Modifier.fillMaxWidth()
+        Spacer(Modifier.height(McSpacing.Section))
+        HorizontalDivider(color = Line.copy(alpha = 0.7f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(McShape.Small)
+                .clickable { showAdvanced = !showAdvanced }
+                .padding(top = 10.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
             Icon(
-                if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = null, tint = Indigo, modifier = Modifier.size(16.dp)
+                Icons.Outlined.Tune,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier.size(14.dp)
             )
-            Spacer(Modifier.size(6.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
                 if (showAdvanced) stringResource(R.string.stun_advanced_hide)
                 else stringResource(R.string.stun_advanced),
-                color = Indigo, fontSize = 12.sp
+                color = Indigo,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier
+                    .size(McIcon.Inline)
+                    .graphicsLayer { rotationZ = chevronRotation }
             )
         }
-        if (showAdvanced) {
-            StunConfigSection(vm = vm, config = config)
+
+        AnimatedCardVisibility(visible = showAdvanced) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .clip(McShape.Row)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .border(1.dp, Line, McShape.Row)
+                    .padding(McSpacing.CardInnerCompact)
+            ) {
+                StunConfigSection(vm = vm, config = config)
+            }
         }
     }
 }
 
-/** STUN 配置里的单行开关。 */
+@Composable
+private fun RuntimeStatChip(icon: ImageVector, text: String) {
+    Row(
+        modifier = Modifier
+            .clip(McShape.Small)
+            .background(FieldBg)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = Indigo, modifier = Modifier.size(13.dp))
+        Text(
+            text = text,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
+    }
+}
+
 @Composable
 private fun StunToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        // 全站统一开关：本页原先是勾选框，与插件页/设置页的开关长完全不同，
-        // 同一个「开 / 关」在这里还要多一步「勾上了吗」的解读。
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.sp,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
+        )
         McSwitch(checked = checked, onCheckedChange = onChange)
-        Spacer(Modifier.width(6.dp))
-        Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
     }
 }
 
 @Composable
 private fun StunConfigSection(vm: McViewModel, config: McConfig) {
-    // 目标端口跟随真源（服务端配置文件里的 server-port），不再读 config.localPort。
     val serverPort by vm.serverPort.collectAsState()
     val followLocalPort = config.stunLocalPort <= 0
     Column {
-        // 目标端口
         Text(stringResource(R.string.stun_target_port), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            McSwitch(
-                checked = followLocalPort,
-                onCheckedChange = { follow ->
-                    vm.updateConfig { it.copy(stunLocalPort = if (follow) 0 else serverPort) }
-                }
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                stringResource(R.string.stun_follow_local_port, serverPort),
-                color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        if (!followLocalPort) {
-            Spacer(Modifier.height(6.dp))
-            DebouncedTextField(
-                value = config.stunLocalPort.toString(),
-                onValueChange = { v ->
-                    val port = v.filter(Char::isDigit).take(5).toIntOrNull() ?: 0
-                    vm.updateConfig { it.copy(stunLocalPort = port) }
-                },
-                placeholder = { Text(stringResource(R.string.stun_target_port_hint)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+        StunToggleRow(
+            title = stringResource(R.string.stun_follow_local_port, serverPort),
+            checked = followLocalPort,
+            onChange = { follow ->
+                vm.updateConfig { it.copy(stunLocalPort = if (follow) 0 else serverPort) }
+            }
+        )
+        AnimatedCardVisibility(visible = !followLocalPort) {
+            Column {
+                Spacer(Modifier.height(6.dp))
+                DebouncedTextField(
+                    value = config.stunLocalPort.toString(),
+                    onValueChange = { v ->
+                        val port = v.filter(Char::isDigit).take(5).toIntOrNull() ?: 0
+                        vm.updateConfig { it.copy(stunLocalPort = port) }
+                    },
+                    placeholder = { Text(stringResource(R.string.stun_target_port_hint)) },
+                    singleLine = true,
+                    shape = McShape.ControlCompact,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
-        Spacer(Modifier.height(12.dp))
-        // 保活间隔
+        Spacer(Modifier.height(McSpacing.Section))
         Text(stringResource(R.string.stun_keepalive), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         DebouncedTextField(
@@ -881,13 +2026,13 @@ private fun StunConfigSection(vm: McViewModel, config: McConfig) {
             },
             placeholder = { Text("20") },
             singleLine = true,
+            shape = McShape.ControlCompact,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
         HintNote(stringResource(R.string.stun_keepalive_hint))
 
-        Spacer(Modifier.height(12.dp))
-        // 并发上限
+        Spacer(Modifier.height(McSpacing.Section))
         Text(stringResource(R.string.stun_max_conn), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         DebouncedTextField(
@@ -898,18 +2043,18 @@ private fun StunConfigSection(vm: McViewModel, config: McConfig) {
             },
             placeholder = { Text("128") },
             singleLine = true,
+            shape = McShape.ControlCompact,
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(Modifier.height(12.dp))
-        // 开关项
+        Spacer(Modifier.height(McSpacing.Section))
         StunToggleRow(
             title = stringResource(R.string.stun_show_conn_log),
             checked = config.stunShowConnectionLog,
             onChange = { on -> vm.updateConfig { it.copy(stunShowConnectionLog = on) } }
         )
 
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         StunToggleRow(
             title = stringResource(R.string.stun_proxy_protocol),
             checked = config.stunProxyProtocol,
@@ -920,8 +2065,7 @@ private fun StunConfigSection(vm: McViewModel, config: McConfig) {
             WarnNote(stringResource(R.string.stun_proxy_protocol_warn))
         }
 
-        Spacer(Modifier.height(12.dp))
-        // 自定义服务器
+        Spacer(Modifier.height(McSpacing.Section))
         Text(stringResource(R.string.stun_servers), color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         DebouncedTextField(
@@ -930,6 +2074,7 @@ private fun StunConfigSection(vm: McViewModel, config: McConfig) {
             placeholder = { Text(stringResource(R.string.stun_servers_hint)) },
             singleLine = false,
             maxLines = 4,
+            shape = McShape.ControlCompact,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
@@ -937,23 +2082,10 @@ private fun StunConfigSection(vm: McViewModel, config: McConfig) {
     }
 }
 
-// ── 4. EasyTier 组网卡片 ──────────────────────────────────────
+// ── 3D. EasyTier 组网面板 ────────────────────────────────────────
 
-/**
- * EasyTier 组网卡。
- *
- * 与另外两张卡的**根本区别**：那两张是「把本机端口搬到公网」，玩家拿公网地址进；
- * 这一张是把服务器和玩家拉进同一个虚拟局域网，玩家用局域网地址进。所以：
- *
- * - 状态行下永远不出现「公网地址」，只有「玩家连接地址」；
- * - 身份信息（网络名 + 密钥）必须能整段交给玩家 —— 这就是「邀请玩家」那个入口存在的理由，
- *   让用户自己在两个输入框里抄给别人，抄错的概率远高于扫一张码。
- *
- * 启动前必须先要 VPN 授权：`establish()` 没有授权时只返回 null，既无异常也无错误码。
- * 授权框只能由 Activity 弹，所以这里用 ActivityResult 契约，而不是让 Service 自己试。
- */
 @Composable
-private fun EasyTierCard(
+private fun EasyTierPanel(
     vm: McViewModel,
     config: McConfig,
     easyTierState: TunnelState,
@@ -966,6 +2098,7 @@ private fun EasyTierCard(
 ) {
     val context = LocalContext.current
     val available = vm.easyTierAvailable
+    val haptic = rememberTickHaptic()
 
     val vpnLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -973,9 +2106,6 @@ private fun EasyTierCard(
         if (result.resultCode == Activity.RESULT_OK) onStart() else vm.notifyEasyTierVpnDenied()
     }
 
-    // 虚拟 IP 与地址都在界面侧现算，不额外存一份：
-    // 网络名或服务端端口一改，这里立刻跟着变，不会出现「说明文字里是旧地址」。
-    // 端口是**转发端口**（非服务端端口）—— 两个监听不能占同一个端口。
     val virtualIp = config.easyTierVirtualIp.trim().ifBlank {
         val name = config.easyTierNetworkName.trim()
         if (name.isBlank()) "" else EasyTierSettings.deriveVirtualIp(name)
@@ -983,35 +2113,44 @@ private fun EasyTierCard(
     val address = EasyTierSettings.playerAddress(virtualIp, serverPort)
     val running = easyTierState.status == TunnelStatus.Running
 
-    McCard(
-        title = stringResource(R.string.easytier_card_title),
-        trailing = if (available) {
-            {
-                IconButton(onClick = onOpenGuide, modifier = Modifier.size(McIcon.TouchCompact)) {
-                    Icon(
-                        Icons.Outlined.Share,
-                        contentDescription = stringResource(R.string.easytier_guide_entry),
-                        tint = Indigo,
-                        modifier = Modifier.size(McIcon.Inline)
-                    )
+    TonalSurfaceCard(animateSize = true) {
+        TunnelPanelHeader(
+            title = stringResource(R.string.easytier_card_title),
+            subtitle = stringResource(R.string.easytier_intro),
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TunnelStatusPill(easyTierState.status, null)
+                    if (available) {
+                        IconButton(
+                            onClick = { haptic(); onOpenGuide() },
+                            modifier = Modifier
+                                .size(McIcon.TouchCompact)
+                                .clip(McShape.Small)
+                                .background(IndigoSoft)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = stringResource(R.string.easytier_guide_entry),
+                                tint = Indigo,
+                                modifier = Modifier.size(McIcon.Inline)
+                            )
+                        }
+                    }
                 }
             }
-        } else null
-    ) {
-        TunnelStatusHeader(easyTierState.status, null)
-        Spacer(Modifier.height(10.dp))
-        HintNote(stringResource(R.string.easytier_intro))
+        )
 
         if (!available) {
-            // 红色醒目：引擎没下载意味着这张卡整个不可用，必须第一眼就看到原因和出口。
-            // 别用 WarnNote —— 它是"提醒"级别，这里要的是"阻塞"级别。
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(McSpacing.CardHeader))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Coral.copy(alpha = 0.12f))
-                    .border(1.dp, Coral, RoundedCornerShape(16.dp))
+                    .clip(McShape.Row)
+                    .background(CoralSoft)
+                    .border(1.dp, Coral.copy(alpha = 0.6f), McShape.Row)
                     .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1019,9 +2158,9 @@ private fun EasyTierCard(
                     Icons.Outlined.Warning,
                     contentDescription = null,
                     tint = Coral,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(McIcon.Inline)
                 )
-                Spacer(Modifier.size(8.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     stringResource(R.string.easytier_engine_card_missing),
                     color = Coral,
@@ -1040,11 +2179,13 @@ private fun EasyTierCard(
             }
         }
 
-        // ── 网络名 ────────────────────────────────────────────
-        Spacer(Modifier.height(12.dp))
+        // 网络名
+        Spacer(Modifier.height(McSpacing.Section))
         Text(
             stringResource(R.string.easytier_network_name),
-            color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
+            color = Muted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
         )
         Spacer(Modifier.height(6.dp))
         DebouncedTextField(
@@ -1053,27 +2194,33 @@ private fun EasyTierCard(
             enabled = !running && available,
             singleLine = true,
             placeholder = { Text(stringResource(R.string.easytier_network_name_hint)) },
+            shape = McShape.ControlCompact,
             modifier = Modifier.fillMaxWidth()
         )
 
-        // ── 网络密钥 ──────────────────────────────────────────
-        Spacer(Modifier.height(12.dp))
+        // 网络密钥
+        Spacer(Modifier.height(McSpacing.CardHeader))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.easytier_network_secret),
-                color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                color = Muted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
             TextButton(
-                onClick = { vm.regenerateEasyTierSecret() },
-                enabled = !running && available
+                onClick = { haptic(); vm.regenerateEasyTierSecret() },
+                enabled = !running && available,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Icon(
                     Icons.Outlined.Refresh,
-                    contentDescription = null, tint = Indigo, modifier = Modifier.size(14.dp)
+                    contentDescription = null,
+                    tint = Indigo,
+                    modifier = Modifier.size(14.dp)
                 )
-                Spacer(Modifier.size(4.dp))
-                Text(stringResource(R.string.easytier_regenerate), color = Indigo, fontSize = 11.sp)
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.easytier_regenerate), color = Indigo, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         DebouncedTextField(
@@ -1081,14 +2228,14 @@ private fun EasyTierCard(
             onValueChange = { v -> vm.updateConfig { it.copy(easyTierNetworkSecret = v) } },
             enabled = !running && available,
             singleLine = true,
-            // 不设 placeholder：下方 HintNote 常驻显示同一句话，两者并存会重复一遍
+            shape = McShape.ControlCompact,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
-        HintNote(stringResource(R.string.easytier_secret_hint))
+        Text(stringResource(R.string.easytier_secret_hint), color = Muted, fontSize = 10.5.sp)
 
-        // ── 玩家连接地址 ──────────────────────────────────────
-        Spacer(Modifier.height(12.dp))
+        // 玩家虚拟局域网地址预览
+        Spacer(Modifier.height(McSpacing.Section))
         if (address.isBlank()) {
             Text(stringResource(R.string.easytier_address_needs_name), color = Muted, fontSize = 11.sp)
         } else {
@@ -1098,11 +2245,11 @@ private fun EasyTierCard(
                 onCopy = { vm.copyPublicUrl(context, address) },
                 icon = Icons.Outlined.Lan,
                 accent = Mint,
-                containerColor = MintSoft,
-                borderColor = Mint
+                containerColor = if (running) MintSoft else FieldBg,
+                borderColor = if (running) Mint.copy(alpha = 0.45f) else null
             )
             Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.easytier_address_hint), color = Muted, fontSize = 10.sp)
+            Text(stringResource(R.string.easytier_address_hint), color = Muted, fontSize = 10.5.sp, lineHeight = 14.sp)
         }
 
         TunnelPreconditionNotes(
@@ -1111,8 +2258,7 @@ private fun EasyTierCard(
             serverStoppedText = stringResource(R.string.easytier_server_stopped)
         )
 
-        // ── 启停 ──────────────────────────────────────────────
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(McSpacing.Section))
         TunnelActionRow(
             startText = stringResource(R.string.easytier_start),
             stopText = stringResource(R.string.easytier_stop),
@@ -1123,7 +2269,6 @@ private fun EasyTierCard(
             stopEnabled = easyTierState.status == TunnelStatus.Running ||
                 easyTierState.status == TunnelStatus.Starting,
             onStart = {
-                // 已授权时 prepareIntent 返回 null，直接起；否则先弹系统授权框
                 val prepare = EasyTierEngine.prepareIntent(context)
                 if (prepare == null) onStart() else vpnLauncher.launch(prepare)
             },
@@ -1131,118 +2276,250 @@ private fun EasyTierCard(
         )
 
         if (available) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onOpenGuide,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+            Spacer(Modifier.height(McSpacing.Row))
+            Button(
+                onClick = { haptic(); onOpenGuide() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = IndigoSoft,
+                    contentColor = Indigo
+                ),
+                shape = McShape.ControlCompact,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .pressScale(0.97f)
             ) {
-                Icon(Icons.Outlined.Share, contentDescription = null, tint = Indigo, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.easytier_guide_entry), color = Indigo, fontSize = 12.sp)
+                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(McIcon.Inline))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.easytier_guide_entry), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
-// ── 5. 隧道日志预览 ───────────────────────────────────────────
+// ── 4. 底部工具分组列表（穿透日志 / 免费 FRP 平台 / 使用指南）─────────
 
 @Composable
-private fun TunnelLogPreview(
+private fun NetworkExtrasCard(
+    context: Context,
     consoleLines: List<String>,
     frpState: TunnelState,
+    frpProfileStates: Map<String, TunnelState>,
+    playitState: TunnelState,
     stunState: TunnelState
 ) {
-    // 过滤出隧道相关日志（两条通道都汇进同一个 [tunnel] 前缀）
-    val tunnelLogs: List<String> = remember(consoleLines) {
+    val tunnelLogs = remember(consoleLines) {
         consoleLines.filter { it.contains("[tunnel]") }
     }
-
-    var showFullLog by remember { mutableStateOf(false) }
-    // 连接数取「正在运行」那条通道的：两条都在跑时优先 FRP（与聚合语义一致）。
-    val running = when {
-        frpState.status == TunnelStatus.Running -> frpState
-        stunState.status == TunnelStatus.Running -> stunState
-        else -> null
+    val localizeTunnelLogs = remember(context) {
+        java.util.Locale.getDefault().language == "zh" &&
+            context.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).getBoolean("localize", true)
     }
-
-    McCard(title = stringResource(R.string.net_section_log)) {
-        if (tunnelLogs.isEmpty()) {
-            Text(stringResource(R.string.net_log_empty), color = Muted, fontSize = 11.sp)
+    val lastLogLine = remember(tunnelLogs, localizeTunnelLogs) {
+        val raw = tunnelLogs.lastOrNull()?.replace("[tunnel]", "")?.trim().orEmpty()
+        if (localizeTunnelLogs && raw.isNotBlank()) {
+            com.mineserve.mobile.ui.TerminalLogTranslator.translateSingleLine(raw)
         } else {
-            // 最近 8 条预览
-            tunnelLogs.takeLast(8).forEach { line ->
-                Text(
-                    line,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = Muted,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { showFullLog = true },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    Icons.Outlined.OpenInFull,
-                    contentDescription = null,
-                    tint = Indigo,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    stringResource(R.string.net_log_expand) + " (${tunnelLogs.size})",
-                    fontSize = 12.sp,
-                    color = Indigo
-                )
-            }
+            raw
         }
+    }
+    val runningStates = buildList {
+        addAll(frpProfileStates.values.filter { it.status == TunnelStatus.Running })
+        if (isEmpty() && frpState.status == TunnelStatus.Running) add(frpState)
+        if (playitState.status == TunnelStatus.Running) add(playitState)
+        if (stunState.status == TunnelStatus.Running) add(stunState)
+    }
+    val totalActiveConnections = runningStates.sumOf { it.activeConnections }
 
-        Spacer(Modifier.height(12.dp))
-        Text(
-            stringResource(R.string.net_log_connection),
-            color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
-        )
-        Spacer(Modifier.height(6.dp))
-        if (running != null) {
-            StatLine(
-                Icons.Outlined.Link,
-                stringResource(R.string.net_stats_connections, running.activeConnections)
+    var logExpanded by remember { mutableStateOf(false) }
+    var platformsExpanded by remember { mutableStateOf(false) }
+    var guideExpanded by remember { mutableStateOf(false) }
+    var showFullLog by remember { mutableStateOf(false) }
+
+    TonalSurfaceCard(
+        contentPadding = PaddingValues(0.dp),
+        animateSize = true
+    ) {
+        // Row 1：穿透日志
+        ExtrasAccordionRow(
+            icon = Icons.Outlined.Terminal,
+            iconBg = DarkTerminalPalette.surface,
+            iconTint = DarkTerminalPalette.logCommand,
+            title = stringResource(R.string.net_section_log),
+            subtitle = lastLogLine.ifBlank { stringResource(R.string.net_row_log_empty) },
+            subtitleMonospace = lastLogLine.isNotBlank(),
+            badgeCount = tunnelLogs.size.takeIf { it > 0 },
+            expanded = logExpanded,
+            onToggle = { logExpanded = !logExpanded }
+        ) {
+            if (tunnelLogs.isEmpty()) {
+                Text(stringResource(R.string.net_log_empty), color = Muted, fontSize = 11.sp)
+            } else {
+                MonospaceCodeWell {
+                    tunnelLogs.takeLast(8).forEach { line ->
+                        val display = if (localizeTunnelLogs) {
+                            com.mineserve.mobile.ui.TerminalLogTranslator.translateSingleLine(line)
+                        } else {
+                            line
+                        }
+                        Text(
+                            display,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = DarkTerminalPalette.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 14.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 1.5.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = { showFullLog = true },
+                        shape = McShape.Circle,
+                        color = IndigoSoft,
+                        modifier = Modifier.pressScale(0.95f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.OpenInFull, contentDescription = null, tint = Indigo, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = "${stringResource(R.string.net_log_expand)} (${tunnelLogs.size})",
+                                color = Indigo,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (runningStates.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                StatLine(
+                    Icons.Outlined.Link,
+                    stringResource(R.string.net_stats_connections, totalActiveConnections)
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.net_log_connection_hint),
+                color = Muted,
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp
             )
-            Spacer(Modifier.height(6.dp))
         }
-        HintNote(stringResource(R.string.net_log_connection_hint))
+
+        HorizontalDivider(color = Line.copy(alpha = 0.7f))
+
+        // Row 2：免费 FRP 平台
+        ExtrasAccordionRow(
+            icon = Icons.Outlined.Public,
+            iconBg = MintSoft,
+            iconTint = Mint,
+            title = stringResource(R.string.s654),
+            subtitle = stringResource(R.string.net_row_platforms_sub),
+            expanded = platformsExpanded,
+            onToggle = { platformsExpanded = !platformsExpanded }
+        ) {
+            Text(
+                stringResource(R.string.s655),
+                color = Muted,
+                fontSize = 10.5.sp,
+                lineHeight = 14.5.sp
+            )
+            Spacer(Modifier.height(McSpacing.CardHeader))
+            Column(verticalArrangement = Arrangement.spacedBy(McSpacing.Row)) {
+                freeFrpPlatforms.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(McSpacing.Row)
+                    ) {
+                        pair.forEach { p ->
+                            FrpPlatformTile(
+                                platform = p,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.url)))
+                                    }
+                                }
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = Line.copy(alpha = 0.7f))
+
+        // Row 3：使用指南
+        ExtrasAccordionRow(
+            icon = Icons.AutoMirrored.Outlined.HelpOutline,
+            iconBg = IndigoSoft,
+            iconTint = Indigo,
+            title = stringResource(R.string.s621),
+            subtitle = stringResource(R.string.net_row_guide_sub),
+            expanded = guideExpanded,
+            onToggle = { guideExpanded = !guideExpanded }
+        ) {
+            Text(
+                stringResource(R.string.net_guide_intro),
+                color = Muted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            GuideStep("1", stringResource(R.string.net_guide_frp_t), stringResource(R.string.net_guide_frp_d))
+            GuideStep("2", stringResource(R.string.net_guide_switch_t), stringResource(R.string.net_guide_switch_d))
+            GuideStep("3", stringResource(R.string.net_guide_frp_run_t), stringResource(R.string.net_guide_frp_run_d))
+            GuideStep("4", stringResource(R.string.net_guide_stun_t), stringResource(R.string.net_guide_stun_d))
+            GuideStep("5", stringResource(R.string.net_guide_both_t), stringResource(R.string.net_guide_both_d))
+            GuideStep("6", stringResource(R.string.net_guide_stop_t), stringResource(R.string.net_guide_stop_d))
+        }
     }
 
-    // 全屏日志 Dialog
     if (showFullLog) {
         AppDialog(
             onDismissRequest = { showFullLog = false },
+            shape = McShape.Dialog,
             title = {
                 Text(stringResource(R.string.s618, tunnelLogs.size), fontWeight = FontWeight.Bold)
             },
             text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                MonospaceCodeWell(
+                    modifier = Modifier.verticalScroll(rememberScrollState())
                 ) {
                     if (tunnelLogs.isEmpty()) {
-                        Text(stringResource(R.string.s619), color = Muted, fontSize = 13.sp)
+                        Text(stringResource(R.string.s619), color = DarkTerminalPalette.muted, fontSize = 12.sp)
                     } else {
                         tunnelLogs.forEach { line ->
+                            val display = if (localizeTunnelLogs) {
+                                com.mineserve.mobile.ui.TerminalLogTranslator.translate(line)
+                            } else {
+                                line
+                            }
                             Text(
-                                line,
+                                display,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = Muted,
+                                color = DarkTerminalPalette.ink,
+                                lineHeight = 14.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 2.dp)
@@ -1255,7 +2532,9 @@ private fun TunnelLogPreview(
                 Button(
                     modifier = Modifier.skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control),
                     colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, MaterialTheme.colorScheme.primary),
-                    onClick = { showFullLog = false }, shape = McShape.Control) {
+                    onClick = { showFullLog = false },
+                    shape = McShape.Control
+                ) {
                     Text(stringResource(R.string.s620))
                 }
             }
@@ -1263,9 +2542,111 @@ private fun TunnelLogPreview(
     }
 }
 
-// ── 5. 免费 FRP 平台 ──────────────────────────────────────────
+@Composable
+private fun ExtrasAccordionRow(
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    subtitleMonospace: Boolean = false,
+    badgeCount: Int? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "extras-row-chevron"
+    )
 
-/** 免费 FRP 平台清单（官方网址，点击跳转浏览器） */
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (badgeCount != null) {
+                        Surface(
+                            shape = McShape.Circle,
+                            color = FieldBg
+                        ) {
+                            Text(
+                                text = badgeCount.toString(),
+                                color = Muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    color = Muted,
+                    fontSize = 10.5.sp,
+                    fontFamily = if (subtitleMonospace) FontFamily.Monospace else FontFamily.Default,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = Muted.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = chevronRotation }
+            )
+        }
+
+        AnimatedCardVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+// ── 免费 FRP 平台数据与卡片项 ─────────────────────────────────────
+
 private data class FrpPlatform(val nameRes: Int, val url: String)
 
 private val freeFrpPlatforms = listOf(
@@ -1277,92 +2658,46 @@ private val freeFrpPlatforms = listOf(
 )
 
 @Composable
-private fun FreeFrpPlatformsCard(context: Context) {
-    McCard(title = stringResource(R.string.s654)) {
-        Text(
-            stringResource(R.string.s655),
-            color = Muted, fontSize = 10.sp, lineHeight = 14.sp
-        )
-        Spacer(Modifier.height(10.dp))
-        freeFrpPlatforms.forEach { p ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(IndigoSoft)
-                    .clickable {
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.url)))
-                        } catch (e: Exception) {
-                            // 设备上无可用浏览器时静默忽略
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(stringResource(p.nameRes), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text(p.url, color = Indigo, fontSize = 10.sp)
-                }
-                Icon(
-                    Icons.AutoMirrored.Outlined.OpenInNew,
-                    contentDescription = stringResource(R.string.s656),
-                    tint = Indigo,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-    }
-}
-
-// ── 6. 操作指南 ───────────────────────────────────────────────
-
-/**
- * 操作指南。
- *
- * 默认**收起**：页面顶部现在有两张大卡片，指南再默认展开会把页面拉得很长。
- */
-@Composable
-private fun NetworkGuide() {
-    var expanded by remember { mutableStateOf(false) }
-
-    McCard(title = stringResource(R.string.s621)) {
+private fun FrpPlatformTile(
+    platform: FrpPlatform,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.pressScale(0.97f),
+        shape = McShape.Row,
+        color = IndigoSoft,
+        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.14f))
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                stringResource(R.string.s622, if (expanded) stringResource(R.string.s620) else stringResource(R.string.s623)),
-                color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = Indigo
-            )
-        }
-
-        if (expanded) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    stringResource(R.string.net_guide_intro),
-                    color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+                    stringResource(platform.nameRes),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(10.dp))
-                // 六步平铺，靠序号说话。不再分「FRP / STUN」小节 ——
-                // 小节标题会和步骤标题重复一遍，反而更难读。
-                GuideStep("1", stringResource(R.string.net_guide_frp_t), stringResource(R.string.net_guide_frp_d))
-                GuideStep("2", stringResource(R.string.net_guide_switch_t), stringResource(R.string.net_guide_switch_d))
-                GuideStep("3", stringResource(R.string.net_guide_frp_run_t), stringResource(R.string.net_guide_frp_run_d))
-                GuideStep("4", stringResource(R.string.net_guide_stun_t), stringResource(R.string.net_guide_stun_d))
-                GuideStep("5", stringResource(R.string.net_guide_both_t), stringResource(R.string.net_guide_both_d))
-                GuideStep("6", stringResource(R.string.net_guide_stop_t), stringResource(R.string.net_guide_stop_d))
+                Text(
+                    platform.url.removePrefix("https://").removePrefix("www.").trimEnd('/'),
+                    color = Indigo,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                Icons.AutoMirrored.Outlined.OpenInNew,
+                contentDescription = stringResource(R.string.s656),
+                tint = Indigo,
+                modifier = Modifier.size(13.dp)
+            )
         }
     }
 }
@@ -1376,12 +2711,17 @@ private fun GuideStep(step: String, title: String, description: String) {
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
+                .size(22.dp)
                 .clip(CircleShape)
                 .background(Indigo),
             contentAlignment = Alignment.Center
         ) {
-            Text(step, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+                step,
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
         Spacer(Modifier.size(10.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1393,8 +2733,45 @@ private fun GuideStep(step: String, title: String, description: String) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 预览（Android Studio Design 面板专用）：只被 @Preview 调用，release 由 R8 裁掉
+// 预览（Android Studio Design 面板专用）
 // ════════════════════════════════════════════════════════════════════════════
+
+@Preview(name = "HeroCard · Running · Light", showBackground = true)
+@Preview(name = "HeroCard · Running · Dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun PreviewHeroCardRunning() {
+    PreviewPane {
+        PlayerAddressesHeroCard(
+            serverRunning = true,
+            serverPort = 25565,
+            lanIp = "192.168.1.23",
+            publicAddresses = listOf(
+                HeroPublicAddress(
+                    address = "frp-cn2.sakura.net:31245",
+                    sourceSubtitle = "经 FRP「樱花 · 华东」 · 任何网络可加入"
+                )
+            ),
+            onStartServer = {},
+            onRefreshLanIp = {},
+            onCopyPublic = {},
+            onCopyLan = {},
+            onCopyLocal = {}
+        )
+    }
+}
+
+@Preview(name = "SegmentedBar · Light", showBackground = true)
+@Preview(name = "SegmentedBar · Dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun PreviewSegmentedBar() {
+    PreviewPane {
+        TunnelMethodSegmentedBar(
+            selected = TunnelMethod.Frp,
+            onSelect = {},
+            statusOf = { if (it == TunnelMethod.Frp) TunnelStatus.Running else TunnelStatus.Idle }
+        )
+    }
+}
 
 @Preview(name = "StunToggle · Light", showBackground = true)
 @Preview(name = "StunToggle · Dark", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)

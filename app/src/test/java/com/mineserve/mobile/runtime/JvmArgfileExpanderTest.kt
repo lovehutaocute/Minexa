@@ -80,4 +80,39 @@ class JvmArgfileExpanderTest {
         val expanded = JvmArgfileExpander.expand(listOf("@args.txt"), work)
         assertEquals(listOf("-Dfirst=1", "-Dsecond=2", "-Dmsg=\"hello world\""), expanded)
     }
+
+    @Test
+    fun fclLaunchSpecPutsJvmLibDirBeforeLibRoot() {
+        val jreHome = tmp.newFolder("jre25")
+        val libDir = File(jreHome, "lib").apply { mkdirs() }
+        val serverDir = File(libDir, "server").apply { mkdirs() }
+        File(serverDir, "libjvm.so").writeText("mock")
+        File(libDir, "libjli.so").writeText("mock")
+        val launcher = File(tmp.root, "liblaunch.so").apply { writeText("mock") }
+        val srvDir = tmp.newFolder("mc-srv")
+        val tmpDir = tmp.newFolder("mc-tmp")
+        val extraLib = tmp.newFolder("native-lib")
+
+        val spec = FclLaunchSpecBuilder.build(
+            launcherBinary = launcher,
+            jvmHome = jreHome,
+            nativeLibDir = tmp.root.absolutePath,
+            serverDir = srvDir,
+            tmpDir = tmpDir,
+            jvmArgs = listOf("-Xmx1024m", "-jar", "server.jar"),
+            baseEnv = emptyMap(),
+            timeZoneId = "Asia/Shanghai",
+            extraLibraryDirs = listOf(extraLib)
+        )
+
+        val canonHome = jreHome.canonicalFile
+        val expectedPrefix = "${File(canonHome, "lib/server").absolutePath}:${File(canonHome, "lib").absolutePath}"
+        val ld = spec.env["LD_LIBRARY_PATH"].orEmpty()
+        org.junit.Assert.assertTrue(
+            "LD_LIBRARY_PATH must start with lib/server:lib to avoid libjli re-exec, got: $ld",
+            ld == expectedPrefix || ld.startsWith("$expectedPrefix:")
+        )
+        assertEquals(canonHome.absolutePath, spec.env["JAVA_HOME"])
+        assertEquals(File(canonHome, "lib/libjli.so").absolutePath, spec.env["EC_LIBJLI"])
+    }
 }

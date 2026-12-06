@@ -83,14 +83,14 @@ enum class ServerCore(val displayName: String) {
 /**
  * 内网穿透方式
  * - Frp: 自建 frp 服务器，最灵活，功能最全
- * - Bore: 自建 bore 服务器，协议极简，纯 Kotlin 实现无需 Termux
+ * - Playit: Playit.gg 免费公网穿透（原生支持 TCP 与 UDP）
  * - SakuraFrp: SakuraFrp 平台，填 Token 自动拉取隧道配置，无需自建服务器
  * - MeFrp: ME Frp 平台，填 Token 自动拉取隧道配置，免费节点，无需自建服务器
  */
 @Serializable
 enum class TunnelType(val displayName: String, val description: String) {
     Frp("frp", "自建服务器，功能最全，支持自定义端口"),
-    Bore("bore", "自建服务器，协议最简，纯手机端运行无需下载二进制"),
+    Playit("Playit.gg", "免费支持 TCP 与 UDP（Java / 基岩版通用），提供固定域名"),
     Stun("STUN 直连", "无需服务器，全锥形 NAT 下直连，带宽即家宽上行"),
     SakuraFrp("SakuraFrp", "填入 Token 管理隧道，官方节点，无需自建服务器"),
     MeFrp("ME Frp", "填入 Token 管理隧道，免费节点，无需自建服务器"),
@@ -130,7 +130,11 @@ data class TunnelState(
     val totalUploadBytes: Long = 0,
     val totalDownloadBytes: Long = 0,
     val uploadBytesPerSecond: Long = 0,
-    val downloadBytesPerSecond: Long = 0
+    val downloadBytesPerSecond: Long = 0,
+    val claimUrl: String = "",
+    val statusMessage: String = "",
+    val startedAtMs: Long = 0L,
+    val extraAddresses: List<String> = emptyList()
 )
 
 /**
@@ -527,7 +531,7 @@ data class JavaRuntime(val vendor: JavaVendor, val version: JavaVersion) {
     val displayName: String get() = version.displayName
 
     companion object {
-        val Default = JavaRuntime(JavaVendor.Termux, JavaVersion.Java17)
+        val Default = JavaRuntime(JavaVendor.Fcl, JavaVersion.Java17)
 
         /** 全部可选运行环境，按来源分组顺序展开（Termux 在前）。 */
         val all: List<JavaRuntime>
@@ -693,8 +697,8 @@ data class McConfig(
      * 最终仍由 `FrpBackend` 读取，所以字段本身不允许删除。
      */
     val frpConfigText: String = "",
-    /** bore: 服务端地址 (serverAddr:port) */
-    val boreServerAddr: String = "",
+    /** Playit.gg: Agent 访问密钥（留空时首次启动通过浏览器认领生成） */
+    val playitSecret: String = "",
     /**
      * SakuraFrp: 访问令牌（api.natfrp.com）。
      * 与 [frpConfigText] 同理，是 [FrpProfile] 的投影目标，不是编辑入口。
@@ -790,9 +794,9 @@ data class McConfig(
      *
      * 与 [selectedJavaVersion] 一起构成完整的运行环境选择：版本号决定能力下限
      * （MC 版本要求的 Java 版本），来源决定用哪一套 JDK 实现。
-     * 默认 [JavaVendor.Termux]，与历史行为一致（旧配置解析后自然落到这里）。
+     * 默认 [JavaVendor.Fcl]（Pojav 原生 JRE，自带 IPv6 支持，开箱即用）。
      */
-    val selectedJavaVendor: JavaVendor = JavaVendor.Termux,
+    val selectedJavaVendor: JavaVendor = JavaVendor.Fcl,
     /**
      * Termux 来源的 JDK 启动时是否挂 IPv6 兼容层（见 [JvmFlavor]）。
      *
@@ -1053,29 +1057,40 @@ fun startupPhaseForLog(line: String): StartupPhase? {
     val text = line.lowercase()
     // 异常堆栈行不参与阶段判定，见 [isStackFrameLine]。
     if (isStackFrameLine(line)) return null
+    // 非服务端核心子系统日志（隧道/自动化/导入/备份/探测）绝不推动服务端启动阶段，避免误判就绪。
+    val trimmed = text.trimStart()
+    if (trimmed.startsWith("[tunnel]") || trimmed.startsWith("[frp]") ||
+        trimmed.startsWith("[playit]") || trimmed.startsWith("[stun]") ||
+        trimmed.startsWith("[easytier]") || trimmed.startsWith("[auto]") ||
+        trimmed.startsWith("[import]") || trimmed.startsWith("[backup]") ||
+        trimmed.startsWith("[probe]")
+    ) {
+        return null
+    }
+    val isAppHintLine = trimmed.startsWith("[bds]") || trimmed.startsWith("[startmc]")
     return when {
         // ── 就绪（最高优先级：出现即完成） ────────────────
         //
         // ⚠️ 这一档的每个词都必须**限定上下文**，否则会把前面阶段的日志
         // 误判成"已完成"，进度条直接跳 100%，后面所有阶段全被吞掉。
-        // 踩过的两个真实坑（都由单元测试挡住）：
+        // 踩过的真实坑（都由单元测试挡住）：
         //   - `已就绪`：`[bootstrap] Java 25 wrapper 脚本已创建完成: 6 个命令已就绪`
         //     含"已就绪"，会在**启动第 2 秒**就判成就绪。
         //   - `完成(` ：同一行的"已创建完成:"后面正好跟冒号，被 `完成` 前缀匹配。
+        //   - `Accepting clients on`：官方 BDS 1.26 在 Opening level 后就会立刻打印该行，
+        //     但此时 Pack Stack、信令服务与世界初始化均未完成（box64 转译下仍需数十秒到数分钟），
+        //     直到明确打印 `Server started.` 后核心才真正完成启动并可正常提供服务。
         // 所以只认能明确表达"服务端启动完毕"的整句写法。
         text.contains("启动完成") || text.contains("服务端已启动完成") ||
             text.contains("启动完毕") || text.contains("服务端已就绪") ||
             text.contains("服务端就绪") ||
-            text.contains("server started") ||
+            (!isAppHintLine && !text.contains("failed") && !text.contains("error") &&
+                text.contains("server started")) ||
             text.contains("done (") || text.contains("done!") ||
             // 汉化插件会把 "Done (2.483s)!" 翻成 "完成（2.483秒）！"
             // 注意必须是**全角左括号**紧跟"完成"，不能只写"完成"
             text.contains("完成（") ||
             text.contains("enabled bungeecord") || text.contains("velocity has started") ||
-            // 官方 BDS：端口就绪后打印 "Accepting clients on [::]:19132"。
-            // 部分版本（1.26 实测）不打印 "Server started."，只靠这句 —— 少了它
-            // 服务端其实已经在收包，UI 却一直停在"启动中"等 300s 超时。
-            text.contains("accepting clients on") ||
             // Allay：网络接口启动完成即为就绪（空闲期不再输出日志）
             text.contains("network interface started at") ||
             text.contains("网络接口已启动于") -> StartupPhase.Ready
@@ -1087,6 +1102,9 @@ fun startupPhaseForLog(line: String): StartupPhase? {
             text.contains("preparing spawn area") || text.contains("加载世界") ||
             text.contains("正在加载世界") || text.contains("正在准备出生点区域") ||
             text.contains("创建世界") ||
+            // 官方 BDS：打开或新建世界存档（1.19 为 "opening worlds/..."，1.20+ 为 "Opening level '...'"）
+            text.contains("opening level") || text.contains("opening worlds/") ||
+            text.contains("creating vanilla world") ||
             // 汉化插件对应的中文写法
             text.contains("选择全局世界出生点") ||
             text.contains("正在准备世界") ||
@@ -1099,6 +1117,11 @@ fun startupPhaseForLog(line: String): StartupPhase? {
         // 排在创建世界**之后**：两者进度分别是 0.72 / 0.82，
         // `when` 短路要求高进度在前，否则顺序与 progress 不一致。
         text.contains("listening on") || text.contains("starting minecraft server on") ||
+            // 官方 BDS：绑定端口阶段（1.26 的 "Accepting clients on" 与 1.19-1.21 的 "IPv4/IPv6 supported, port:"）
+            // 此时核心仍在继续加载附加包/信令/世界，绝不能判为 Ready，必须等待 "Server started."。
+            text.contains("accepting clients on") ||
+            text.contains("ipv4 supported, port:") ||
+            text.contains("ipv6 supported, port:") ||
             // 中文日志："正在启动 Minecraft 服务端" 紧随 "Starting Minecraft server on" 出现。
             //
             // ⚠️ 但 "Starting minecraft server **version** 26.3" 的译文中也含
@@ -1199,6 +1222,8 @@ fun startupPhaseForLog(line: String): StartupPhase? {
             text.contains("starting minecraft server version") ||
             text.contains("generating keypair") || text.contains("no existing world data") ||
             text.contains("mappings not present") ||
+            // 官方 BDS 核心启动（排除 [bds] 自身提示行）
+            (!isAppHintLine && (text.contains("] starting server") || text.contains("no log file! - setting up server logging"))) ||
             // 汉化译文
             text.contains("没有现有的世界数据") || text.contains("缺少映射") ||
             text.contains("正在生成密钥对") -> StartupPhase.LoadingCore
@@ -1228,6 +1253,8 @@ fun startupPhaseForLog(line: String): StartupPhase? {
         // 因为出现 java 路径就说明环境准备已经过了。
         text.contains("[bootstrap]") || text.contains("[repair]") ||
             text.contains("[jvm]") || text.contains("[proot]") ||
+            text.contains("[bds] 正在准备可执行副本") || text.contains("[bds] 复制 bedrock_server") ||
+            text.contains("[bds] 正在以 box64") ||
             text.contains("修复") && text.contains("脚本路径") ||
             text.contains("wrapper 脚本") || text.contains("脚本已创建") ||
             text.contains("正在检查环境") || text.contains("准备环境") -> StartupPhase.PreparingEnvironment

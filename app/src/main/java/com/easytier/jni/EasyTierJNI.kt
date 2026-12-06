@@ -51,6 +51,10 @@ object EasyTierJNI {
                     .takeIf { it.isFile }
             }.getOrNull()
             if (installed != null) {
+                // Android 14–17 Safer DCL / W^X：动态加载的原生库必须为只读（0444），
+                // 兼容老版本升级留下的可写引擎文件，避免 System.load() 被系统拒绝。
+                runCatching { installed.setWritable(false, false) }
+                runCatching { android.system.Os.chmod(installed.absolutePath, 0b100_100_100) }
                 runCatching {
                     System.load(installed.absolutePath)
                     loaded = true

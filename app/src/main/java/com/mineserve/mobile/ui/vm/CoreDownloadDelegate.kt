@@ -91,33 +91,41 @@ internal class CoreDownloadDelegate(
         scope.launch {
             try {
                 val serverDir = serverDirFor(dirName)
-                val entryName = core.serverFile?.trim()?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
-                if (entryName == null) {
+                val entryName = core.serverFile?.trim()?.takeIf { it.isNotBlank() }
+                val entryFile = com.mineserve.mobile.server.ServerCoreDetector.resolveEntryFile(serverDir, entryName)
+                    ?: com.mineserve.mobile.server.ServerCoreDetector.detect(serverDir).let { detected ->
+                        com.mineserve.mobile.server.ServerCoreDetector.resolveEntryFile(serverDir, detected.serverFile)
+                    }
+                if (entryFile == null) {
                     reportError(str(R.string.err_core_unknown_no_repair, "未指定启动文件"))
                     return@launch
                 }
-                val jar = java.io.File(serverDir, entryName)
                 val valid = withContext(Dispatchers.IO) {
-                    if (!jar.isFile) false
+                    if (!entryFile.isFile) false
                     else if (core.core == com.mineserve.mobile.data.ServerCore.Unknown) true
-                    else runCatching {
-                        java.util.jar.JarFile(jar).use { jf -> jf.manifest != null }
+                    else if (entryFile.name.equals("unix_args.txt", ignoreCase = true)) {
+                        entryFile.length() > 0 && java.io.File(serverDir, "libraries").isDirectory
+                    } else if (entryFile.name.endsWith(".phar", ignoreCase = true)) {
+                        entryFile.length() > 1024
+                    } else runCatching {
+                        java.util.jar.JarFile(entryFile).use { jf -> jf.manifest != null }
                     }.getOrDefault(false)
                 }
                 if (valid) {
-                    reportMessage(str(R.string.msg_core_verify_ok, core.name, formatCoreSize(jar.length())))
+                    reportMessage(str(R.string.msg_core_verify_ok, core.name, formatCoreSize(entryFile.length())))
                     return@launch
                 }
                 if (core.core == com.mineserve.mobile.data.ServerCore.Unknown) {
-                    reportError(str(R.string.err_core_unknown_no_repair, entryName))
+                    reportError(str(R.string.err_core_unknown_no_repair, entryFile.name))
                     return@launch
                 }
                 reportMessage(str(R.string.msg_core_repairing, core.name))
                 _isDownloadingCore.value = true
                 try {
                     val downloadConfig = cfg.copy(selectedCore = core.core, mcVersion = core.version)
+                    val targetJar = if (entryFile.name.endsWith(".jar", true)) entryFile else java.io.File(serverDir, "server.jar")
                     withContext(Dispatchers.IO) {
-                        controller.downloadCoreTo(jar.absolutePath, downloadConfig, dirName) { _, _, _ -> }
+                        controller.downloadCoreTo(targetJar.absolutePath, downloadConfig, dirName) { _, _, _ -> }
                     }
                     reportMessage(str(R.string.msg_core_repaired, core.name))
                 } finally {

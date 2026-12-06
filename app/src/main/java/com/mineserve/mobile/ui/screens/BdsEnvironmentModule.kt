@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,10 +13,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,35 +33,46 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.BdsEnvError
 import com.mineserve.mobile.data.BdsEnvStage
-import com.mineserve.mobile.ui.McCard
+import com.mineserve.mobile.data.skin.SkinTileSlots
+import com.mineserve.mobile.ui.IconBadge
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.SmoothProgressBar
+import com.mineserve.mobile.ui.StatusDotPill
+import com.mineserve.mobile.ui.TonalSurfaceCard
+import com.mineserve.mobile.ui.WarnNote
+import com.mineserve.mobile.ui.components.skinButtonColors
+import com.mineserve.mobile.ui.components.skinTileOverlay
 import com.mineserve.mobile.ui.theme.Coral
+import com.mineserve.mobile.ui.theme.CoralSoft
+import com.mineserve.mobile.ui.theme.FieldBg
 import com.mineserve.mobile.ui.theme.Indigo
+import com.mineserve.mobile.ui.theme.IndigoSoft
+import com.mineserve.mobile.ui.theme.Line
+import com.mineserve.mobile.ui.theme.LocalGlassEnabled
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
+import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
-import com.mineserve.mobile.data.skin.SkinTileSlots
-import com.mineserve.mobile.ui.components.skinTileOverlay
-import com.mineserve.mobile.ui.components.skinButtonColors
+import com.mineserve.mobile.ui.theme.frostedGlass
+import com.mineserve.mobile.ui.theme.pressScale
+import com.mineserve.mobile.ui.theme.rememberTickHaptic
 
 /**
  * 官方 BDS 的运行环境（PRoot 容器 + box64）。
  *
- * 这一栏**不属于 Java 环境**：它没有 JDK、不参与「运行环境」选择，
- * 也不会出现在 Termux JDK / Pojav JRE 的版本列表里。之所以单独成栏，
- * 是因为官方 BDS 是 x86_64 + glibc 构建，arm64 设备必须靠容器 + 转译才能跑，
- * 与「选哪个 Java」是两件互不相干的事。
- *
- * 初始化由用户在这里点一次，之后长期有效；启动服务端时不再临时安装。
+ * 这一栏不属于 Java 环境：官方 BDS 是 x86_64 + glibc 构建，arm64 设备必须靠容器 + 转译才能跑，
+ * 初始化由用户在这里点一次，之后长期有效。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -65,119 +84,162 @@ fun BdsEnvironmentModule(
     val probeRunning by vm.bdsProbeRunning.collectAsState()
     val serverState by vm.serverState.collectAsState()
     val running = serverState.isRunning
-    // 进页读一次磁盘：用户可能在别处删过文件、或刚装完容器
+    val glass = LocalGlassEnabled.current
+    val haptic = rememberTickHaptic()
+
     LaunchedEffect(Unit) { vm.refreshBdsEnvironment() }
 
-    McCard(title = stringResource(R.string.bds_env_title)) {
-        // 「仅用于官方基岩版」——把这栏和 Java 运行环境明确切开
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .clip(McShape.ControlCompact)
-                    .background(Coral.copy(alpha = 0.12f))
-                    .padding(horizontal = McSpacing.Row, vertical = 3.dp)
+    val statusColor = when {
+        status.installing -> Indigo
+        status.installed -> Mint
+        status.error != null -> Coral
+        else -> Muted
+    }
+    val statusLabel = stringResource(
+        when {
+            status.installing -> R.string.bds_env_status_installing
+            status.installed -> R.string.bds_env_status_ready
+            status.error != null -> R.string.bds_env_status_failed
+            else -> R.string.bds_env_status_missing
+        }
+    )
+
+    TonalSurfaceCard {
+        // ── 页眉：图标徽章 + 标题 + 状态胶囊 ──
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                IconBadge(
+                    icon = Icons.Outlined.ViewInAr,
+                    containerColor = CoralSoft,
+                    contentColor = Coral
+                )
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    stringResource(R.string.bds_env_badge),
-                    color = Coral,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = stringResource(R.string.bds_env_title),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        }
-        Spacer(Modifier.height(McSpacing.Row))
-
-        // ── 状态行 ──
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            status.installing -> Indigo
-                            status.installed -> Mint
-                            status.error != null -> Coral
-                            else -> Muted
-                        }
-                    )
+            Spacer(Modifier.width(8.dp))
+            StatusDotPill(
+                text = statusLabel,
+                color = statusColor,
+                pulsing = status.installing
             )
-            Spacer(Modifier.width(McSpacing.Row))
+        }
+
+        Spacer(Modifier.height(8.dp))
+        // 「仅用于官方基岩版」语义标签
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(CoralSoft)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
             Text(
-                stringResource(
-                    when {
-                        status.installing -> R.string.bds_env_status_installing
-                        status.installed -> R.string.bds_env_status_ready
-                        status.error != null -> R.string.bds_env_status_failed
-                        else -> R.string.bds_env_status_missing
-                    }
-                ),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = when {
-                    status.installing -> Indigo
-                    status.installed -> Mint
-                    status.error != null -> Coral
-                    else -> Muted
-                }
+                stringResource(R.string.bds_env_badge),
+                color = Coral,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.weight(1f))
-            if (status.installing) {
-                Text("${status.percent}%", color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.bds_env_hint),
+            color = Muted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+
+        // ── 组件清单：PRoot 容器 / box64 ──
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            color = FieldBg,
+            shape = McShape.Row,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                ComponentRow(
+                    label = stringResource(R.string.bds_env_component_container),
+                    value = status.distroLabel ?: "—"
+                )
+                HorizontalDivider(thickness = 1.dp, color = Line)
+                ComponentRow(
+                    label = stringResource(R.string.bds_env_component_box64),
+                    value = status.box64Version ?: "—"
+                )
             }
         }
 
-        Spacer(Modifier.height(McSpacing.Row))
-        Text(stringResource(R.string.bds_env_hint), color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
-
-        // ── 组件清单：容器 / box64 ──
-        Spacer(Modifier.height(McSpacing.CardHeader))
-        ComponentRow(
-            label = stringResource(R.string.bds_env_component_container),
-            value = status.distroLabel ?: "—"
-        )
-        ComponentRow(
-            label = stringResource(R.string.bds_env_component_box64),
-            value = status.box64Version ?: "—"
-        )
-
-        // ── 进度 ──
+        // ── 初始化进度 ──
         if (status.installing) {
-            Spacer(Modifier.height(McSpacing.CardHeader))
-            SmoothProgressBar(
-                progress = status.percent / 100f,
-                modifier = Modifier.fillMaxWidth(),
-                color = Indigo,
-                trackColor = Indigo.copy(alpha = 0.15f)
-            )
-            Spacer(Modifier.height(McSpacing.CardGapCompact))
-            Text(stageLabel(status.stage), color = Indigo, fontSize = 11.sp)
-            status.source?.let { source ->
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    stringResource(R.string.bds_env_source, source),
-                    color = Muted,
-                    fontSize = 10.sp
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(McShape.Row)
+                    .background(FieldBg)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(stageLabel(status.stage), color = Indigo, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${status.percent}%",
+                        color = Indigo,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                SmoothProgressBar(
+                    progress = status.percent / 100f,
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Indigo,
+                    trackColor = Indigo.copy(alpha = 0.15f)
                 )
+                status.source?.let { source ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        stringResource(R.string.bds_env_source, source),
+                        color = Muted,
+                        fontSize = 10.sp
+                    )
+                }
             }
         }
 
         // ── 失败原因 ──
         status.error?.let { error ->
-            Spacer(Modifier.height(McSpacing.CardHeader))
+            Spacer(Modifier.height(10.dp))
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .clip(McShape.ControlCompact)
-                    .background(Coral.copy(alpha = 0.08f))
-                    .padding(McSpacing.CardHeader)
+                    .clip(McShape.Row)
+                    .background(CoralSoft)
+                    .padding(12.dp)
             ) {
                 Column {
                     Text(
                         errorLabel(error),
                         color = Coral,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     )
                     status.detail?.let { detail ->
                         Spacer(Modifier.height(3.dp))
@@ -203,52 +265,63 @@ fun BdsEnvironmentModule(
             }
         }
 
-        // ── 就绪 / 未初始化提示 ──
-        Spacer(Modifier.height(McSpacing.Row))
-        Text(
-            stringResource(
-                when {
-                    status.installed -> R.string.bds_env_ready_hint
-                    // 升级用户：说清「重新初始化」，并保证「不会白下」这句安抚
-                    status.upgradeRequired -> R.string.bds_env_upgrade_hint
-                    else -> R.string.bds_env_missing_hint
-                }
-            ),
-            color = if (status.installed) Mint else Muted,
-            fontSize = 11.sp,
-            lineHeight = 16.sp
-        )
-
-        if (running) {
-            Spacer(Modifier.height(McSpacing.CardGapCompact))
-            Text(stringResource(R.string.env_java_running_block), color = Coral, fontSize = 11.sp)
+        // ── 就绪 / 升级 / 未初始化提示块 ──
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(McShape.Row)
+                .background(if (status.installed) MintSoft else FieldBg)
+                .padding(horizontal = 11.dp, vertical = 9.dp)
+        ) {
+            Text(
+                stringResource(
+                    when {
+                        status.installed -> R.string.bds_env_ready_hint
+                        status.upgradeRequired -> R.string.bds_env_upgrade_hint
+                        else -> R.string.bds_env_missing_hint
+                    }
+                ),
+                color = if (status.installed) Mint else Muted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (status.installed) FontWeight.SemiBold else FontWeight.Normal
+            )
         }
 
-        // ── 操作 ──
-        Spacer(Modifier.height(McSpacing.CardHeader))
+        if (running) {
+            Spacer(Modifier.height(8.dp))
+            WarnNote(stringResource(R.string.env_java_running_block))
+        }
+
+        // ── 操作区 ──
+        Spacer(Modifier.height(12.dp))
         when {
             status.installing -> {
                 OutlinedButton(
-                    onClick = { vm.cancelBdsEnvironment() },
+                    onClick = { haptic(); vm.cancelBdsEnvironment() },
                     shape = McShape.ControlCompact,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
                 ) {
                     Text(
                         stringResource(R.string.bds_env_cancel),
                         color = Coral,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
             else -> {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(McSpacing.Row),
-                    verticalArrangement = Arrangement.spacedBy(McSpacing.Row)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        modifier = Modifier.skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact),
-                        onClick = { vm.initializeBdsEnvironment() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .pressScale(0.97f, enabled = !running)
+                            .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact),
+                        onClick = { haptic(); vm.initializeBdsEnvironment() },
                         enabled = !running,
                         colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
                         shape = McShape.ControlCompact
@@ -261,38 +334,84 @@ fun BdsEnvironmentModule(
                                     else -> R.string.bds_env_init
                                 }
                             ),
-                            color = androidx.compose.ui.graphics.Color.White,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
                     if (status.installed) {
-                        // 在线模式（正版验证）出网自检：BDS 只会给一句 "Could not connect"，
-                        // 分不清是 DNS / TCP / 证书哪一段断的，这里替他拆开测。
-                        OutlinedButton(
-                            onClick = { vm.probeBdsNetwork() },
-                            enabled = !running && !probeRunning,
-                            shape = McShape.ControlCompact
-                        ) {
-                            Text(
-                                stringResource(R.string.bds_env_probe),
-                                color = Indigo,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
                         val removeConfirm = stringResource(R.string.bds_env_remove_confirm)
-                        OutlinedButton(
-                            onClick = { requestConfirm(removeConfirm) { vm.removeBdsBox64() } },
-                            enabled = !running,
-                            shape = McShape.ControlCompact
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                stringResource(R.string.bds_env_remove),
-                                color = Coral,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Button(
+                                onClick = { haptic(); vm.probeBdsNetwork() },
+                                enabled = !running && !probeRunning,
+                                shape = McShape.ControlCompact,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (glass) Color.Transparent else IndigoSoft,
+                                    contentColor = Indigo,
+                                    disabledContainerColor = if (glass) Color.Transparent else IndigoSoft.copy(alpha = 0.45f),
+                                    disabledContentColor = Indigo.copy(alpha = 0.45f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .pressScale(0.96f, enabled = !running && !probeRunning)
+                                    .frostedGlass(McShape.ControlCompact, enabled = glass, withRim = false)
+                            ) {
+                                if (probeRunning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Indigo
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.NetworkCheck,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                Text(
+                                    stringResource(R.string.bds_env_probe),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    haptic()
+                                    requestConfirm(removeConfirm) { vm.removeBdsBox64() }
+                                },
+                                enabled = !running,
+                                shape = McShape.ControlCompact,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (glass) Color.Transparent else CoralSoft,
+                                    contentColor = Coral,
+                                    disabledContainerColor = if (glass) Color.Transparent else CoralSoft.copy(alpha = 0.45f),
+                                    disabledContentColor = Coral.copy(alpha = 0.45f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .pressScale(0.96f, enabled = !running)
+                                    .frostedGlass(McShape.ControlCompact, enabled = glass, withRim = false)
+                            ) {
+                                Text(
+                                    stringResource(R.string.bds_env_remove),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -304,10 +423,21 @@ fun BdsEnvironmentModule(
 /** 组件一行：左侧名称，右侧当前值（版本号或「—」） */
 @Composable
 private fun ComponentRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Muted, fontSize = 11.sp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Muted, fontSize = 11.5.sp)
         Spacer(Modifier.weight(1f))
-        Text(value, color = Indigo, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            value,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
     }
 }
 

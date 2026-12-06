@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import com.mineserve.mobile.service.ScheduleAlarmReceiver
 import java.util.Calendar
 
@@ -51,10 +52,15 @@ object ScheduleManager {
         val triggerAt = nextTrigger(hour, minute)
         val pi = pendingIntent(context, requestCode, action)
         try {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
+            if (canExact) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
         } catch (e: SecurityException) {
-            // 系统未授予精确闹钟权限时退化为窗口内触发（约 ±1 分钟）
-            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 120_000L, pi)
+            // 系统未授予精确闹钟权限时退化为 Doze 可唤醒非精确闹钟
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         } catch (e: Exception) {
             am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         }

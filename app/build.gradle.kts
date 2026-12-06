@@ -35,6 +35,14 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    androidResources {
+        // 仅保留应用支持的 4 种语言（zh / zh-TW / en / fa），裁掉 AndroidX/Material 自带的 80+ 冗余语言表，
+        // 直接缩减未压缩 STORED 的 resources.arsc 体积。
+        localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "en", "fa")
+        // .xz 已采用 LZMA2 + BCJ 极限压缩，APK 打包直接 STORED 避免无意义的二次 DEFLATE。
+        noCompress += listOf("xz")
+    }
+
     // ABI 分包：仅打包 arm64-v8a（绝大多数手机），x86_64 模拟器不再产出
     splits {
         abi {
@@ -98,13 +106,27 @@ android {
         buildConfig = true // BuildConfig.VERSION_NAME / VERSION_CODE（软件更新用）
     }
     packaging {
-        resources { excludes += "/META-INF/{AL2.0,LGPL2.1,DEPENDENCIES}" }
-        // jniLibs 解压存放（useLegacyPackaging = true）：使 libshell.so / libproot.so /
+        resources {
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1,DEPENDENCIES}",
+                "/META-INF/*.version",
+                "/META-INF/*.kotlin_module",
+                "DebugProbesKt.bin",
+                "kotlin/**/*.kotlin_builtins",
+                // commons-compress 传递引入 commons-codec，仅用基础哈希/编码，不含 Beider-Morse 语音规则词典（~90KB）
+                "org/apache/commons/codec/language/**",
+                // Apache FTPServer 可选 Spring XML Schema 及未使用的多语言状态模板
+                "org/apache/ftpserver/config/spring/**",
+                "org/apache/ftpserver/message/FtpStatus_*.properties"
+            )
+        }
+        // jniLibs 解压存放（useLegacyPackaging = true）：使 libmksh.so / libproot.so /
         // libphploader.so / liblaunch.so / libfrpcloader.so 以独立可执行文件形式落在
         // nativeLibraryDir，受 SELinux apk_data_file 执行域白名单保护，满足 targetSdk >= 29 W^X。
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += "**/*.so"
+            // 仅保留 PRoot 静态 loader 符号；其余自编原生产物在 Release 正常 strip 调试符号（节省 ~850KB）
+            keepDebugSymbols += "**/libproot-loader.so"
         }
     }
     lint {
@@ -163,6 +185,9 @@ dependencies {
     implementation(libs.apache.ftpserver)
     // 二维码：玩家引导页把「网络名 + 密钥 + 直连地址」编成一张码，玩家扫码即可照抄
     implementation(libs.zxing.core)
+    // Android 8/9（API 26–28）平台 Conscrypt 最高只支持 TLS 1.2，无法连接仅启用 TLS 1.3 的源（如 edgecubemc.com）；
+    // 运行时仅在 SDK_INT < 29 按需加载，Android 10+ 零开销。
+    implementation(libs.conscrypt.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test.junit)
@@ -173,4 +198,10 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
 
     debugImplementation(libs.androidx.ui.tooling)
+}
+
+// conscrypt-android 仅含 Android .so，在 JVM/Robolectric 单元测试运行时会遮蔽 Robolectric 自带的
+// conscrypt-openjdk-uber 导致 UnsatisfiedLinkError；仅在本地单测运行时排除之，APK 产物不受影响。
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "org.conscrypt", module = "conscrypt-android")
 }

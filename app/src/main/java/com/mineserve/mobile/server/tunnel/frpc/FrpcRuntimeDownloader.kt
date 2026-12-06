@@ -1,5 +1,6 @@
 package com.mineserve.mobile.server.tunnel.frpc
 
+import com.mineserve.mobile.data.Tls13Compat
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -173,6 +174,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
      */
     private fun downloadTo(url: String, target: File, expectedSize: Long?, progress: OnProgress?) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            Tls13Compat.configure(this)
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true
@@ -224,6 +226,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
      */
     private fun readText(url: String): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            Tls13Compat.configure(this)
             connectTimeout = 12_000
             readTimeout = 12_000
             instanceFollowRedirects = true

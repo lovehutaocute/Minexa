@@ -77,17 +77,19 @@ class FrpcEngineConfigTest {
     }
 
     @Test
-    fun `Gitee 源被提到 GitHub 之前`() {
+    fun `国内镜像源被提到 GitHub 之前`() {
         // 元数据里 GitHub 排第一，而 GitHub 直连在部分网络下是静默超时：
-        // 不调序就得白等满 15 秒才轮到本来能秒下的 Gitee。
+        // 不调序就得白等满 15 秒才轮到本来能秒下的国内镜像。
         val ordered = FrpcEngineConfig.preferDomesticFirst(
             listOf(
                 "https://github.com/u/r/releases/download/v1/x.ecpkg",
+                "https://gitcode.com/u/r/releases/download/v1/x.ecpkg",
                 "https://gitee.com/u/r/releases/download/v1/x.ecpkg",
                 "https://ghfast.top/https://github.com/u/r/x.ecpkg"
             )
         )
-        assertTrue(ordered.first().contains("gitee.com"))
+        assertTrue(ordered.first().contains("gitcode.com") || ordered.first().contains("gitee.com"))
+        assertTrue(ordered.indexOfFirst { it.contains("gitcode.com") } < ordered.indexOfFirst { it.contains("github.com") && !it.contains("ghfast") })
     }
 
     @Test

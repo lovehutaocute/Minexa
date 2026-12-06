@@ -529,9 +529,10 @@ class McServerController(
                         for (round in 0 until 2) {
                             for (candidate in mirrorsFor(lib.url)) {
                                 currentCoroutineContext().ensureActive()
-                                if (!downloadSmallFile(candidate, target)) continue
-                                if (lib.sha1 == null || sha1Of(target) == lib.sha1) { done = true; break }
-                                target.delete() // 校验不过：换下一个源
+                                if (downloadSmallFile(candidate, target, expectedSha1 = lib.sha1)) {
+                                    done = true
+                                    break
+                                }
                             }
                             if (done) break
                             if (round == 0) delay(3_000)
@@ -570,26 +571,52 @@ class McServerController(
         digest.digest().joinToString("") { "%02x".format(it) }
     }.getOrNull()
 
-    /** 小文件整档下载（库 jar 几百 KB～几 MB）：失败删临时文件返回 false，不抛异常。 */
-    private fun downloadSmallFile(urlStr: String, target: File): Boolean {
-        val tmp = File(target.parentFile, target.name + ".part")
+    /**
+     * 小文件整档下载（库 jar 几百 KB～几 MB）：失败删临时文件返回 false，不抛异常。
+     * 边下边算 SHA-1（避免落盘后再次全量读盘）且在 2xx 读至 EOF 后复用 HTTP Keep-Alive 连接。
+     */
+    private fun downloadSmallFile(urlStr: String, target: File, expectedSha1: String? = null): Boolean {
+        ModpackDownloader.ensureKeepAlivePoolConfigured()
+        val tmp = File(target.parentFile, "${target.name}.${Thread.currentThread().id}.part")
+        var conn: HttpURLConnection? = null
+        var keepAlive = false
         return try {
-            target.parentFile?.mkdirs()
-            val conn = URL(urlStr).openConnection() as HttpURLConnection
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
-            conn.setRequestProperty("User-Agent", "Minexa/1.0")
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            try {
-                // 非 200 也走异常分支：catch 里统一删 .part，避免把 0 字节/半截文件
-                // 留在库里（下次启动被当成「已下载」）。
-                if (conn.responseCode != 200) throw RuntimeException("HTTP ${conn.responseCode}")
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
-                }
-            } finally {
-                conn.disconnect()
+            target.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                setRequestProperty("User-Agent", "Minexa/1.0")
+                setRequestProperty("Connection", "keep-alive")
+                setRequestProperty("Accept-Encoding", "identity")
             }
+            // 非 200 也走异常分支：catch 里统一删 .part，避免把 0 字节/半截文件
+            // 留在库里（下次启动被当成「已下载」）。
+            if (conn.responseCode != 200) {
+                runCatching { conn.errorStream?.close() }
+                throw RuntimeException("HTTP ${conn.responseCode}")
+            }
+            val digest = expectedSha1?.let { MessageDigest.getInstance("SHA-1") }
+            val buf = ByteArray(128 * 1024)
+            conn.inputStream.use { input ->
+                java.io.BufferedOutputStream(tmp.outputStream(), buf.size).use { output ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        output.write(buf, 0, n)
+                        digest?.update(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            keepAlive = true
+            if (expectedSha1 != null && digest != null) {
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actual.equals(expectedSha1, ignoreCase = true)) {
+                    throw RuntimeException("SHA-1 mismatch")
+                }
+            }
+            if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
@@ -598,6 +625,8 @@ class McServerController(
         } catch (e: Exception) {
             runCatching { tmp.delete() }
             false
+        } finally {
+            if (!keepAlive) runCatching { conn?.disconnect() }
         }
     }
 
@@ -924,72 +953,14 @@ class McServerController(
                     }
                 }
                 ServerCore.Quilt -> {
-                    // 来宾链路（PRoot）与宿主链路二选一。判定统一走
-                    // isProotGuestRuntime：以前这里只认 `selectedJavaVersion == Java8`，
-                    // 新增 Proot 来源后若不同步，会出现「启动走容器、installer 走宿主」
-                    // 的错位 —— 而 Quilt 的 installer 恰恰依赖容器内的 java。
-                    //
-                    // 三条链路统一收成 InstallerOutcome：超时、输出尾部、失败归因都要有。
-                    // 之前宿主链路是裸 execOnce（`process.waitFor()` 无超时），Quilt installer
-                    // 卡在拉依赖时会永久停在「安装中」，而失败只回一句 exit=1 ——
-                    // a220c47 补归因时只覆盖了 Forge/NeoForge，漏了这一条。
-                    //
-                    // 时长用「总预算」而不是 Forge 的单次上限：Quilt 这条链路不重试，
-                    // 一次失败就得重下 installer 包，所以把 20 分钟整块给一次尝试，
-                    // 与 Forge 最坏情况（900s + 重试补足）对齐，慢网用户不至于 15 分钟被砍。
-                    val quiltTimeoutMs = INSTALLER_TOTAL_BUDGET_MS
-                    val timeoutMinutes = quiltTimeoutMs / 60_000
-                    val quiltOutcome: InstallerOutcome = if (isProotGuestRuntime(
-                            normalizedConfig.selectedJavaVendor,
-                            normalizedConfig.selectedJavaVersion
-                        )
-                    ) {
-                        val profile = termux.resolveProotProfile(
-                            normalizedConfig.selectedJavaVendor,
-                            normalizedConfig.selectedJavaVersion
-                        )
-                        val guestJar = "${TermuxRuntime.GUEST_SERVER_DIR}/${File(jarPath).relativeTo(serverDir).invariantSeparatorsPath}"
-                        // runProotInstaller 在 rootfs 修复失败时直接返回 126、根本没跑 installer，
-                        // 这时 lastExecTail 还停在上一条命令上，必须靠「尾部有没有变」来判定。
-                        val tailBefore = termux.lastExecTail()
-                        val code = termux.runProotCommand(
-                            serverDir,
-                            "export JAVA_HOME=${profile.javaHomeInGuest}; " +
-                                "export PATH=\"${profile.javaHomeInGuest}/bin:\$PATH\"; " +
-                                "cd ${TermuxRuntime.GUEST_SERVER_DIR} && " +
-                                termux.stageGuestTrustStore(serverDir, profile) +
-                                "exec ${profile.guestJavaBinaryCandidates.first()} " +
-                                "-Djava.io.tmpdir=/tmp \$TSARGS -jar '$guestJar' " +
-                                "install server '${normalizedConfig.mcVersion}' --install-dir=${TermuxRuntime.GUEST_SERVER_DIR} --download-server",
-                            timeoutMs = quiltTimeoutMs,
-                            profile = profile
-                        )
-                        val tailAfter = termux.lastExecTail()
-                        InstallerOutcome(
-                            code,
-                            if (tailAfter != tailBefore) tailAfter else "",
-                            timeoutMinutes
-                        )
-                    } else {
-                        val injected = if (normalizedConfig.selectedJavaVendor == JavaVendor.Fcl &&
-                            termux.fclHasUsableCacerts(normalizedConfig.selectedJavaVersion)
-                        ) {
-                            emptyList()
-                        } else {
-                            termux.installerTrustStoreProps(normalizedConfig.selectedJavaVersion).toList()
-                        }
-                        val result = termux.runHostJavaCommandCapturing(
-                            vendor = normalizedConfig.selectedJavaVendor,
-                            javaVersion = normalizedConfig.selectedJavaVersion,
-                            serverDir = serverDir,
-                            args = injected + listOf(
-                                "-jar", jarPath, "install", "server", normalizedConfig.mcVersion,
-                                "--install-dir=${serverDir.absolutePath}", "--download-server"
-                            ),
-                            timeoutMs = quiltTimeoutMs
-                        )
-                        InstallerOutcome(result.code, result.tail, timeoutMinutes)
-                    }
+                    val quiltOutcome = runQuiltInstaller(
+                        jarPath = jarPath,
+                        serverDir = serverDir,
+                        mcVersion = normalizedConfig.mcVersion,
+                        loaderVersion = null,
+                        vendor = normalizedConfig.selectedJavaVendor,
+                        javaVersion = normalizedConfig.selectedJavaVersion
+                    )
                     if (quiltOutcome.code != 0) {
                         FileOps.deleteRecursively(serverDir)
                         throw RuntimeException(explainInstallerFailure(
@@ -1043,12 +1014,17 @@ class McServerController(
         // 期间用户完全可能删除/新增别的核心。若以那份陈旧快照为基准写回，
         // 会把用户在下载期间做的其他改动整体覆盖（症状：刚下的核心不在列表里、
         // 已删的核心又出现）。改为在仓库的权威内存态上原子读改写。
+        val registeredEntry = if (normalizedConfig.selectedCore.needsInstaller) {
+            ServerCoreDetector.detect(serverDir).serverFile ?: serverFileName
+        } else {
+            serverFileName
+        }
         registerDownloadedCore(
             customName = customName,
             core = normalizedConfig.selectedCore,
             version = normalizedConfig.mcVersion,
             dirName = dirName,
-            serverFile = serverFileName
+            serverFile = registeredEntry
         )
         dirName
     }
@@ -1234,8 +1210,8 @@ class McServerController(
         return config.installedCores.firstOrNull { it.name.trim() == name }?.name
     }
 
-    private fun resolveDownloadUrls(core: ServerCore, version: String): List<CoreDownload> =
-        versionCatalog.resolveDownloadUrls(core, version)
+    private fun resolveDownloadUrls(core: ServerCore, version: String, loaderVersion: String? = null): List<CoreDownload> =
+        versionCatalog.resolveDownloadUrls(core, version, loaderVersion)
 
     private fun resolvePowerNukkitXDigest(version: String): String? =
         versionCatalog.resolvePowerNukkitXDigest(version)
@@ -1330,8 +1306,297 @@ class McServerController(
         }
     }
 
-    private suspend fun downloadCoreToLocked(jarPath: String, config: McConfig, dirName: String = "default", onProgress: (Long, Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-        val sources = resolveDownloadUrls(config.selectedCore, config.mcVersion)
+    /** Quilt 安装器统一执行入口（下载页安装与导入补全共用）。 */
+    private suspend fun runQuiltInstaller(
+        jarPath: String,
+        serverDir: File,
+        mcVersion: String,
+        loaderVersion: String?,
+        vendor: JavaVendor,
+        javaVersion: JavaVersion
+    ): InstallerOutcome {
+        val quiltTimeoutMs = INSTALLER_TOTAL_BUDGET_MS
+        val timeoutMinutes = quiltTimeoutMs / 60_000
+        val loaderArg = loaderVersion?.trim()?.takeIf { it.isNotBlank() }?.let { " '$it'" }.orEmpty()
+        return if (isProotGuestRuntime(vendor, javaVersion)) {
+            val profile = termux.resolveProotProfile(vendor, javaVersion)
+            val jarFile = File(jarPath)
+            val guestJar = if (jarFile.absolutePath.startsWith(serverDir.absolutePath)) {
+                "${TermuxRuntime.GUEST_SERVER_DIR}/${jarFile.relativeTo(serverDir).invariantSeparatorsPath}"
+            } else {
+                val staged = File(serverDir, ".quilt-installer-tmp.jar")
+                jarFile.copyTo(staged, overwrite = true)
+                "${TermuxRuntime.GUEST_SERVER_DIR}/${staged.name}"
+            }
+            val tailBefore = termux.lastExecTail()
+            val code = termux.runProotCommand(
+                serverDir,
+                "export JAVA_HOME=${profile.javaHomeInGuest}; " +
+                    "export PATH=\"${profile.javaHomeInGuest}/bin:\$PATH\"; " +
+                    "cd ${TermuxRuntime.GUEST_SERVER_DIR} && " +
+                    termux.stageGuestTrustStore(serverDir, profile) +
+                    "exec ${profile.guestJavaBinaryCandidates.first()} " +
+                    "-Djava.io.tmpdir=/tmp \$TSARGS -jar '$guestJar' " +
+                    "install server '$mcVersion'$loaderArg --install-dir=${TermuxRuntime.GUEST_SERVER_DIR} --download-server",
+                timeoutMs = quiltTimeoutMs,
+                profile = profile
+            )
+            File(serverDir, ".quilt-installer-tmp.jar").delete()
+            val tailAfter = termux.lastExecTail()
+            InstallerOutcome(
+                code,
+                if (tailAfter != tailBefore) tailAfter else "",
+                timeoutMinutes
+            )
+        } else {
+            val injected = if (vendor == JavaVendor.Fcl && termux.fclHasUsableCacerts(javaVersion)) {
+                emptyList()
+            } else {
+                termux.installerTrustStoreProps(javaVersion).toList()
+            }
+            val cliArgs = buildList {
+                addAll(injected)
+                add("-jar")
+                add(jarPath)
+                add("install")
+                add("server")
+                add(mcVersion)
+                loaderVersion?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+                add("--install-dir=${serverDir.absolutePath}")
+                add("--download-server")
+            }
+            val result = termux.runHostJavaCommandCapturing(
+                vendor = vendor,
+                javaVersion = javaVersion,
+                serverDir = serverDir,
+                args = cliArgs,
+                timeoutMs = quiltTimeoutMs
+            )
+            InstallerOutcome(result.code, result.tail, timeoutMinutes)
+        }
+    }
+
+    data class CoreProvisionResult(
+        val installed: Boolean,
+        val detection: ServerCoreDetector.Detection? = null,
+        val warning: String? = null
+    )
+
+    /**
+     * 为导入后缺少启动文件的服务器目录（整合包、仅含 installer 的服务端包或仅含 mods/ 的目录）
+     * 自动补全核心并生成启动产物，复用统一下载源、镜像、预下载与安装器重试链路。
+     */
+    internal suspend fun provisionCoreIntoImportedDir(
+        serverDir: File,
+        core: ServerCore,
+        mcVersion: String?,
+        loaderVersion: String? = null,
+        existingInstallerJar: File? = null,
+        onProgress: (downloaded: Long, total: Long, detail: String) -> Unit = { _, _, _ -> },
+        onLog: (String) -> Unit = {}
+    ): CoreProvisionResult = withContext(Dispatchers.IO) {
+        if (core == ServerCore.Unknown || core == ServerCore.Bds || core == ServerCore.PocketMine) {
+            return@withContext CoreProvisionResult(false)
+        }
+        val normalizedMc = mcVersion?.trim()?.takeIf { it.isNotBlank() }
+            ?.let { MinecraftVersionNormalizer.forCore(core, it) }
+        if (normalizedMc == null && existingInstallerJar == null) {
+            return@withContext CoreProvisionResult(
+                installed = false,
+                warning = "已识别核心为 ${core.displayName}，但缺少 MC 版本信息，无法自动下载核心；请在「下载」页手动补充或下载核心"
+            )
+        }
+
+        val currentCfg = runCatching { repo.configFlow.first() }.getOrNull() ?: McConfig()
+
+        // 1. 直接可启动 JAR（非 installer 系：Fabric / Paper / Purpur / Leaves / Leaf / Vanilla / Velocity / Bungee / PNX / Allay）
+        if (!core.needsInstaller) {
+            val targetName = if (core == ServerCore.Fabric) "fabric-server-launch.jar" else "server.jar"
+            val outFile = File(serverDir, targetName)
+            val version = normalizedMc ?: return@withContext CoreProvisionResult(false)
+            return@withContext runCatching {
+                onLog("正在下载 ${core.displayName} $version 核心（${loaderVersion ?: "推荐版本"}）...")
+                val dlConfig = currentCfg.copy(selectedCore = core, mcVersion = version)
+                downloadCoreToLocked(
+                    jarPath = outFile.absolutePath,
+                    config = dlConfig,
+                    dirName = serverDir.name,
+                    onProgress = { d, t, _ -> onProgress(d, t, "下载 ${core.displayName} $version") },
+                    loaderVersion = loaderVersion
+                )
+                val detected = ServerCoreDetector.detect(serverDir)
+                if (detected.serverFile == null) {
+                    CoreProvisionResult(false, detected, "核心已下载，但未检测到可启动入口")
+                } else {
+                    onLog("已自动配置 ${core.displayName} 启动文件：${detected.serverFile}")
+                    CoreProvisionResult(true, detected)
+                }
+            }.getOrElse { e ->
+                onLog("自动下载 ${core.displayName} 核心失败：${e.message}")
+                CoreProvisionResult(
+                    installed = false,
+                    warning = "整合包内容已导入，但自动下载 ${core.displayName} $version 核心失败（${e.message}）；可检查网络后在「下载」页补充核心"
+                )
+            }
+        }
+
+        // 2. 需要执行安装器的核心（Forge / NeoForge / Quilt）
+        val versionForJava = normalizedMc ?: "1.20.1"
+        val runtime = pickInstalledJavaForProvision(core, versionForJava, currentCfg)
+        if (runtime == null) {
+            val needed = if (core == ServerCore.Forge && isLegacyForgeMcVersion(versionForJava)) {
+                "Java 8 或 Java 11"
+            } else {
+                recommendedJavaForMinecraft(versionForJava, core)?.displayName ?: "Java 17/21"
+            }
+            return@withContext CoreProvisionResult(
+                installed = false,
+                warning = "已导入内容并识别为 ${core.displayName} ${normalizedMc.orEmpty()}，但本机尚未安装所需的 $needed（或环境未初始化），暂无法自动生成启动文件；请在「依赖与环境管理」安装后修复或重装核心"
+            )
+        }
+
+        val (vendor, javaVer) = runtime
+        val tempDir = File(termux.installer.rootDir, "tmp").apply { mkdirs() }
+        var downloadedTempInstaller: File? = null
+        val installerFile: File = if (existingInstallerJar != null && existingInstallerJar.isFile) {
+            onLog("检测到已有安装器 ${existingInstallerJar.name}，正在使用 ${vendor.logName} ${javaVer.displayName} 安装...")
+            existingInstallerJar
+        } else {
+            val version = normalizedMc ?: return@withContext CoreProvisionResult(false)
+            val tmpInstaller = File(tempDir, "import-installer-${core.name.lowercase(Locale.US)}-${System.currentTimeMillis()}.jar")
+            try {
+                onLog("正在下载 ${core.displayName} $version 安装器（${loaderVersion ?: "推荐版本"}）...")
+                val dlConfig = currentCfg.copy(selectedCore = core, mcVersion = version)
+                downloadCoreToLocked(
+                    jarPath = tmpInstaller.absolutePath,
+                    config = dlConfig,
+                    dirName = serverDir.name,
+                    onProgress = { d, t, _ -> onProgress(d, t, "下载 ${core.displayName} 安装器") },
+                    loaderVersion = loaderVersion
+                )
+                downloadedTempInstaller = tmpInstaller
+                tmpInstaller
+            } catch (e: Exception) {
+                tmpInstaller.delete()
+                return@withContext CoreProvisionResult(
+                    installed = false,
+                    warning = "整合包内容已导入，但下载 ${core.displayName} 安装器失败（${e.message}）"
+                )
+            }
+        }
+
+        return@withContext try {
+            val outcome = when (core) {
+                ServerCore.Forge -> {
+                    onProgress(0, 0, "正在运行 Forge 安装器...")
+                    runInstallerWithRetry(
+                        installerFile.absolutePath, serverDir, core.displayName, tempDir,
+                        javaVer, vendor, installerMavenMirror
+                    )
+                }
+                ServerCore.NeoForge -> {
+                    onLog("正在预下载 NeoForge 依赖库...")
+                    val report = preDownloadInstallerLibraries(
+                        installerFile, serverDir, ::neoforgeLibraryMirrors
+                    ) { phase -> onProgress(0, 0, phase) }
+                    if (report.failed > 0) {
+                        onLog("有 ${report.failed} 个依赖库将交由安装器直连下载")
+                    }
+                    onProgress(0, 0, "正在运行 NeoForge 安装器...")
+                    runInstallerWithRetry(
+                        installerFile.absolutePath, serverDir, core.displayName, tempDir,
+                        javaVer, vendor
+                    )
+                }
+                ServerCore.Quilt -> {
+                    onProgress(0, 0, "正在运行 Quilt 安装器...")
+                    runQuiltInstaller(
+                        jarPath = installerFile.absolutePath,
+                        serverDir = serverDir,
+                        mcVersion = normalizedMc ?: "1.20.1",
+                        loaderVersion = loaderVersion,
+                        vendor = vendor,
+                        javaVersion = javaVer
+                    )
+                }
+                else -> InstallerOutcome(1, "")
+            }
+
+            if (outcome.code != 0) {
+                val reason = explainInstallerFailure(core.displayName, outcome.code, outcome.tail, outcome.timeoutMinutes)
+                CoreProvisionResult(
+                    installed = false,
+                    warning = "整合包内容已导入，但 ${core.displayName} 启动文件生成失败：$reason"
+                )
+            } else {
+                val detected = ServerCoreDetector.detect(serverDir)
+                if (detected.serverFile != null) {
+                    onLog("${core.displayName} 启动文件已生成：${detected.serverFile}")
+                    CoreProvisionResult(true, detected)
+                } else {
+                    CoreProvisionResult(
+                        installed = false,
+                        detection = detected,
+                        warning = "${core.displayName} 安装器已退出，但仍未发现启动文件（unix_args.txt / 启动 JAR）"
+                    )
+                }
+            }
+        } finally {
+            downloadedTempInstaller?.delete()
+        }
+    }
+
+    private fun pickInstalledJavaForProvision(
+        core: ServerCore,
+        mcVersion: String,
+        cfg: McConfig
+    ): Pair<JavaVendor, JavaVersion>? {
+        val termuxReady = termux.isReady()
+        fun isUsable(vendor: JavaVendor, ver: JavaVersion): Boolean {
+            if (!termuxReady && vendor != JavaVendor.Fcl) return false
+            if (!termux.isJavaInstalled(ver, vendor)) return false
+            if (vendor == JavaVendor.Proot) {
+                return termux.isJavaReadyForDistro(ver, cfg.prootDistro)
+            }
+            return true
+        }
+
+        if (core == ServerCore.Forge && isLegacyForgeMcVersion(mcVersion)) {
+            val legacyCandidates = listOf(
+                cfg.selectedJavaVendor to JavaVersion.Java8,
+                JavaVendor.Proot to JavaVersion.Java8,
+                JavaVendor.Termux to JavaVersion.Java8,
+                cfg.selectedJavaVendor to JavaVersion.Java11,
+                JavaVendor.Proot to JavaVersion.Java11,
+                JavaVendor.Termux to JavaVersion.Java11
+            ).distinct()
+            return legacyCandidates.firstOrNull { (v, j) -> isUsable(v, j) }
+        }
+
+        val minJava = recommendedJavaForMinecraft(mcVersion, core) ?: JavaVersion.Java17
+        val suitableVersions = JavaVersion.entries.filter { it.ordinal >= minJava.ordinal }
+        // 优先尝试刚好满足要求的最低版本，避免用 Java 25 跑 1.20.1 安装器触发兼容问题
+        for (ver in suitableVersions) {
+            if (isUsable(cfg.selectedJavaVendor, ver)) return cfg.selectedJavaVendor to ver
+        }
+        val otherVendors = listOf(JavaVendor.Fcl, JavaVendor.Termux, JavaVendor.Proot)
+            .filter { it != cfg.selectedJavaVendor }
+        for (ver in suitableVersions) {
+            for (vendor in otherVendors) {
+                if (isUsable(vendor, ver)) return vendor to ver
+            }
+        }
+        return null
+    }
+
+    private suspend fun downloadCoreToLocked(
+        jarPath: String,
+        config: McConfig,
+        dirName: String = "default",
+        onProgress: (Long, Long, Long) -> Unit,
+        loaderVersion: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val sources = resolveDownloadUrls(config.selectedCore, config.mcVersion, loaderVersion)
         // PNX 的摘要还有一条独立来源（release 资产），与 CoreDownload 里的一致；两者取其一即可。
         val pnxDigest = if (config.selectedCore == ServerCore.PowerNukkitX) {
             runCatching { resolvePowerNukkitXDigest(config.mcVersion) }.getOrNull()
@@ -1595,17 +1860,17 @@ class McServerController(
         val launchConfig = adoptConfigPort(baseConfig, launchCore)
         // 目录按核心实际位置解析：老服务器仍在旧私有目录里，不能按新根目录拼
         val serverDir = termux.serverDirFor(launchCore.dirName)
-        val configuredEntry = launchCore.serverFile
-            ?.trim()
-            ?.substringAfterLast('/')
-            ?.substringAfterLast('\\')
-            ?.takeIf { it.isNotBlank() }
-        val jarFile = configuredEntry
-            ?.let { File(serverDir, it).takeIf(File::isFile) }
-            ?: ServerCoreDetector.detect(serverDir).serverFile
-                ?.let { File(serverDir, it).takeIf(File::isFile) }
-        if (jarFile == null && launchCore.core !in setOf(ServerCore.Forge, ServerCore.NeoForge)) {
-            throw RuntimeException("核心 ${launchCore.name} 未找到可启动的 JAR；导入内容未被修改，请在服务器目录中补充入口文件")
+        val configuredEntry = ServerCoreDetector.resolveEntryFile(serverDir, launchCore.serverFile)
+            ?.takeIf(File::isFile)
+        val fallbackDetection = if (configuredEntry == null) ServerCoreDetector.detect(serverDir) else null
+        val entryFile = configuredEntry
+            ?: fallbackDetection?.serverFile?.let { ServerCoreDetector.resolveEntryFile(serverDir, it) }?.takeIf(File::isFile)
+        val jarFile = entryFile?.takeIf { it.name.endsWith(".jar", ignoreCase = true) }
+        val hasLaunchEntry = entryFile != null ||
+            launchCore.core in setOf(ServerCore.Forge, ServerCore.NeoForge) ||
+            fallbackDetection?.launchArgs != null
+        if (!hasLaunchEntry) {
+            throw RuntimeException("核心 ${launchCore.name} 未找到可启动的入口文件（JAR / unix_args.txt / 启动脚本）；请在服务器目录中补充核心文件或重新导入")
         }
         if (launchCore.core == ServerCore.PowerNukkitX && isLegacyPowerNukkitXVersion(launchCore.version)) {
             validateLegacyPowerNukkitXJar(jarFile ?: error("PowerNukkitX 核心入口缺失"))
@@ -2160,14 +2425,14 @@ class McServerController(
                 bukkitLaunchArguments(serverDir, coreJar)
             }
             ServerCore.Forge -> forgeLaunchArguments(
-                serverDir, effectiveLaunchJava, launchVendor, installerMavenMirror
+                serverDir, effectiveLaunchJava, launchVendor, installerMavenMirror, jarPath
             )
-            ServerCore.NeoForge -> File(serverDir, "libraries/net/neoforged/neoforge")
-                .walkTopDown().firstOrNull { it.name == "unix_args.txt" }
-                ?.let { "@${it.absolutePath}" }
-                ?: throw RuntimeException("NeoForge 启动文件缺失，请重新下载安装核心")
+            ServerCore.NeoForge -> neoforgeLaunchArguments(
+                serverDir, finalLaunchJava, launchVendor, jarPath
+            )
             ServerCore.Quilt -> {
-                val launchJar = File(serverDir, "quilt-server-launch.jar")
+                val launchJar = jarPath?.let(::File)?.takeIf { it.isFile }
+                    ?: File(serverDir, "quilt-server-launch.jar")
                 if (launchJar.exists()) "-jar ${launchJar.absolutePath}"
                 else throw RuntimeException("Quilt 启动文件缺失，请重新下载安装核心")
             }
@@ -2179,7 +2444,7 @@ class McServerController(
                 val languageArg = if (mainClass == "cn.nukkit.Nukkit") " --language=chs" else ""
                 "--add-opens=java.base/java.lang=ALL-UNNAMED -cp '${coreJar.absolutePath}:${File(serverDir, "libs").absolutePath}/*' $mainClass$languageArg"
             }
-            else -> null
+            else -> if (jarPath == null) ServerCoreDetector.detect(serverDir).launchArgs else null
         }
         if (launchArgs == null && jarPath == null) {
             throw RuntimeException("未找到可启动的 JAR；导入内容未被修改，请检查服务器目录")
@@ -2274,6 +2539,7 @@ class McServerController(
             )
             // Cover console `stop` / in-game stop / widget / scheduled exits uniformly.
             kotlinx.coroutines.runBlocking { syncStandbyAfterStop() }
+            com.mineserve.mobile.service.AutomationEventCoordinator.onServerStopped(app)
         }
         if (abnormalExit) {
             // stdout writer 在进程退出哨兵后完成 flush，稍候再读文件避免报告缺失尾部。
@@ -2312,6 +2578,7 @@ class McServerController(
                 app.getString(R.string.notif_server_crashed_text, code),
                 ServerEventNotifier.ID_CRASH, 1
             )
+            com.mineserve.mobile.service.AutomationEventCoordinator.onServerCrash(app)
         }
         if (config.autoRestartOnCrash && abnormalExit) {
             if (restartAttempts < maxRestartAttempts) {
@@ -2369,7 +2636,8 @@ class McServerController(
         serverDir: File,
         javaVersion: JavaVersion,
         javaVendor: JavaVendor = JavaVendor.Termux,
-        mirrorUrl: String? = null
+        mirrorUrl: String? = null,
+        configuredJarPath: String? = null
     ): String {
         // 来宾判定统一走谓词：以前这里只有 `javaVersion == Java8` 一处判断，
         // 新增 Proot 来源后必须同步，否则会出现「启动走容器、路径按宿主拼」。
@@ -2396,23 +2664,32 @@ class McServerController(
             }
         }
 
+        // 混合端（Arclight / Mohist / CatServer / Magma）：自带独立可执行 JAR，无需 unix_args.txt
+        configuredJarPath?.let(::File)?.takeIf {
+            it.isFile && !isForgeInstallerJar(it, serverDir, javaVersion) &&
+                ServerCoreDetector.inspectInstallerJar(it) == null
+        }?.let { hybridJar ->
+            termux.emitLog("[startMc] Forge/混合端启动方式: ${hybridJar.name}")
+            return if (isGuest) {
+                "-jar '${hybridJar.relativeTo(serverDir).invariantSeparatorsPath}'"
+            } else {
+                "-jar ${hybridJar.absolutePath}"
+            }
+        }
+
         // 来宾链路的下载可能把 installer 留在原始的 forge-*.jar 名字下。
         // 宿主链路（Java 17/25）保持原有的 server.jar-only 恢复行为。
-        val installerCandidates = if (isGuest) {
-            buildList {
-                add(File(serverDir, "server.jar"))
-                serverDir.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith("forge-") && it.name.endsWith(".jar") }
-                    ?.forEach(::add)
-            }
-        } else {
-            listOf(File(serverDir, "server.jar"))
-        }
+        val installerCandidates = buildList {
+            add(File(serverDir, "server.jar"))
+            serverDir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("forge-") && it.name.endsWith(".jar") }
+                ?.forEach(::add)
+        }.distinctBy { it.absolutePath }
         val installerJar = installerCandidates.firstOrNull {
             isForgeInstallerJar(it, serverDir, javaVersion)
         }
         if (installerJar != null) {
-            termux.emitLog("[startMc] Forge 旧版安装产物不完整，正在重新部署服务端文件...")
+            termux.emitLog("[startMc] Forge 安装产物不完整，正在自动执行安装器补全启动文件...")
             val outcome = runInstallerWithRetry(
                 installerJar.absolutePath,
                 serverDir,
@@ -2423,19 +2700,73 @@ class McServerController(
                 mirrorUrl
             )
             if (outcome.code == 0) {
+                serverDir.walkTopDown().firstOrNull { it.name == "unix_args.txt" }?.let { unixArgs ->
+                    termux.emitLog("[startMc] Forge 启动文件已补全: unix_args.txt")
+                    return "@${unixArgs.absolutePath}"
+                }
                 findLegacyForgeServerJar(serverDir, javaVersion)?.let { jar ->
                     termux.emitLog("[startMc] Forge 旧版服务端文件已修复: ${jar.name}")
-                    return if (javaVersion == JavaVersion.Java8) {
+                    return if (isGuest) {
                         "-jar '${jar.relativeTo(serverDir).invariantSeparatorsPath}'"
                     } else {
                         "-jar ${jar.absolutePath}"
                     }
                 }
             }
-            throw RuntimeException("Forge 旧版服务端部署不完整，请检查网络后重新下载安装核心")
+            throw RuntimeException("Forge 服务端部署不完整，请检查网络后重新下载安装核心")
         }
 
         throw RuntimeException("Forge 启动文件缺失：未找到 unix_args.txt 或 forge-*.jar，请重新下载安装核心")
+    }
+
+    private suspend fun neoforgeLaunchArguments(
+        serverDir: File,
+        javaVersion: JavaVersion,
+        javaVendor: JavaVendor,
+        configuredJarPath: String? = null
+    ): String {
+        val isGuest = isProotGuestRuntime(termux.selectedProotVendor, javaVersion)
+        File(serverDir, "libraries/net/neoforged")
+            .takeIf { it.isDirectory }
+            ?.walkTopDown()
+            ?.firstOrNull { it.name == "unix_args.txt" }
+            ?.let { return "@${it.absolutePath}" }
+        serverDir.walkTopDown()
+            .firstOrNull { it.name == "unix_args.txt" }
+            ?.let { return "@${it.absolutePath}" }
+
+        // 混合端（如 Arclight-NeoForge / Mohist-NeoForge）自带独立启动 JAR
+        configuredJarPath?.let(::File)?.takeIf {
+            it.isFile && ServerCoreDetector.inspectInstallerJar(it) == null
+        }?.let { hybridJar ->
+            return if (isGuest) {
+                "-jar '${hybridJar.relativeTo(serverDir).invariantSeparatorsPath}'"
+            } else {
+                "-jar ${hybridJar.absolutePath}"
+            }
+        }
+
+        // 若目录内有未安装的 NeoForge installer JAR，尝试自动执行补全
+        val installerJar = serverDir.listFiles { f -> f.isFile && f.name.endsWith(".jar", true) }
+            ?.firstOrNull { ServerCoreDetector.inspectInstallerJar(it)?.core == ServerCore.NeoForge }
+        if (installerJar != null) {
+            termux.emitLog("[startMc] NeoForge 启动文件缺失，正在执行安装器 ${installerJar.name}...")
+            preDownloadInstallerLibraries(installerJar, serverDir, ::neoforgeLibraryMirrors)
+            val outcome = runInstallerWithRetry(
+                installerJar.absolutePath,
+                serverDir,
+                "NeoForge",
+                File(termux.installer.rootDir, "tmp").apply { mkdirs() },
+                javaVersion,
+                javaVendor
+            )
+            if (outcome.code == 0) {
+                serverDir.walkTopDown().firstOrNull { it.name == "unix_args.txt" }?.let {
+                    return "@${it.absolutePath}"
+                }
+            }
+        }
+        throw RuntimeException("NeoForge 启动文件缺失，请重新下载安装核心")
     }
 
     private fun requireInstallerLaunchArtifacts(core: ServerCore, serverDir: File) {

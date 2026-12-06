@@ -1,5 +1,38 @@
 # 更新日志
 
+## [未发布] —— 原生运行时架构大改 & Android 16 (targetSdk 36) 适配
+
+- **目标平台升级至 Android 16（`targetSdk 36` / `compileSdk 36`）与 16 KB 页对齐**：
+  - 所有 NDK 原生产物全局启用 `-Wl,-z,max-page-size=16384`，`useLegacyPackaging = true` 将可执行体解压至 `nativeLibraryDir`，全面满足 W^X 执行权限限制。
+  - `McForegroundService` 与 `EasyTierVpnService` 改用 `foregroundServiceType="specialUse"` 并实现 `onTimeout()` 优雅退出。
+- **移除 Termux bootstrap 压缩包与 21 个预编译 `.so` 冗余库**：
+  - `BootstrapInstaller` 改为本地初始化 `native-runtime/`，并新增一次性遗留数据迁移（`.native_runtime_migrated_v2`），自动保留并迁移旧版 Termux 目录中的 JDK、共享库（`0444`）、证书与字体。
+  - 新增纯 Kotlin APT 客户端 `TermuxAptClient` 与 `.deb` 解包器 `DebArchiveExtractor`，直接解析 RFC822 `Packages`、补齐 `libc++`/`libandroid-support`/`zlib` 必需运行时并剔除 X11/音频冗余依赖。
+  - 新增 `TermuxBootstrapInstaller`，将终端页所需的完整 Termux 环境彻底拆分为独立可选模块（`filesDir/termux/`）。
+- **NDK 原生自编译运行链路**：
+  - 新增 `liblaunch.so`（`jvm_launcher.c`，统一承载宿主 JDK 与 FCL JRE 的 `dlopen(libjli.so)`）、`libshell.so`（`mksh`）、`libproot.so` + `libproot-loader.so`（静态链接 `talloc`）、`libphploader.so`（`phploader.c` 用户态静态 ELF 加载器，含 FUSE `flock()` 转 `fcntl()` 兼容与 `MINEXA_PHP_BIN`）、`libminexapty.so`（`pty_bridge.c` 伪终端与进程组信号桥接）。
+- **统一进程启动与交互式 PTY 终端**：
+  - 新增 `ServerProcessRunner`、`PtyProcess`、`JvmArgfileExpander`（展开 `@argfile`）与 `ProotCommandBuilder`。
+  - 终端页升级为 VT100/ANSI 真伪终端（`TerminalBuffer` 1000 行滚动缓冲、`TerminalKeyMap` 粘滞 `CTRL`/`ALT`），支持 Raw PTY / 命令行双模式切换，以及 Native（`mksh`）/ 独立 Termux / PRoot 三类容器会话。
+- **低功耗待机自动唤醒与区块优化**：
+  - 新增 `StandbyPingManager` / `StandbyPingListener`：停服且开启待机唤醒后释放 WakeLock/WifiLock，在配置端口监听 Java TCP SLP / 基岩 UDP RakNet，玩家探测或连接时自动拉起服务端。
+  - 世界页新增纯 Kotlin Anvil `.mca` **区块优化器（`ChunkOptimizer`）**，支持 `InhabitedTime` 阈值预设、Dry-Run 预览、清理前备份与原子压缩写回。
+- **设置页重组与赞助支持页**：
+  - 设置页收拢为「通用 / 下载与更新 / 关于与支持」三组，并新增「支持与赞助」页（`DonateScreen` / `DonateRepository`，对接 `cloudflare-donate/` 与 GitHub 双源配置）。
+
+## 1.5.8（versionCode 69）
+
+重点修复「PRoot 容器里启动导入型 Forge 服务端一启动就闪退」：
+
+- **Forge 1.17+ `unix_args.txt` 路径换算修复**：无单 jar 入口的服务端在 PRoot 路径转换前不再误抛异常。
+- **崩溃退出提示如实显示当前环境**：不再写死「Java 8」，改为显示实际发行版与 Java 版本。
+- **体验与稳定性改进**：连续补间进度条、超长崩溃报告截断并改用文件分享、提前进入前台服务避免低端机冷启动超时。
+
+### 兼容性
+
+- 需要 Android 8.0（API 26）及以上，仅提供 `arm64-v8a`
+- 签名密钥不变，可直接覆盖安装；服务器、世界与设置不受影响
+
 ## 1.5.7（versionCode 68）
 
 修复了一些已知问题。核心是「Java 信任库（cacerts）不可用」这条链，两层根因都已定位。

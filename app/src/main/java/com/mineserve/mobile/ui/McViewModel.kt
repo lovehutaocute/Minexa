@@ -115,6 +115,7 @@ import com.mineserve.mobile.ui.vm.formatDiagnosticBytes
 import com.mineserve.mobile.ui.vm.modrinthLoader
 import com.mineserve.mobile.ui.vm.previewLayers as parsePreviewLayers
 import com.mineserve.mobile.ui.terminal.TerminalSnapshot
+import com.mineserve.mobile.runtime.TermuxEnvState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -331,8 +332,29 @@ class McViewModel(
     /** 删除 Termux 运行环境（会自动重新初始化） */
     fun deleteBootstrap() = bootstrapDelegate.deleteBootstrap()
 
-    /** 强制删除 Termux 依赖：彻底卸载，删除后不自动重新初始化（需手动安装） */
+    /** 强制删除原生运行环境：彻底卸载，删除后不自动重新初始化（需手动安装） */
     fun forceDeleteBootstrap() = bootstrapDelegate.forceDeleteBootstrap()
+
+    /** 独立的 Termux 终端运行环境状态（仅终端页使用，与原生运行环境 isBootstrapped 分离） */
+    val termuxEnvState: StateFlow<TermuxEnvState> get() = bootstrapDelegate.termuxEnvState
+
+    val termuxMirrorSources: List<String> get() = bootstrapDelegate.termuxMirrorSources
+
+    fun refreshTermuxEnv() = bootstrapDelegate.refreshTermuxEnv()
+
+    fun installTermuxEnv() = bootstrapDelegate.installTermuxEnv()
+
+    fun reinstallTermuxEnv() {
+        terminalSessionsDelegate.closeSessionsFor(TerminalContainer.Termux)
+        bootstrapDelegate.reinstallTermuxEnv()
+    }
+
+    fun uninstallTermuxEnv() {
+        terminalSessionsDelegate.closeSessionsFor(TerminalContainer.Termux)
+        bootstrapDelegate.uninstallTermuxEnv()
+    }
+
+    fun switchTermuxMirror() = bootstrapDelegate.switchTermuxMirror()
 
     private val consoleLogDelegate by lazy {
         ConsoleLogDelegate(
@@ -391,6 +413,7 @@ class McViewModel(
             scope = viewModelScope,
             termuxRuntime = repo.termuxRuntime,
             isBootstrapped = isBootstrapped,
+            termuxEnvState = termuxEnvState,
             isUiVisible = { uiVisible },
             maxLogLines = MAX_LOG_LINES,
             logFlushMs = LOG_FLUSH_MS,
@@ -401,9 +424,13 @@ class McViewModel(
     val terminalSessions: StateFlow<List<TerminalSession>> get() = terminalSessionsDelegate.terminalSessions
     val activeTerminalSessionId: StateFlow<String> get() = terminalSessionsDelegate.activeTerminalSessionId
     val mcTerminalSnapshot: StateFlow<TerminalSnapshot> get() = terminalSessionsDelegate.mcTerminalSnapshot
-    val termuxSnapshots: StateFlow<Map<String, TerminalSnapshot>> get() = terminalSessionsDelegate.termuxSnapshots
+    val sessionSnapshots: StateFlow<Map<String, TerminalSnapshot>> get() = terminalSessionsDelegate.sessionSnapshots
+    val terminalContainers: StateFlow<List<TerminalContainerStatus>> get() = terminalSessionsDelegate.terminalContainers
 
-    fun createTerminalSession() = terminalSessionsDelegate.createTerminalSession()
+    fun refreshTerminalContainers() = terminalSessionsDelegate.refreshTerminalContainers()
+
+    fun createTerminalSession(container: TerminalContainer = TerminalContainer.Native) =
+        terminalSessionsDelegate.createTerminalSession(container)
 
     fun selectTerminalSession(id: String) = terminalSessionsDelegate.selectTerminalSession(id)
 
@@ -413,10 +440,10 @@ class McViewModel(
 
     fun executeTerminalCommand(id: String, command: String) = terminalSessionsDelegate.executeTerminalCommand(id, command)
 
-    /** 向当前 Termux 会话中的命令发送一行 stdin。 */
+    /** 向当前容器会话中的命令发送一行 stdin。 */
     fun sendTerminalInput(id: String, input: String) = terminalSessionsDelegate.sendTerminalInput(id, input)
 
-    fun ensureTermuxInteractiveShell(id: String) = terminalSessionsDelegate.ensureTermuxInteractiveShell(id)
+    fun ensureContainerInteractiveShell(id: String) = terminalSessionsDelegate.ensureContainerInteractiveShell(id)
 
     fun sendTerminalRawBytes(id: String, bytes: ByteArray): Boolean = terminalSessionsDelegate.sendTerminalRawBytes(id, bytes)
 
@@ -486,6 +513,9 @@ class McViewModel(
             updateConfig = ::updateConfig,
             updateAndSaveConfig = { transform -> repo.updateAndSaveConfig(transform) },
             formatMessage = { id, args -> str(id, *args.toTypedArray()) },
+            onBeforeDeleteProotContainer = { distro ->
+                terminalSessionsDelegate.closeSessionsFor(TerminalContainer.Proot(distro))
+            },
             reportMessage = { _messageFlow.tryEmit(it) },
             reportError = { _errorFlow.tryEmit(it) }
         )
@@ -514,8 +544,14 @@ class McViewModel(
      */
     val tunnelState: StateFlow<TunnelState> = tunnelManager.state
 
-    /** FRP 通道状态（frp / SakuraFrp / ME Frp 共用同一通道）。 */
+    /** FRP 通道状态（聚合适配旧调用方）。 */
     val frpState: StateFlow<TunnelState> = tunnelManager.frpState
+
+    /** 多 FRP 隧道各自实时状态（key = FrpProfile.id）。 */
+    val frpProfileStates: StateFlow<Map<String, TunnelState>> = tunnelManager.frpProfileStates
+
+    /** Playit.gg 通道状态。 */
+    val playitState: StateFlow<TunnelState> = tunnelManager.playitState
 
     /** STUN 通道状态。与 FRP 相互独立，可同时运行。 */
     val stunState: StateFlow<TunnelState> = tunnelManager.stunState
@@ -1063,9 +1099,19 @@ class McViewModel(
         AutomationTasksDelegate(
             app = app,
             updateAndSaveConfig = repo::updateAndSaveConfig,
+            reportMessage = { _messageFlow.tryEmit(it) },
             reportError = { _errorFlow.tryEmit(it) }
         )
     }
+
+    val automationHistory: StateFlow<List<com.mineserve.mobile.data.AutomationLogEntry>>
+        get() {
+            com.mineserve.mobile.data.AutomationHistoryStore.ensureLoaded(app)
+            return com.mineserve.mobile.data.AutomationHistoryStore.logs
+        }
+
+    val runningAutomationTaskIds: StateFlow<Set<String>>
+        get() = com.mineserve.mobile.data.AutomationHistoryStore.runningTaskIds
 
     /** 新增任务（重置排期，由更新逻辑重算）。 */
     fun addAutomationTask(task: AutomationTask) = automationTasksDelegate.addAutomationTask(task)
@@ -1080,6 +1126,8 @@ class McViewModel(
 
     /** 手动立即执行一次任务（交由前台服务在自身作用域内完成）。 */
     fun runAutomationTaskNow(id: String) = automationTasksDelegate.runAutomationTaskNow(id)
+
+    fun clearAutomationHistory() = automationTasksDelegate.clearHistory()
 
     fun setKeepWifiLock(v: Boolean) = updateConfig { it.copy(keepWifiLock = v) }
     fun setKeepCpuWakelock(v: Boolean) = updateConfig { it.copy(keepCpuWakelock = v) }
@@ -1204,7 +1252,23 @@ class McViewModel(
 
     fun startFrp() = tunnelControlsDelegate.startFrp()
 
+    fun startFrpProfile(profileId: String) = tunnelControlsDelegate.startFrpProfile(profileId)
+
+    fun stopFrpProfile(profileId: String) = tunnelControlsDelegate.stopFrpProfile(profileId)
+
     fun stopFrp() = tunnelControlsDelegate.stopFrp()
+
+    fun startPlayit() = tunnelControlsDelegate.startPlayit()
+
+    fun stopPlayit() = tunnelControlsDelegate.stopPlayit()
+
+    fun hasPlayitSavedSecret(): Boolean = tunnelControlsDelegate.hasPlayitSavedSecret()
+
+    fun isPlayitBinaryAvailable(): Boolean = tunnelControlsDelegate.isPlayitBinaryAvailable()
+
+    fun clearPlayitSecret() = tunnelControlsDelegate.clearPlayitSecret()
+
+    fun stopAllTunnels() = tunnelControlsDelegate.stopAllTunnels()
 
     fun startStun() = tunnelControlsDelegate.startStun()
 
@@ -1585,7 +1649,7 @@ class McViewModel(
         ServerImportDelegate(
             app = app,
             scope = viewModelScope,
-            serverImporter = ServerImporter(app, repo.termuxRuntime),
+            serverImporter = ServerImporter(app, repo.termuxRuntime, controller),
             updateConfig = ::updateConfig,
             reportMessage = { _messageFlow.tryEmit(it) },
             reportError = { _errorFlow.tryEmit(it) }
@@ -1595,6 +1659,9 @@ class McViewModel(
     val isImportingServer: StateFlow<Boolean> get() = serverImportDelegate.isImportingServer
 
     val importProgress: StateFlow<Float?> get() = serverImportDelegate.importProgress
+
+    val importProgressState: StateFlow<ServerImporter.ImportProgressState?>
+        get() = serverImportDelegate.importProgressState
 
     /** 从外部存储文件夹（SAF tree）导入为新的服务器；displayName 为空时自动解析文件夹名 */
     fun importServerFromFolder(uri: android.net.Uri, displayName: String? = null) =
@@ -1615,7 +1682,7 @@ class McViewModel(
 
     // ── 备份恢复管理 ────────────────────────────────────────────────
 
-    private val backupManager = BackupManager(repo.termuxRuntime)
+    private val backupManager by lazy { BackupManager(repo.termuxRuntime) }
 
     private val snapshotsDelegate by lazy {
         SnapshotsDelegate(
@@ -2071,7 +2138,7 @@ class McViewModel(
 
     // ── 崩溃报告 ────────────────────────────────────────────────────
 
-    private val crashReportManager = CrashReportManager(repo.termuxRuntime)
+    private val crashReportManager by lazy { CrashReportManager(repo.termuxRuntime) }
 
     private val crashReportingDelegates by lazy {
         CrashReportingDelegateGraph(

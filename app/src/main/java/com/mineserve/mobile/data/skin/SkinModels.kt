@@ -55,7 +55,13 @@ data class AssetMeta(
      * 开了之后贴图只取形状（alpha），颜色由主题的语义色决定 —— 一张白色按钮图可以同时
      * 给浅色 / 深色 / 不同主题复用。带花纹、带描边细节的图不要开。
      */
-    val tint: Boolean = false
+    val tint: Boolean = false,
+    /** 溢出模式下的缩放倍数（相对于卡片高度，0 = 使用默认 1.12f）。 */
+    val overflowScale: Float = 0f,
+    /** 溢出模式下向右探出卡片边界的比例（占卡片宽度，0 = 贴齐卡片右缘）。 */
+    val overflowRightRatio: Float = 0f,
+    /** 溢出模式下超出部分分配给顶部的比例（0..1，默认 0.5 = 上下均分）。 */
+    val overflowTopFraction: Float = 0.5f
 )
 
 /** 浅色/深色双份令牌。字段缺失时由 `colorOr()` 回退到 M3 角色色。 */

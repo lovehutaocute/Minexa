@@ -76,7 +76,8 @@ object NativeLibraryBundler {
     const val PROOT_LIB = "libproot.so"
     const val PROOT_LOADER_LIB = "libproot-loader.so"
     const val PHP_LOADER_LIB = "libphploader.so"
-    const val SHELL_LIB = "libshell.so"
+    /** 内置 mksh Shell；命名为 libmksh.so 以避免与腾讯乐固壳特征文件名 libshell.so 冲突。 */
+    const val SHELL_LIB = "libmksh.so"
     const val FRPC_LOADER_LIB = "libfrpcloader.so"
     const val PTY_LIB = "libminexapty.so"
 
@@ -126,7 +127,7 @@ object NativeLibraryBundler {
      * 随 APK 额外打包、需要复制落盘的第三方 `.so` 清单。
      *
      * PRoot（`libproot.so` + `libproot-loader.so`，静态链接 talloc）、PHP 加载器（`libphploader.so`）、
-     * 内置 Shell（`libshell.so`）与 JVM 启动器（`liblaunch.so`）已全部转为 NDK CMake 源码编译直出至
+     * 内置 Shell（`libmksh.so`）与 JVM 启动器（`liblaunch.so`）已全部转为 NDK CMake 源码编译直出至
      * `nativeLibraryDir`，APT/dpkg 也已由纯 Kotlin `TermuxAptClient` + `DebArchiveExtractor` 取代，
      * 因此不再随 APK 打包任何 Termux 预编译 `.so` 依赖库。
      */

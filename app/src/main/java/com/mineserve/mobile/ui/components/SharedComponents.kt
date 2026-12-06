@@ -8,6 +8,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.mineserve.mobile.R
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -21,6 +24,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +37,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -45,6 +50,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +61,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -82,6 +92,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -123,8 +134,10 @@ import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.data.StepStatus
 import com.mineserve.mobile.ui.preview.PreviewPane
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
+import com.mineserve.mobile.ui.theme.DarkTerminalPalette
 import com.mineserve.mobile.ui.theme.FieldBg
 import com.mineserve.mobile.ui.theme.FieldGray
 import com.mineserve.mobile.ui.theme.Indigo
@@ -359,6 +372,7 @@ fun LoadingHint(text: String? = null, modifier: Modifier = Modifier) {
 /**
  * Hero 卡片：渐变背景 + 状态行 + 紧凑指标行（TPS / 在线 / 进程内存 / 运行时长）
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun HeroBlock(
     state: ServerState,
@@ -370,47 +384,33 @@ fun HeroBlock(
      */
     maxHeapMb: Int? = null,
     onlineModeEnabled: Boolean = false,
-    /**
-     * 服务端配置文件里 `white-list` 是否为 true（PNX 对应 pnx.yml 的 `settings.allowList`）。
-     *
-     * 白名单开着时必须在概览页看得见：它决定了「谁能进服」，而玩家的反馈只会是
-     * 一句 `You are not white-listed`——服务器看起来一切正常，人却进不来。
-     */
     whitelistEnabled: Boolean = false,
     isRefreshing: Boolean = false,
     lastRefreshAtMs: Long = 0L,
     /**
      * 跳过「启动中」阶段展示（见 [com.mineserve.mobile.data.McConfig.skipStartupProgress]）。
      *
-     * true 时：不显示「正在启动服务端 · xxx」与阶段进度条，状态行直接按运行中呈现。
-     * 只影响呈现，[ServerState.startupPhase] 本身照常推进。
+     * true 时：状态行直接按运行中呈现。启动阶段进度条已拆分至独立卡片。
      */
     skipStartupProgress: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     onPlayersClick: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
-    // 外层不 clip：主题包把 hero 声明成 overflow 时，立绘要能探出卡片上下边缘。
-    // 卡片本体的圆角/裁切由内层负责，描边最后画在外层，保证探出时轮廓不断。
+    val topPadding = if (skin.assets.heroOverflow && skin.assets.heroOverflowRightRatio > 0f) 16.dp else 8.dp
+    // 外层不 clip：主题包把 hero 声明成 overflow 时，立绘要能探出卡片上、下、右边缘。
+    // 卡片本体的圆角/裁切/描边由内层负责，让探出边缘的立绘压在卡片描边之上，还原设计稿层次。
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = McSpacing.Page, vertical = 8.dp)
-            // 描边画在外层（draw modifier 在子内容之后绘制）：溢出立绘压过来时轮廓仍完整。
-            .border(1.dp, skin.ext.cardRim, McShape.Hero)
+            .padding(
+                start = McSpacing.Page,
+                end = McSpacing.Page,
+                top = topPadding,
+                bottom = 8.dp
+            )
     ) {
-        // ① 卡片本体：圆角 + 裁切 + 主题渐变兜底。
-        //
-        // 「启动中顶部缺边」的真正原因是两层叠加：
-        // 1. 主题包的 Hero 插画四角自带 ~24px 的**透明**圆角，之前只靠 `scale(1.06f)`
-        //    把透明角推出卡片外 —— 那点放大只在卡片维持插画原始比例时刚好够用；
-        //    「启动中」会把卡片撑高（多出进度条 + 两行阶段文字），Crop 重新映射后
-        //    透明角又回到卡片的圆角内侧，露出后面的页面背景，看起来就是顶部缺了一块。
-        // 2. Hero 卡没有描边时，画面上一旦有 alpha 缺口，轮廓就彻底断了。
-        // 先在卡片底层铺满主题渐变（透明像素透出的是卡片自己的底色），再靠最外层的
-        // 1dp rim 勾完整轮廓。
-        // v2：主题包给了 `assets.heroCard` 就整块换成贴图（九宫格拉伸），
-        // 没给才是渐变 —— 有贴图时插画仍可叠在上面，两者不冲突。
+        // ① 卡片本体：圆角 + 裁切 + 主题渐变/贴图 + 1dp 轮廓描边。
         val heroTile = skinTile(SkinTileSlots.HERO_CARD)
         Box(
             Modifier
@@ -425,25 +425,41 @@ fun HeroBlock(
                         )
                     }
                 )
+                .border(1.dp, skin.ext.cardRim, McShape.Hero)
         )
 
         // ② Hero 插画。两种模式二选一：
         // - crop（默认）：铺满卡片并裁切，放大 6% 把插画自带的透明圆角推出边界；
-        // - overflow：按卡片高度等比放大、靠右居中，**不裁**，立绘可以探出卡片上下边缘
-        //   （`manifest.assetsMeta.hero.scale = "overflow"`）。
+        // - overflow：按卡片尺寸等比缩放、靠右定位，**不裁**，立绘可以探出卡片上/下/右边缘，
+        //   并在窄屏/宽屏下自动保持比例不裁切、不压文字。
         val heroArt = skin.assets.hero
         if (heroArt != null) {
             if (skin.assets.heroOverflow) {
-                // 放在 matchParentSize 容器里，避免放大的立绘把卡片撑大（参与测量的子项会改尺寸）。
-                Box(Modifier.matchParentSize()) {
+                BoxWithConstraints(Modifier.matchParentSize()) {
+                    val placement = computeHeroOverflowPlacement(
+                        cardWidthDp = maxWidth.value,
+                        cardHeightDp = maxHeight.value,
+                        imageWidthPx = heroArt.width,
+                        imageHeightPx = heroArt.height,
+                        maxRightMarginDp = (McSpacing.Page - 1.dp).value,
+                        overflowScale = skin.assets.heroOverflowScale,
+                        overflowRightRatio = skin.assets.heroOverflowRightRatio,
+                        overflowTopFraction = skin.assets.heroOverflowTopFraction
+                    )
                     Image(
                         bitmap = heroArt,
                         contentDescription = null,
-                        contentScale = ContentScale.FillHeight,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight(HERO_OVERFLOW_SCALE)
-                            .aspectRatio(heroArt.width.toFloat() / heroArt.height)
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.layout { measurable, _ ->
+                            val wPx = placement.widthDp.dp.roundToPx().coerceAtLeast(1)
+                            val hPx = placement.heightDp.dp.roundToPx().coerceAtLeast(1)
+                            val placeable = measurable.measure(Constraints.fixed(wPx, hPx))
+                            layout(0, 0) {
+                                val xPx = (maxWidth.roundToPx() - wPx) + placement.offsetXdp.dp.roundToPx()
+                                val yPx = placement.offsetYdp.dp.roundToPx()
+                                placeable.placeRelative(xPx, yPx)
+                            }
+                        }
                     )
                 }
             } else {
@@ -465,6 +481,21 @@ fun HeroBlock(
                         .clip(McShape.Hero)
                         .background(Color.Black.copy(alpha = scrim.coerceIn(0f, 0.85f)))
                 )
+            } else if (skin.assets.heroOverflow) {
+                // 溢出立绘右侧常见亮白发丝/手套与白色指标文字重叠，仅在卡片内部右侧叠加轻柔深蓝渐层保证可读性。
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(McShape.Hero)
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                0.45f to Color.Transparent,
+                                0.78f to skin.ext.deep.copy(alpha = 0.24f),
+                                1f to skin.ext.deep.copy(alpha = 0.36f)
+                            )
+                        )
+                )
             }
         }
 
@@ -475,40 +506,20 @@ fun HeroBlock(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(McIcon.TouchCompact)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 状态指示点：启动中橙色，运行中亮绿，未运行半透明白。
-                    // 运行中带呼吸（透明度 1 ↔ 0.45，1s 往返）：这是**功能性**动效——
-                    // 「灯还亮着」是服务器存活的持续确认，静态圆点无法区分
-                    // 「活着」和「最后采集时刻活着」。启动中不呼吸：
-                    // 橙色由下方进度条负责交代推进状态。
-                    val pulse = rememberInfiniteTransition(label = "hero-status-pulse")
-                    val dotAlpha by pulse.animateFloat(
-                        initialValue = 1f,
-                        targetValue = 0.45f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "hero-status-pulse-alpha"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isStarting -> Color(0xFFFFA726)
-                                    state.isRunning -> MintBright.copy(
-                                        alpha = if (state.runningSinceMs > 0L) dotAlpha else 1f
-                                    )
-                                    else -> Color.White.copy(alpha = 0.5f)
-                                }
-                            )
+                    // 状态指示点：启动中橙色，运行中亮绿（就绪后呼吸），未运行半透明白。
+                    // 呼吸动画隔离在叶子组件 [HeroStatusDot] 的绘制阶段，避免整张 HeroBlock 每帧重组。
+                    HeroStatusDot(
+                        isStarting = isStarting,
+                        isRunning = state.isRunning,
+                        isReady = state.runningSinceMs > 0L
                     )
                     Spacer(Modifier.size(6.dp))
                     Text(
@@ -521,6 +532,7 @@ fun HeroBlock(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -617,56 +629,76 @@ fun HeroBlock(
                 maxMb = maxHeapMb?.toLong() ?: 0L,
                 running = state.isRunning
             )
-            // 手动刷新完成反馈：明确告诉用户「已经更新过了」，
-            // 即使各项数值本身没有变化，也不会被误认为按钮失效。
-            if (!isRefreshing && lastRefreshAtMs > 0L) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.shx_updated, formatRefreshAgo(lastRefreshAtMs)),
-                    color = Color.White.copy(alpha = 0.55f),
-                    fontSize = 9.sp
-                )
-            }
-            if (onlineModeEnabled) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    stringResource(R.string.hero_online_mode_warning),
-                    color = Color(0xFFFF8A80),
-                    fontSize = 10.sp
-                )
-            }
-            if (whitelistEnabled) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    stringResource(R.string.hero_whitelist_on),
-                    color = Color(0xFFFFD180),
-                    fontSize = 10.sp
-                )
-            }
-            // 启动中提示：适配启动耗时较长的场景
-            if (isStarting) {
-                Spacer(Modifier.height(8.dp))
-                SmoothProgressBar(
-                    progress = state.startupPhase.progress,
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFFFFC857),
-                    trackColor = Color.White.copy(alpha = 0.2f)
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    stringResource(R.string.shx_phase, startupPhaseLabel(state.startupPhase), (state.startupPhase.progress * 100).toInt()),
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 10.sp
-                )
-                Text(
-                    stringResource(R.string.shx_pipeline),
-                    color = Color.White.copy(alpha = 0.52f),
-                    fontSize = 9.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // 手动刷新完成反馈：固定预留单行高度槽位，防止刷新态切换或动态时间文本变化时
+            // 引起 Hero 卡片整体尺寸跳变或影响下方卡片位置；过长时单行自适应缩字 + 省略。
+            Spacer(Modifier.height(4.dp))
+            val showUpdated = !isRefreshing && lastRefreshAtMs > 0L
+            val updatedAlpha by animateFloatAsState(
+                targetValue = if (showUpdated) 1f else 0f,
+                animationSpec = tween(durationMillis = McMotion.DurationPress),
+                label = "hero-updated-alpha"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (lastRefreshAtMs > 0L) {
+                    AutoFitSingleLineText(
+                        text = stringResource(R.string.shx_updated, formatRefreshAgo(lastRefreshAtMs)),
+                        color = Color.White.copy(alpha = 0.62f * updatedAlpha),
+                        maxFontSize = 9.sp,
+                        minFontSize = 6.5.sp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
+    }
+}
+
+/**
+ * Hero 状态圆点：仅在服务端运行且已就绪时开启无限呼吸动画，
+ * 并通过 [drawBehind] 在绘制阶段读动画状态，彻底消除逐帧重组整张 HeroBlock。
+ */
+@Composable
+private fun HeroStatusDot(
+    isStarting: Boolean,
+    isRunning: Boolean,
+    isReady: Boolean
+) {
+    val pulsing = !isStarting && isRunning && isReady
+    val baseColor = when {
+        isStarting -> Color(0xFFFFA726)
+        isRunning -> MintBright
+        else -> Color.White.copy(alpha = 0.5f)
+    }
+    if (pulsing) {
+        val pulse = rememberInfiniteTransition(label = "hero-status-pulse")
+        val alphaState = pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.45f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "hero-status-pulse-alpha"
+        )
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .drawBehind {
+                    drawCircle(color = baseColor, alpha = alphaState.value)
+                }
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(baseColor)
+        )
     }
 }
 
@@ -677,6 +709,100 @@ fun HeroBlock(
  * 这个数值只是保证「探出可见」的最小值。
  */
 private const val HERO_OVERFLOW_SCALE = 1.12f
+
+/**
+ * Hero 溢出立绘的响应式定位结果（单位 dp）。
+ */
+internal data class HeroOverflowPlacement(
+    val widthDp: Float,
+    val heightDp: Float,
+    val offsetXdp: Float,
+    val offsetYdp: Float
+)
+
+/**
+ * 计算 Hero 溢出立绘在当前卡片宽高下的等比缩放尺寸与偏移：
+ * - 旧包未声明 `overflowScale` / `overflowRightRatio` 时保持原 `1.12f` 居中贴右逻辑；
+ * - 声明了溢出参数时按卡片高度等比放大，向上下及右侧边距内探出，并在超窄屏时按卡片宽度上限
+ *   等比收窄（不破坏纵横比、不遮挡左侧指标）。
+ */
+internal fun computeHeroOverflowPlacement(
+    cardWidthDp: Float,
+    cardHeightDp: Float,
+    imageWidthPx: Int,
+    imageHeightPx: Int,
+    maxRightMarginDp: Float,
+    overflowScale: Float,
+    overflowRightRatio: Float,
+    overflowTopFraction: Float
+): HeroOverflowPlacement {
+    val safeW = cardWidthDp.coerceAtLeast(1f)
+    val safeH = cardHeightDp.coerceAtLeast(1f)
+    val aspect = if (imageWidthPx > 0 && imageHeightPx > 0) {
+        imageWidthPx.toFloat() / imageHeightPx.toFloat()
+    } else {
+        1f
+    }
+    if (overflowScale <= 0f && overflowRightRatio <= 0f) {
+        val h = safeH * HERO_OVERFLOW_SCALE
+        val w = h * aspect
+        return HeroOverflowPlacement(
+            widthDp = w,
+            heightDp = h,
+            offsetXdp = 0f,
+            offsetYdp = -(h - safeH) / 2f
+        )
+    }
+    val targetScale = if (overflowScale > 0f) overflowScale else HERO_OVERFLOW_SCALE
+    var h = safeH * targetScale
+    var w = h * aspect
+    val maxAllowedW = safeW * 0.68f
+    if (overflowRightRatio > 0f && w > maxAllowedW) {
+        w = maxAllowedW
+        h = w / aspect
+    }
+    val rightOut = (safeW * overflowRightRatio).coerceIn(0f, maxRightMarginDp.coerceAtLeast(0f))
+    val topFrac = overflowTopFraction.coerceIn(0f, 1f)
+    val offsetY = if (h >= safeH) -(h - safeH) * topFrac else (safeH - h)
+    return HeroOverflowPlacement(
+        widthDp = w,
+        heightDp = h,
+        offsetXdp = rightOut,
+        offsetYdp = offsetY
+    )
+}
+
+/**
+ * 单行自适应文本：在固定宽度内从 [maxFontSize] 起步，溢出时自动缩小字号至 [minFontSize]，
+ * 保证动态文案不撑宽、不换行、不改变父容器尺寸。
+ */
+@Composable
+private fun AutoFitSingleLineText(
+    text: String,
+    color: Color,
+    maxFontSize: TextUnit,
+    minFontSize: TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight = FontWeight.Normal
+) {
+    var fontSize by remember(text, maxFontSize) { mutableStateOf(maxFontSize) }
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && fontSize.value > minFontSize.value) {
+                val next = (fontSize.value - 0.5f).coerceAtLeast(minFontSize.value).sp
+                if (next != fontSize) fontSize = next
+            }
+        }
+    )
+}
 
 /**
  * Hero 卡片里的内存水平进度条。
@@ -738,7 +864,11 @@ private fun HeroMeterBar(label: String, ratio: Float, valueText: String) {
             Text(
                 label,
                 color = hero.heroOnDim,
-                fontSize = 9.sp
+                fontSize = 9.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 88.dp)
             )
             Spacer(Modifier.width(8.dp))
             // 进度条占据剩余空间，右端留给数值文本。
@@ -766,7 +896,9 @@ private fun HeroMeterBar(label: String, ratio: Float, valueText: String) {
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 style = TextStyle(fontFeatureSettings = "tnum"),
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -790,13 +922,17 @@ private fun HeroStat(value: String, label: String, modifier: Modifier = Modifier
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             style = TextStyle(fontFeatureSettings = "tnum"),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             label,
             color = hero.heroOnDim,
             fontSize = 9.5.sp,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -846,7 +982,10 @@ private fun HeroPlayerActionStat(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 style = TextStyle(fontFeatureSettings = "tnum"),
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             Icon(
                 imageVector = Icons.Outlined.People,
@@ -921,7 +1060,7 @@ fun installStepLabel(step: InstallStep): String = when (step) {
 
 /** 启动阶段枚举的本地化文案（枚举本身只带进度，不带可直接展示的中文）。 */
 @Composable
-private fun startupPhaseLabel(phase: StartupPhase): String = when (phase) {
+fun startupPhaseLabel(phase: StartupPhase): String = when (phase) {
     StartupPhase.Idle -> stringResource(R.string.shx_phase_idle)
     StartupPhase.PreparingEnvironment -> stringResource(R.string.shx_phase_env)
     StartupPhase.StartingJava -> stringResource(R.string.shx_phase_java)
@@ -931,6 +1070,260 @@ private fun startupPhaseLabel(phase: StartupPhase): String = when (phase) {
     StartupPhase.CreatingWorld -> stringResource(R.string.shx_phase_world)
     StartupPhase.Ready -> stringResource(R.string.shx_phase_ready)
     StartupPhase.Failed -> stringResource(R.string.shx_phase_failed)
+}
+
+/**
+ * 通用浅色调分组卡片容器：与 [McCard] 共享同一套圆角（[McShape.Card]）、
+ * 外边距（[McSpacing.Page]）、皮肤包贴图与毛玻璃规则，但不强制渲染单行标题，
+ * 适合「图标徽章 + 状态胶囊页眉」或「分组列表项 + 内部分割线」场景。
+ */
+@Composable
+fun TonalSurfaceCard(
+    modifier: Modifier = Modifier,
+    horizontalPadding: androidx.compose.ui.unit.Dp = McSpacing.Page,
+    verticalPadding: androidx.compose.ui.unit.Dp = McSpacing.CardGap,
+    contentPadding: PaddingValues = PaddingValues(McSpacing.CardInner),
+    animateSize: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val skin = LocalSkin.current
+    val glass = LocalGlassEnabled.current
+    val hasTile = skinTile(SkinTileSlots.CARD) != null
+    // 关闭毛玻璃时始终恢复普通实色卡片样式；开启时先绘出真实模糊底图，再叠主题贴图/半透明玻璃层。
+    val cardColor = skin.ext.glassTop
+    // Android 9（API 28）及以下圆角卡片硬件阴影开销较高，且卡片本身已有 1dp cardRim 描边，
+    // 低版本、毛玻璃以及使用自定义贴图（containerColor = Transparent）时统一免除阴影，
+    // 防止 Material3 Surface 在透明底上绘出一圈灰色九宫格阴影边。
+    val elevationDp = if (glass || hasTile || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding)
+            .frostedGlass(
+                shape = McShape.Card,
+                enabled = glass,
+                tint = if (hasTile) {
+                    if (skin.assets.background != null) Color.Transparent
+                    else skin.ext.glassTop.copy(alpha = 0.28f)
+                } else null,
+                withRim = !hasTile
+            )
+            .then(
+                if (!glass && hasTile) Modifier.background(cardColor, McShape.Card)
+                else Modifier
+            )
+            .skinTileOverlay(SkinTileSlots.CARD, McShape.Card),
+        shape = McShape.Card,
+        colors = CardDefaults.cardColors(
+            containerColor = if (glass || hasTile) Color.Transparent else cardColor
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = elevationDp),
+        border = BorderStroke(
+            1.dp,
+            if (glass || hasTile) Color.Transparent else skin.ext.cardRim
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .then(if (glass && !hasTile) Modifier.graphicsLayer() else Modifier)
+                .then(
+                    if (animateSize) {
+                        Modifier.animateContentSize(
+                            animationSpec = tween(
+                                durationMillis = McMotion.DurationMedium,
+                                easing = McMotion.StandardEasing
+                            )
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(contentPadding),
+            content = content
+        )
+    }
+}
+
+/** 领衔轻色调图标徽章（圆角方底 + 居中线性图标）。 */
+@Composable
+fun IconBadge(
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 30.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 16.dp,
+    cornerRadius: androidx.compose.ui.unit.Dp = 10.dp
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(containerColor),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/** 带语义状态圆点的胶囊标签；[pulsing] 为真时圆点做轻量呼吸提示（活跃/安装中任务）。 */
+@Composable
+fun StatusDotPill(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    showDot: Boolean = true,
+    pulsing: Boolean = false
+) {
+    Row(
+        modifier = modifier
+            .skinSurface(SkinTileSlots.CHIP, color.copy(alpha = 0.12f), McShape.Circle)
+            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (showDot) {
+            if (pulsing) {
+                val pulse = rememberInfiniteTransition(label = "status-dot-pulse")
+                val alphaState = pulse.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0.35f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "status-dot-alpha"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .drawBehind {
+                            drawCircle(color = color, alpha = alphaState.value)
+                        }
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                )
+            }
+        }
+        Text(
+            text = text,
+            color = color,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * 二级页紧凑页头：左侧让出 McApp 悬浮返回键（8 + 40 + 10 = 58dp），
+ * 展示页面主标题、副标题与右侧状态胶囊/快捷动作。
+ */
+@Composable
+fun SubPageTopHeader(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    statusBarPadding: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (statusBarPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(start = 58.dp, end = McSpacing.Page, top = 6.dp, bottom = 6.dp)
+            .heightIn(min = 40.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 10.5.sp,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(McSpacing.Row))
+            trailing()
+        }
+    }
+}
+
+/** 卡片统一页眉：领衔轻色调图标徽章 + 标题 + 右侧状态胶囊或动作按钮。 */
+@Composable
+fun CardHeaderRow(
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconBadge(icon = icon, containerColor = iconBg, contentColor = iconTint)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(McSpacing.Row))
+            trailing()
+        }
+    }
+}
+
+/**
+ * 暗色等宽代码/日志容器：复用 [DarkTerminalPalette] 保证浅色与深色主题下的高对比度，
+ * 用于穿透日志预览、应用崩溃堆栈等需要稳定阅读等宽字符的场景。
+ */
+@Composable
+fun MonospaceCodeWell(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(McShape.Row)
+            .background(DarkTerminalPalette.bar)
+            .border(1.dp, DarkTerminalPalette.line.copy(alpha = 0.55f), McShape.Row)
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        content = content
+    )
 }
 
 /**
@@ -944,6 +1337,36 @@ private fun startupPhaseLabel(phase: StartupPhase): String = when (phase) {
  * 做「表头固定 + 列表占满剩余高度」的列表面板布局（玩家页在线列表、世界页世界列表
  * 的懒加载改造就靠它）。所有既有调用点都是尾随 lambda 写法，签名变化对它们零影响。
  */
+/**
+ * 卡片及卡片内折叠区的统一显隐动画：
+ * 以 [McMotion.DurationMedium] + [McMotion.StandardEasing] 同步插值高度与透明度，
+ * 让下方卡片跟随平滑滑动，避免瞬间跳动。
+ */
+@Composable
+fun AnimatedCardVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable AnimatedVisibilityScope.() -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(
+            animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = McMotion.StandardEasing)
+        ) + expandVertically(
+            animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = McMotion.StandardEasing),
+            expandFrom = Alignment.Top
+        ),
+        exit = fadeOut(
+            animationSpec = tween(durationMillis = McMotion.DurationPress, easing = McMotion.StandardEasing)
+        ) + shrinkVertically(
+            animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = McMotion.StandardEasing),
+            shrinkTowards = Alignment.Top
+        ),
+        content = content
+    )
+}
+
 @Composable
 fun McCard(
     title: String,
@@ -952,6 +1375,7 @@ fun McCard(
     compact: Boolean = false,
     collapsible: Boolean = false,
     initiallyExpanded: Boolean = true,
+    animateSize: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     // 折叠状态由卡片自己持有：标题行整体可点，右侧箭头只做视觉指示。
@@ -967,11 +1391,11 @@ fun McCard(
     // 贴图优先级高于毛玻璃：作者既然画了整张卡，再叠一层模糊会把他画的细节糊掉。
     val tileSlot = if (compact) SkinTileSlots.CARD_COMPACT else SkinTileSlots.CARD
     val hasTile = skinTile(tileSlot) != null
-    val cardColor = if (skin.assets.background != null) {
-        skin.ext.glassTop.copy(alpha = skin.metrics.glassAlpha.coerceIn(0.7f, 1f))
-    } else {
-        skin.ext.glassTop
-    }
+    // 关闭毛玻璃时恢复普通实色卡片样式，不残留半透明雾化。
+    // 使用自定义贴图时 containerColor = Transparent，必须与毛玻璃一样免除阴影，
+    // 否则 Material3 Surface 会透过贴图在圆角边界画出约 19dp 宽的灰色硬件阴影框。
+    val cardColor = skin.ext.glassTop
+    val elevationDp = if (glass || hasTile || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -979,24 +1403,51 @@ fun McCard(
                 horizontal = McSpacing.Page,
                 vertical = if (compact) McSpacing.CardGapCompact else McSpacing.CardGap
             )
-            // 毛玻璃：模糊背景 + 薄雾 + 高光边；关闭时不加任何绘制节点。
-            .frostedGlass(McShape.Card, glass && !hasTile)
+            // 毛玻璃：开启时始终绘制模糊背景（有贴图时由贴图负责透白柔光与描边，关闭时回退实色底再叠贴图）。
+            .frostedGlass(
+                shape = McShape.Card,
+                enabled = glass,
+                tint = if (hasTile) {
+                    if (skin.assets.background != null) Color.Transparent
+                    else skin.ext.glassTop.copy(alpha = 0.28f)
+                } else null,
+                withRim = !hasTile
+            )
+            .then(
+                if (!glass && hasTile) Modifier.background(cardColor, McShape.Card)
+                else Modifier
+            )
             .skinTileOverlay(tileSlot, McShape.Card),
         shape = McShape.Card,
         colors = CardDefaults.cardColors(
             containerColor = if (glass || hasTile) Color.Transparent else cardColor
         ),
-        // 毛玻璃靠描边勾出轮廓，投影会给半透明面加一圈脏边，所以开着时不开投影。
-        elevation = CardDefaults.cardElevation(defaultElevation = if (glass) 0.dp else 1.dp),
+        // 毛玻璃靠描边勾出轮廓，投影会给半透明面加一圈脏边，所以开着时不开投影；
+        // Android 9 及以下同样免除硬件阴影，靠 1dp 描边勾轮廓以提升列表滚动帧率。
+        elevation = CardDefaults.cardElevation(defaultElevation = elevationDp),
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
             if (glass || hasTile) Color.Transparent else skin.ext.cardRim
         )
     ) {
         Column(
-            Modifier.padding(
-                if (compact) McSpacing.CardInnerCompact else McSpacing.CardInner
-            )
+            Modifier
+                .then(if (glass && !hasTile) Modifier.graphicsLayer() else Modifier)
+                .then(
+                    if (animateSize && !collapsible) {
+                        Modifier.animateContentSize(
+                            animationSpec = tween(
+                                durationMillis = McMotion.DurationMedium,
+                                easing = McMotion.StandardEasing
+                            )
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(
+                    if (compact) McSpacing.CardInnerCompact else McSpacing.CardInner
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -1037,8 +1488,18 @@ fun McCard(
             }
             AnimatedVisibility(
                 visible = !collapsible || expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = McMotion.StandardEasing),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = McMotion.StandardEasing)
+                ),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = McMotion.StandardEasing),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = McMotion.DurationPress, easing = McMotion.StandardEasing)
+                )
             ) {
                 Column {
                     Spacer(
@@ -1117,6 +1578,7 @@ fun ProgressTrack(percent: Int) {
             .clip(RoundedCornerShape(8.dp))
             .background(FieldGray)
     ) {
+        val skinExt = LocalSkin.current.ext
         Box(
             modifier = Modifier
                 .fillMaxWidth(animated)
@@ -1124,7 +1586,7 @@ fun ProgressTrack(percent: Int) {
                 .clip(RoundedCornerShape(8.dp))
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(Indigo, Color(0xFF6E7FD6))
+                        colors = listOf(Indigo, skinExt.pillEnd)
                     )
                 )
         )
@@ -1425,8 +1887,14 @@ fun AddressCopyRow(
     icon: ImageVector = Icons.Outlined.Public,
     accent: Color = Indigo,
     containerColor: Color = FieldBg,
-    borderColor: Color? = null
+    borderColor: Color? = null,
+    onRefresh: (() -> Unit)? = null,
+    refreshContentDescription: String? = null
 ) {
+    val haptic = rememberTickHaptic()
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1436,7 +1904,7 @@ fun AddressCopyRow(
                 if (borderColor != null) Modifier.border(1.dp, borderColor, McShape.Row)
                 else Modifier
             )
-            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(McIcon.Action))
@@ -1446,21 +1914,52 @@ fun AddressCopyRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 value,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (value.isNotBlank()) {
-            IconButton(onClick = onCopy, modifier = Modifier.size(McIcon.Touch)) {
+        if (onRefresh != null) {
+            IconButton(
+                onClick = { haptic(); onRefresh() },
+                modifier = Modifier.size(McIcon.TouchCompact)
+            ) {
                 Icon(
-                    Icons.Outlined.ContentCopy,
-                    contentDescription = stringResource(R.string.s388),
+                    Icons.Outlined.Refresh,
+                    contentDescription = refreshContentDescription,
                     tint = accent,
-                    modifier = Modifier.size(McIcon.Item)
+                    modifier = Modifier.size(McIcon.Action)
                 )
+            }
+        }
+        if (value.isNotBlank()) {
+            IconButton(
+                onClick = {
+                    haptic()
+                    onCopy()
+                    copied = true
+                    scope.launch {
+                        delay(1500)
+                        copied = false
+                    }
+                },
+                modifier = Modifier.size(McIcon.Touch)
+            ) {
+                Crossfade(
+                    targetState = copied,
+                    animationSpec = tween(durationMillis = McMotion.DurationPress),
+                    label = "copy-check"
+                ) { isCopied ->
+                    Icon(
+                        if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.s388),
+                        tint = if (isCopied) Mint else accent,
+                        modifier = Modifier.size(McIcon.Item)
+                    )
+                }
             }
         }
     }
@@ -1703,32 +2202,63 @@ fun RuntimeGroupHeader(
     note: String,
     expanded: Boolean,
     enabled: Boolean = true,
+    badge: String? = null,
+    badgeAccent: Boolean = false,
     onToggle: () -> Unit
 ) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "runtime-group-chevron"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(McShape.Row)
             .clickable(enabled = enabled) { onToggle() }
-            .padding(top = 8.dp, start = 4.dp, end = 4.dp, bottom = 2.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = Indigo,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(note, color = Muted, fontSize = 10.sp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!badge.isNullOrBlank()) {
+                    val bg = if (badgeAccent) MintSoft else IndigoSoft
+                    val fg = if (badgeAccent) Mint else Indigo
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(bg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            badge,
+                            color = fg,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(note, color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
         }
+        Spacer(Modifier.width(8.dp))
         Icon(
-            // 展开时朝上、折叠时朝下：箭头指向「点下去会发生什么」的相反方向是常态，
-            // 但这里用「当前状态」语义更直观 —— 朝下代表内容被收起。
-            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            imageVector = Icons.Outlined.ExpandMore,
             contentDescription = null,
-            tint = Indigo,
-            modifier = Modifier.size(McIcon.Item)
+            tint = if (expanded) Indigo else Muted,
+            modifier = Modifier
+                .size(McIcon.Item)
+                .graphicsLayer { rotationZ = chevronRotation }
         )
     }
 }
@@ -1747,6 +2277,7 @@ fun RuntimeGroupHeader(
  * @param options 分段文案（等宽排布，调用方自行带上数量等后缀）
  * @param selectedIndex 当前选中项下标，越界时按 0 处理
  * @param enabled 为假时整条置灰且不响应点击
+ * @param dots 可选每段左侧语义状态点颜色（仅未选中时显示，避免抢走选中文本对比度）
  */
 @Composable
 fun SegmentedTabs(
@@ -1754,14 +2285,16 @@ fun SegmentedTabs(
     selectedIndex: Int,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    dots: List<Color?> = emptyList(),
     onSelect: (Int) -> Unit
 ) {
     if (options.isEmpty()) return
     val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
+    val haptic = rememberTickHaptic()
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(38.dp)
             // 贴图只铺轨道；滑块仍是纯色，否则两段一模一样就看不出选中了。
             .skinSurface(SkinTileSlots.CHIP, FieldGray, McShape.Chip)
             .alpha(if (enabled) 1f else 0.5f)
@@ -1769,7 +2302,7 @@ fun SegmentedTabs(
         val segmentWidth = maxWidth / options.size
         val highlightOffset by animateDpAsState(
             targetValue = segmentWidth * safeIndex,
-            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
             label = "segmented-tabs-highlight"
         )
         // 高亮块：留 3dp 内边距，所以圆角比轨道小 3dp，视觉上正好同心
@@ -1779,24 +2312,39 @@ fun SegmentedTabs(
                 .width(segmentWidth)
                 .fillMaxHeight()
                 .padding(3.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(13.dp))
                 .background(Indigo)
         )
         Row(Modifier.fillMaxSize()) {
             options.forEachIndexed { index, label ->
                 val isSelected = index == safeIndex
-                Box(
+                val dotColor = if (!isSelected) dots.getOrNull(index) else null
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(enabled = enabled) { onSelect(index) },
-                    contentAlignment = Alignment.Center
+                        .clickable(enabled = enabled) {
+                            if (!isSelected) haptic()
+                            onSelect(index)
+                        }
+                        .padding(horizontal = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
+                    if (dotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                     Text(
                         label,
-                        color = if (isSelected) Color.White else Muted,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else Muted,
+                        fontSize = if (options.size >= 5) 11.sp else 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1878,62 +2426,73 @@ fun RuntimeVersionRow(
     statusColor: Color = Muted,
     selected: Boolean,
     busy: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(11.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(McShape.Row)
-            .background(if (selected) Mint.copy(alpha = 0.12f) else Color.Transparent)
-            .border(
-                width = if (selected) 1.5.dp else 0.dp,
-                color = if (selected) Mint else Color.Transparent,
-                shape = McShape.Row
+            .alpha(if (enabled) 1f else 0.52f)
+            .clip(shape)
+            .background(if (selected) MintSoft else FieldBg)
+            .then(
+                if (selected) Modifier.border(1.2.dp, Mint, shape)
+                else Modifier
             )
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .then(
+                    if (selected) Modifier.background(Mint)
+                    else Modifier.border(1.5.dp, Muted.copy(alpha = 0.65f), CircleShape)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondary,
+                    modifier = Modifier.size(11.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 label,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) Mint else Color.Unspecified
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (selected) Mint else MaterialTheme.colorScheme.onSurface,
+                style = TextStyle(fontFeatureSettings = "tnum")
             )
             note?.let {
-                Text(it, color = Muted, fontSize = 10.sp)
+                Spacer(Modifier.height(1.dp))
+                Text(it, color = Muted, fontSize = 10.sp, lineHeight = 13.sp)
             }
         }
+        Spacer(Modifier.width(8.dp))
         if (busy) {
             CircularProgressIndicator(modifier = Modifier.size(McIcon.Inline), strokeWidth = 2.dp, color = Indigo)
         } else {
             status?.let {
-                Text(it, color = statusColor, fontSize = 11.sp)
+                Text(
+                    it,
+                    color = if (selected) Mint else statusColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                )
             }
         }
     }
 }
 
-/**
- * Java 运行环境分组列表：三个来源各一段（分组标题 + 组内纯版本号）。
- *
- * @param selected 当前选中项，选中态由 [JavaRuntime]（来源 + 版本）决定，
- *   两套 JDK 的版本号完全重合，只比版本号会串台。
- * @param enabled 为假时不响应点击（安装中 / 服务器运行中）。
- * @param inFlight 正在安装的那一项，只在该行显示进度圈。
- * @param expandedVendors 当前展开的来源集合。**默认空集（全部折叠）**：
- *   三个来源共 11 条版本行，全展开会把「卸载 / 重装 / 安装」三键顶出屏幕，
- *   而这三个按钮才是本板块的主要操作。展开状态由调用方持有，
- *   因为它是界面状态，不该由数据层或 ViewModel 承担。
- * @param onToggleVendor 点击分组标题时切换该来源的展开状态。
- * @param prootDistro PRoot 分类当前选中的发行版。PRoot 分类**必须**按它过滤版本：
- *   `JavaVendor.Proot.versions` 是所有发行版的并集（8/11/17/21），但单个发行版
- *   只提供其中一部分（focal 无 21、jammy 无 8）。若照并集全列出来，
- *   用户会看到 "Java 21" 可点、点了却装不上，属于「列表里出现装不上的项」。
- * @param onDistroChange 切换 PRoot 发行版。必须在**同一次**写入里同时调整版本：
- *   两个发行版的可用版本不同，沿用旧版本会写出装不上的组合。
- */
 @Composable
 fun JavaRuntimeGroupList(
     installed: Set<JavaRuntime>,
@@ -1946,64 +2505,75 @@ fun JavaRuntimeGroupList(
     prootDistro: ProotDistro = ProotDistro.Default,
     onDistroChange: (ProotDistro) -> Unit = {}
 ) {
-    JavaVendor.entries.forEach { vendor ->
-        val expanded = vendor in expandedVendors
-        // 折叠时把「已选哪一份」写进说明行：三个分组默认全折叠，而下面的
-        // 「卸载 / 重装 / 安装」三键作用于当前选中项 —— 不标出来的话，
-        // 用户在折叠状态下根本看不出这三个按钮会作用到哪一份 Java 上。
-        // 展开时不需要：选中的那一行有 Mint 高亮边框，已经足够显眼。
-        val note = buildString {
-            append(stringResource(vendor.groupNoteRes()))
-            if (!expanded && selected.vendor == vendor) {
-                append(" · ")
-                append(stringResource(R.string.java_group_selected, selected.version.displayName))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        JavaVendor.entries.forEach { vendor ->
+            val expanded = vendor in expandedVendors
+            val hasSelected = selected.vendor == vendor
+            val badgeText = when {
+                hasSelected -> stringResource(R.string.java_group_selected, selected.version.displayName)
+                vendor == JavaVendor.Fcl -> "17 / 21 / 25"
+                vendor == JavaVendor.Proot -> "Ubuntu 20.04 / 22.04"
+                else -> "11 / 17 / 21 / 25"
             }
-        }
-        RuntimeGroupHeader(
-            title = stringResource(vendor.groupTitleRes()),
-            note = note,
-            expanded = expanded,
-            onToggle = { onToggleVendor(vendor) }
-        )
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn(tween(160)) + expandVertically(tween(220)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
-        ) {
-            Column {
-                if (vendor == JavaVendor.Proot) {
-                    // 发行版切换放在版本行之前：它决定下面能列出哪些版本，
-                    // 顺序反了会让人以为「换了发行版版本却没变」是 bug。
-                    Spacer(Modifier.height(6.dp))
-                    ProotDistroPillSwitcher(
-                        selected = prootDistro,
-                        enabled = enabled,
-                        onSelect = onDistroChange
+            val boxShape = McShape.Row
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(boxShape)
+                    .background(if (expanded) MaterialTheme.colorScheme.surface else FieldBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (expanded) Indigo.copy(alpha = 0.28f) else Line,
+                        shape = boxShape
                     )
-                    Spacer(Modifier.height(2.dp))
-                }
-                // PRoot 列全部候选版本（并集），其中当前发行版不提供的置灰 ——
-                // 只看并集会让用户点到一个装不上的版本；只列可用版本又会让用户
-                // 以为应用漏了某个版本。置灰同时满足「看得到」与「点不动」。
-                val versions = vendor.versions
-                versions.forEach { version ->
-                    val runtime = JavaRuntime(vendor, version)
-                    val isInstalled = runtime in installed
-                    val unavailable = vendor == JavaVendor.Proot &&
-                        version !in prootDistro.availableJavaVersions
-                    RuntimeVersionRow(
-                        label = version.displayName,
-                        note = javaVersionNoteRes(vendor, version)?.let { stringResource(it) },
-                        status = when {
-                            unavailable -> stringResource(R.string.java_note_proot_unavailable)
-                            isInstalled -> stringResource(R.string.dash_java_installed)
-                            else -> stringResource(R.string.env_java_not_installed)
-                        },
-                        statusColor = if (isInstalled && !unavailable) Mint else Muted,
-                        selected = runtime == selected,
-                        busy = runtime == inFlight,
-                        onClick = { if (enabled && !unavailable) onSelect(runtime) }
-                    )
+            ) {
+                RuntimeGroupHeader(
+                    title = stringResource(vendor.groupTitleRes()),
+                    note = stringResource(vendor.groupNoteRes()),
+                    expanded = expanded,
+                    badge = badgeText,
+                    badgeAccent = hasSelected,
+                    onToggle = { onToggleVendor(vendor) }
+                )
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = fadeIn(tween(160)) + expandVertically(tween(McMotion.DurationMedium)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (vendor == JavaVendor.Proot) {
+                            ProotDistroPillSwitcher(
+                                selected = prootDistro,
+                                enabled = enabled,
+                                onSelect = onDistroChange
+                            )
+                            Spacer(Modifier.height(2.dp))
+                        }
+                        val versions = vendor.versions
+                        versions.forEach { version ->
+                            val runtime = JavaRuntime(vendor, version)
+                            val isInstalled = runtime in installed
+                            val unavailable = vendor == JavaVendor.Proot &&
+                                version !in prootDistro.availableJavaVersions
+                            RuntimeVersionRow(
+                                label = version.displayName,
+                                note = javaVersionNoteRes(vendor, version)?.let { stringResource(it) },
+                                status = when {
+                                    unavailable -> stringResource(R.string.java_note_proot_unavailable)
+                                    isInstalled -> stringResource(R.string.dash_java_installed)
+                                    else -> stringResource(R.string.env_java_not_installed)
+                                },
+                                statusColor = if (isInstalled && !unavailable) Mint else Muted,
+                                selected = runtime == selected,
+                                busy = runtime == inFlight,
+                                enabled = !unavailable,
+                                onClick = { if (enabled && !unavailable) onSelect(runtime) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2020,6 +2590,68 @@ fun JavaRuntimeGroupList(
  * `colorScheme.background`。不统一改掉，就会出现「有的页面有背景、有的没有」——
  * 有背景的那几个恰好是没用 Scaffold 的页面。
  */
+/**
+ * 统一外观卡片容器：供网格入口卡、列表项卡、自定义点击卡等直接使用，自动响应
+ * 「卡片毛玻璃开关」「主题包贴图」与「关闭时恢复普通实色卡片样式」，避免部分页面出现
+ * 毛玻璃不生效或描边不一致的割裂。
+ */
+@Composable
+fun McSurfaceCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = McShape.Card,
+    onClick: (() -> Unit)? = null,
+    border: BorderStroke? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val skin = LocalSkin.current
+    val glass = LocalGlassEnabled.current
+    val hasTile = skinTile(SkinTileSlots.CARD) != null
+    val elevationDp = if (glass || hasTile || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
+    val resolvedBorder = border ?: BorderStroke(
+        1.dp,
+        if (glass || hasTile) Color.Transparent else skin.ext.cardRim
+    )
+    val baseMod = modifier
+        .frostedGlass(
+            shape = shape,
+            enabled = glass,
+            tint = if (hasTile) {
+                if (skin.assets.background != null) Color.Transparent
+                else skin.ext.glassTop.copy(alpha = 0.28f)
+            } else null,
+            withRim = !hasTile && border == null
+        )
+        .then(
+            if (!glass && hasTile) Modifier.background(skin.ext.glassTop, shape)
+            else Modifier
+        )
+        .skinTileOverlay(SkinTileSlots.CARD, shape)
+    val colors = CardDefaults.cardColors(
+        containerColor = if (glass || hasTile) Color.Transparent else skin.ext.glassTop
+    )
+    val elevation = CardDefaults.cardElevation(defaultElevation = elevationDp)
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = baseMod,
+            shape = shape,
+            colors = colors,
+            elevation = elevation,
+            border = resolvedBorder,
+            content = content
+        )
+    } else {
+        Card(
+            modifier = baseMod,
+            shape = shape,
+            colors = colors,
+            elevation = elevation,
+            border = resolvedBorder,
+            content = content
+        )
+    }
+}
+
 @Composable
 fun pageSurface(): Color {
     val skin = LocalSkin.current

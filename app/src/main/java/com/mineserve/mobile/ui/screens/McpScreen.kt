@@ -106,7 +106,15 @@ fun McpScreen(vm: McViewModel, onBack: () -> Unit) {
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Minexa MCP", text))
+        val clip = ClipData.newPlainText("Minexa MCP", text).apply {
+            // Android 13–17：MCP 配置/令牌属敏感内容，在系统剪贴板预览浮层中隐藏明文
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                description.extras = android.os.PersistableBundle().apply {
+                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        runCatching { cm.setPrimaryClip(clip) }
         Toast.makeText(context, R.string.mcp_copied, Toast.LENGTH_SHORT).show()
     }
 

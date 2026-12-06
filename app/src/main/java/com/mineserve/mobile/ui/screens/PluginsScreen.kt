@@ -7,6 +7,7 @@ import com.mineserve.mobile.R
 
 import android.content.Intent
 import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +100,7 @@ import com.mineserve.mobile.data.ServerCore
 import com.mineserve.mobile.server.PluginManager
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.EmptyHint
+import com.mineserve.mobile.ui.AnimatedCardVisibility
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
@@ -311,34 +318,39 @@ fun PluginsScreen(vm: McViewModel) {
         // 嵌套在外层 McApp Scaffold 内：insets 已由外层消费，这里不再重复应用，避免顶部空白/白色遮挡
         contentWindowInsets = WindowInsets(0.dp)
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .padding(padding),
+            contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             if (isPowerNukkitX) {
-                Text(
-                    stringResource(R.string.pl_pnx_mods_hint),
-                    color = Coral,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
+                item(key = "pnx_hint", contentType = "hint") {
+                    Text(
+                        stringResource(R.string.pl_pnx_mods_hint),
+                        color = Coral,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
             }
             // reserveBackSlot：本页没有 BackBar（也没有其它返回入口），
             // 顶部让出悬浮返回键的安全间距
-            HeaderBlock(
-                // 同一个页面装四类内容，标题必须跟着核心能力走：
-                // 对一个只能装数据包的核心喊「插件管理」只会让人以为功能坏了。
-                eyebrow = stringResource(
-                    if (coreType.supportsPlugins || coreType.supportsMods) R.string.eyebrow_plugins
-                    else R.string.eyebrow_content
-                ),
-                title = stringResource(R.string.plx_title),
-                reserveBackSlot = true
-            )
+            item(key = "header", contentType = "header") {
+                HeaderBlock(
+                    // 同一个页面装四类内容，标题必须跟着核心能力走：
+                    // 对一个只能装数据包的核心喊「插件管理」只会让人以为功能坏了。
+                    eyebrow = stringResource(
+                        if (coreType.supportsPlugins || coreType.supportsMods) R.string.eyebrow_plugins
+                        else R.string.eyebrow_content
+                    ),
+                    title = stringResource(R.string.plx_title),
+                    reserveBackSlot = true
+                )
+            }
 
             // ── 当前核心状态卡片 ──
+            item(key = "core_status", contentType = "core_status") {
             McCard(
                 title = stringResource(R.string.s751),
                 trailing = {
@@ -418,195 +430,217 @@ fun PluginsScreen(vm: McViewModel) {
                     }
                 }
             }
+            }
 
             // ── 资源类型切换（按核心兼容性屏蔽不支持的分类） ──
-            if (availableTypes.isEmpty()) {
-                Text(
-                    stringResource(R.string.s758, coreType.displayName),
-                    color = Coral,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp)
-                )
-            } else {
-                val types = availableTypes
-                SegmentedTabs(
-                    options = types.map { stringResource(it.labelRes) },
-                    selectedIndex = types.indexOf(resourceType),
-                    modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp),
-                    onSelect = { index -> types.getOrNull(index)?.let { resourceType = it } }
-                )
-            }
-
-            // ── 标签切换栏（仅插件分类显示） ──
-            if (resourceType == ResourceType.Plugin) {
-            val tabs = PluginTab.values()
-            SegmentedTabs(
-                options = tabs.map { tab ->
-                    val count = if (tab == PluginTab.Installed) installedPlugins.size else 0
-                    if (count > 0) "${stringResource(tab.labelRes)} $count" else stringResource(tab.labelRes)
-                },
-                selectedIndex = tabs.indexOf(activeTab),
-                modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp),
-                onSelect = { index -> tabs.getOrNull(index)?.let { activeTab = it } }
-            )
-            }
-
-            // ── 内容区（插件 / 模组 / 数据包 / 资源包 四路分流） ──
-            if (resourceType == ResourceType.DataPack) {
-                JavaDataPackTab(vm)
-            } else if (resourceType == ResourceType.ResourcePack) {
-                JavaResourcePackTab(vm)
-            } else if (resourceType == ResourceType.Plugin) {
-            // 已装/上传两个 Tab 直接切换（2026-11-18 按用户要求移除交叉淡入）
-                when (activeTab) {
-                PluginTab.Installed -> InstalledTab(
-                    installed = installedPlugins,
-                    conflicts = pluginConflicts,
-                    activeCoreExists = activeCore != null,
-                    serverRunning = isServerRunning,
-                    onToggle = { vm.togglePluginEnabled(it.fileName) },
-                    onDelete = { pendingDelete = it },
-                    onShowDetail = { detailPlugin = it }
-                )
-
-                PluginTab.Upload -> UploadTab(
-                    activeCoreExists = activeCore != null,
-                    customUrlProgress = vm.customUrlDownloadProgress(),
-                    onPickFile = { uri -> vm.installPluginFromUri(uri) },
-                    onInstallFromUrl = { url, name -> vm.installPluginFromUrl(url, name) },
-                    onGotoInstalled = { activeTab = PluginTab.Installed }
-                )
-                }
-            } else {
-                ModsTab(
-                    mods = mods,
-                    curatedMods = vm.curatedMods,
-                    activeCoreExists = activeCore != null,
-                    coreType = coreType,
-                    currentServerVersion = activeCore?.version ?: config.mcVersion,
-                    serverRunning = isServerRunning,
-                    modrinthResults = modrinthResults,
-                    modrinthLoaders = modrinthLoaders,
-                    modrinthGameVersions = modrinthGameVersions,
-                    selectedModVersion = selectedModVersion,
-                    onSetModVersion = { vm.setSelectedModVersion(it) },
-                    onToggle = { vm.toggleModEnabled(it) },
-                    onDelete = { pendingModDelete = it },
-                    onUpload = { uri -> vm.installModFromUri(uri) },
-                    onInstallCurated = { vm.installCuratedMod(it) },
-                    onSearchModrinth = { query, loaders, sort, version ->
-                        vm.searchModrinthMods(query, loaders, sort, version)
-                    },
-                    onInstallModrinth = { hit, version -> vm.installModrinthMod(hit, version) },
-                    onLoadMoreModrinth = { vm.loadMoreModrinthMods() },
-                    isLoadingMore = isLoadingMoreMods
-                )
-            }
-
-            // ── 插件页 Modrinth 资源检索（与模组页布局统一） ──
-            if (resourceType == ResourceType.Plugin) {
-                PluginModrinthCard(
-                    results = pluginModrinthResults,
-                    loaders = pluginModrinthLoaders,
-                    gameVersions = modrinthGameVersions,
-                    selectedVersion = selectedPluginVersion,
-                    currentServerVersion = activeCore?.version ?: config.mcVersion,
-                    onSetVersion = { vm.setSelectedPluginVersion(it) },
-                    onSearch = { query, loaders, sort, version ->
-                        vm.searchModrinthPlugin(query, loaders, sort, version)
-                    },
-                    onInstall = { hit, version -> vm.installModrinthPlugin(hit, version) },
-                    onLoadMore = { vm.loadMoreModrinthPlugin() },
-                    isLoadingMore = isLoadingMorePlugins
-                )
-            }
-
-            // ── 底部工具区（只对插件/模组有意义：数据包/资源包不支持热重载） ──
-            if (resourceType.hasSubTabs) {
-            McCard(title = stringResource(R.string.s759)) {
-                Text(
-                    if (isServerRunning)
-                        stringResource(R.string.s760)
-                    else
-                        stringResource(R.string.s761),
-                    color = if (isServerRunning) Muted else Coral,
-                    fontSize = 11.sp
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        vm.sendCommand("reload")
-                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.s762)) }
-                    },
-                    enabled = isServerRunning,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = skinContainerColor(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                        disabledContainerColor = IndigoSoft
-                    ),
-                    shape = McShape.Control,
-                    modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)) {
-                    Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
+            item(key = "resource_type_tabs", contentType = "tabs") {
+                if (availableTypes.isEmpty()) {
                     Text(
-                        if (isServerRunning) stringResource(R.string.s763) else stringResource(R.string.s280),
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
+                        stringResource(R.string.s758, coreType.displayName),
+                        color = Coral,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp)
+                    )
+                } else {
+                    val types = availableTypes
+                    SegmentedTabs(
+                        options = types.map { stringResource(it.labelRes) },
+                        selectedIndex = types.indexOf(resourceType),
+                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp),
+                        onSelect = { index -> types.getOrNull(index)?.let { resourceType = it } }
                     )
                 }
             }
 
-            // 底部配置提示
-            Text(
-                stringResource(R.string.s764),
-                color = Muted,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
+            // ── 标签切换栏（仅插件分类显示） ──
+            if (resourceType == ResourceType.Plugin) {
+                item(key = "plugin_sub_tabs", contentType = "tabs") {
+                    val tabs = PluginTab.values()
+                    SegmentedTabs(
+                        options = tabs.map { tab ->
+                            val count = if (tab == PluginTab.Installed) installedPlugins.size else 0
+                            if (count > 0) "${stringResource(tab.labelRes)} $count" else stringResource(tab.labelRes)
+                        },
+                        selectedIndex = tabs.indexOf(activeTab),
+                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp),
+                        onSelect = { index -> tabs.getOrNull(index)?.let { activeTab = it } }
+                    )
+                }
+            }
 
-            // ── 插件资源站点 ──
-            Spacer(Modifier.height(10.dp))
-            McCard(title = stringResource(R.string.s765)) {
-                Text(
-                    stringResource(R.string.s766),
-                    color = Muted,
-                    fontSize = 10.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                val context = LocalContext.current
-                pluginSites.forEach { site ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url)))
-                                } catch (e: Exception) { /* 无浏览器时忽略 */ }
-                            }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(site.nameRes), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                stringResource(site.descRes),
-                                color = Muted,
-                                fontSize = 10.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = stringResource(R.string.s767),
-                            tint = Indigo,
-                            modifier = Modifier.size(14.dp)
+            // ── 内容区（插件 / 模组 / 数据包 / 资源包 四路分流） ──
+            when {
+                resourceType == ResourceType.DataPack -> {
+                    item(key = "datapacks", contentType = "datapacks") { JavaDataPackTab(vm) }
+                }
+                resourceType == ResourceType.ResourcePack -> {
+                    item(key = "resourcepacks", contentType = "resourcepacks") { JavaResourcePackTab(vm) }
+                }
+                resourceType == ResourceType.Plugin && activeTab == PluginTab.Installed -> {
+                    item(key = "plugins_installed", contentType = "plugins_installed") {
+                        InstalledTab(
+                            installed = installedPlugins,
+                            conflicts = pluginConflicts,
+                            activeCoreExists = activeCore != null,
+                            serverRunning = isServerRunning,
+                            onToggle = { vm.togglePluginEnabled(it.fileName) },
+                            onDelete = { pendingDelete = it },
+                            onShowDetail = { detailPlugin = it }
+                        )
+                    }
+                }
+                resourceType == ResourceType.Plugin -> {
+                    item(key = "plugins_upload", contentType = "plugins_upload") {
+                        UploadTab(
+                            activeCoreExists = activeCore != null,
+                            customUrlProgress = vm.customUrlDownloadProgress(),
+                            onPickFile = { uri -> vm.installPluginFromUri(uri) },
+                            onInstallFromUrl = { url, name -> vm.installPluginFromUrl(url, name) },
+                            onGotoInstalled = { activeTab = PluginTab.Installed }
+                        )
+                    }
+                }
+                else -> {
+                    item(key = "mods_tab", contentType = "mods_tab") {
+                        ModsTab(
+                            mods = mods,
+                            curatedMods = vm.curatedMods,
+                            activeCoreExists = activeCore != null,
+                            coreType = coreType,
+                            currentServerVersion = activeCore?.version ?: config.mcVersion,
+                            serverRunning = isServerRunning,
+                            modrinthResults = modrinthResults,
+                            modrinthLoaders = modrinthLoaders,
+                            modrinthGameVersions = modrinthGameVersions,
+                            selectedModVersion = selectedModVersion,
+                            onSetModVersion = { vm.setSelectedModVersion(it) },
+                            onToggle = { vm.toggleModEnabled(it) },
+                            onDelete = { pendingModDelete = it },
+                            onUpload = { uri -> vm.installModFromUri(uri) },
+                            onInstallCurated = { vm.installCuratedMod(it) },
+                            onSearchModrinth = { query, loaders, sort, version ->
+                                vm.searchModrinthMods(query, loaders, sort, version)
+                            },
+                            onInstallModrinth = { hit, version -> vm.installModrinthMod(hit, version) },
+                            onLoadMoreModrinth = { vm.loadMoreModrinthMods() },
+                            isLoadingMore = isLoadingMoreMods
                         )
                     }
                 }
             }
+
+            // ── 插件页 Modrinth 资源检索（与模组页布局统一） ──
+            if (resourceType == ResourceType.Plugin) {
+                item(key = "plugin_modrinth", contentType = "plugin_modrinth") {
+                    PluginModrinthCard(
+                        results = pluginModrinthResults,
+                        loaders = pluginModrinthLoaders,
+                        gameVersions = modrinthGameVersions,
+                        selectedVersion = selectedPluginVersion,
+                        currentServerVersion = activeCore?.version ?: config.mcVersion,
+                        onSetVersion = { vm.setSelectedPluginVersion(it) },
+                        onSearch = { query, loaders, sort, version ->
+                            vm.searchModrinthPlugin(query, loaders, sort, version)
+                        },
+                        onInstall = { hit, version -> vm.installModrinthPlugin(hit, version) },
+                        onLoadMore = { vm.loadMoreModrinthPlugin() },
+                        isLoadingMore = isLoadingMorePlugins
+                    )
+                }
             }
-            Spacer(Modifier.height(16.dp))
+
+            // ── 底部工具区（只对插件/模组有意义：数据包/资源包不支持热重载） ──
+            if (resourceType.hasSubTabs) {
+                item(key = "reload_card", contentType = "reload_card") {
+                    McCard(title = stringResource(R.string.s759)) {
+                        Text(
+                            if (isServerRunning)
+                                stringResource(R.string.s760)
+                            else
+                                stringResource(R.string.s761),
+                            color = if (isServerRunning) Muted else Coral,
+                            fontSize = 11.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                vm.sendCommand("reload")
+                                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.s762)) }
+                            },
+                            enabled = isServerRunning,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = skinContainerColor(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+                                disabledContainerColor = IndigoSoft
+                            ),
+                            shape = McShape.Control,
+                            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
+                        ) {
+                            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                if (isServerRunning) stringResource(R.string.s763) else stringResource(R.string.s280),
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                // 底部配置提示
+                item(key = "bottom_hint", contentType = "hint") {
+                    Text(
+                        stringResource(R.string.s764),
+                        color = Muted,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                }
+
+                // ── 插件资源站点 ──
+                item(key = "plugin_sites", contentType = "plugin_sites") {
+                    Spacer(Modifier.height(10.dp))
+                    McCard(title = stringResource(R.string.s765)) {
+                        Text(
+                            stringResource(R.string.s766),
+                            color = Muted,
+                            fontSize = 10.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val siteContext = LocalContext.current
+                        pluginSites.forEach { site ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        try {
+                                            siteContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url)))
+                                        } catch (e: Exception) { /* 无浏览器时忽略 */ }
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(site.nameRes), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        stringResource(site.descRes),
+                                        color = Muted,
+                                        fontSize = 10.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = stringResource(R.string.s767),
+                                    tint = Indigo,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -723,18 +757,22 @@ private fun InstalledTab(
 
         Spacer(Modifier.height(8.dp))
 
+        val filterCounts = remember(installed) {
+            mapOf(
+                InstalledFilter.All to installed.size,
+                InstalledFilter.Enabled to installed.count { it.isEnabled },
+                InstalledFilter.Disabled to installed.count { !it.isEnabled },
+                InstalledFilter.Local to installed.count { it.sourceTag == "本地" }
+            )
+        }
+
         // 筛选标签
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             InstalledFilter.values().forEach { filter ->
-                val count = when (filter) {
-                    InstalledFilter.All -> installed.size
-                    InstalledFilter.Enabled -> installed.count { it.isEnabled }
-                    InstalledFilter.Disabled -> installed.count { !it.isEnabled }
-                    InstalledFilter.Local -> installed.count { it.sourceTag == "本地" }
-                }
+                val count = filterCounts[filter] ?: 0
                 // 必须走 labelRes：直接用枚举名会让中文界面也显示 All / Enabled / Disabled
                 val label = "${stringResource(filter.labelRes)} $count"
                 Box(
@@ -756,14 +794,16 @@ private fun InstalledTab(
 
         Spacer(Modifier.height(10.dp))
 
-        // 过滤 + 搜索
-        val filtered = installed.filter { p ->
-            (activeFilter == InstalledFilter.All ||
-                (activeFilter == InstalledFilter.Enabled && p.isEnabled) ||
-                (activeFilter == InstalledFilter.Disabled && !p.isEnabled) ||
-                (activeFilter == InstalledFilter.Local && p.sourceTag == "本地")) &&
-                (searchQuery.isBlank() || p.baseName.contains(searchQuery, ignoreCase = true) ||
-                    (p.meta?.name?.contains(searchQuery, ignoreCase = true) == true))
+        // 过滤 + 搜索（缓存结果，避免无相关状态变化时全表重算）
+        val filtered = remember(installed, activeFilter, searchQuery) {
+            installed.filter { p ->
+                (activeFilter == InstalledFilter.All ||
+                    (activeFilter == InstalledFilter.Enabled && p.isEnabled) ||
+                    (activeFilter == InstalledFilter.Disabled && !p.isEnabled) ||
+                    (activeFilter == InstalledFilter.Local && p.sourceTag == "本地")) &&
+                    (searchQuery.isBlank() || p.baseName.contains(searchQuery, ignoreCase = true) ||
+                        (p.meta?.name?.contains(searchQuery, ignoreCase = true) == true))
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -773,13 +813,15 @@ private fun InstalledTab(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             filtered.forEach { p ->
-                InstalledPluginRow(
-                    plugin = p,
-                    enabled = !serverRunning,
-                    onToggle = { onToggle(p) },
-                    onDelete = { onDelete(p) },
-                    onShowDetail = { onShowDetail(p) }
-                )
+                key(p.fileName) {
+                    InstalledPluginRow(
+                        plugin = p,
+                        enabled = !serverRunning,
+                        onToggle = { onToggle(p) },
+                        onDelete = { onDelete(p) },
+                        onShowDetail = { onShowDetail(p) }
+                    )
+                }
             }
         }
     }
@@ -1396,13 +1438,14 @@ fontWeight = FontWeight.SemiBold
             Spacer(Modifier.height(8.dp))
             val coreLoader = if (coreType == ServerCore.Fabric || coreType == ServerCore.Quilt) "fabric" else "forge"
             modrinthResults.forEach { hit ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 5.dp)
-                        .clickable { detailHit = hit },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                key(hit.slug) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 5.dp)
+                            .clickable { detailHit = hit },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     ModrinthIcon(hit.icon_url)
                     Spacer(Modifier.size(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1439,6 +1482,7 @@ fontWeight = FontWeight.SemiBold
                         shape = McShape.ControlCompact
                     ) {
                         Text(stringResource(R.string.s837), color = Color.White, fontSize = 11.sp)
+                    }
                     }
                 }
             }
@@ -1583,13 +1627,14 @@ private fun PluginModrinthCard(
         if (results.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             results.forEach { hit ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 5.dp)
-                        .clickable { detailHit = hit },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                key(hit.slug) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 5.dp)
+                            .clickable { detailHit = hit },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     ModrinthIcon(hit.icon_url)
                     Spacer(Modifier.size(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1624,6 +1669,7 @@ private fun PluginModrinthCard(
                         shape = McShape.ControlCompact
                     ) {
                         Text(stringResource(R.string.s837), color = Color.White, fontSize = 11.sp)
+                    }
                     }
                 }
             }
@@ -1686,20 +1732,22 @@ private fun LoaderFilterSection(
             }
             Text(if (expanded) "▾" else "▸", color = Muted, fontSize = 11.sp)
         }
-        if (expanded) {
-            Spacer(Modifier.height(4.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                loaders.forEach { loader ->
-                    val isSelected = loader in selected
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onToggle(loader) },
-                        label = { Text(loader, fontSize = 10.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = IndigoSoft,
-                            selectedLabelColor = Indigo
+        AnimatedCardVisibility(visible = expanded) {
+            Column {
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    loaders.forEach { loader ->
+                        val isSelected = loader in selected
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onToggle(loader) },
+                            label = { Text(loader, fontSize = 10.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = IndigoSoft,
+                                selectedLabelColor = Indigo
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -1757,27 +1805,40 @@ private fun ModrinthDetailDialog(hit: PluginManager.ModrinthHit?, onDismiss: () 
     )
 }
 
+/** Modrinth 缩略图内存缓存（64 条约 2MB），避免切 Tab/重组重复网络请求与解码。 */
+private val modrinthIconCache = LruCache<String, Bitmap>(64)
+
 @Composable
 private fun ModrinthIcon(url: String, size: Dp = 32.dp) {
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(url) {
+        mutableStateOf(if (url.isNotBlank()) modrinthIconCache.get(url) else null)
+    }
     LaunchedEffect(url) {
-        bitmap = null
-        if (url.isNotBlank()) {
-            bitmap = withContext(Dispatchers.IO) {
-                var conn: java.net.HttpURLConnection? = null
-                try {
-                    val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                    conn = connection
-                    connection.connectTimeout = 8000
-                    connection.readTimeout = 8000
-                    connection.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
-                    val bytes = connection.inputStream.use { it.readBytes() }
-                    decodeModrinthIcon(bytes)
-                } catch (e: Exception) {
-                    null
-                } finally {
-                    conn?.disconnect()
+        if (url.isBlank()) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        modrinthIconCache.get(url)?.let { cached ->
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        bitmap = withContext(Dispatchers.IO) {
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                conn = connection
+                com.mineserve.mobile.data.Tls13Compat.configure(connection)
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
+                connection.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
+                val bytes = connection.inputStream.use { it.readBytes() }
+                decodeModrinthIcon(bytes)?.also { decoded ->
+                    modrinthIconCache.put(url, decoded)
                 }
+            } catch (e: Exception) {
+                null
+            } finally {
+                conn?.disconnect()
             }
         }
     }

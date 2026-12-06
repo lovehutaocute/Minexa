@@ -13,6 +13,8 @@ import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.ServerRepository
 import com.mineserve.mobile.data.UsageTracker
 import com.mineserve.mobile.mcp.McpServerManager
+import com.mineserve.mobile.runtime.TermuxBootstrapInstaller
+import com.mineserve.mobile.runtime.TermuxEnvState
 import com.mineserve.mobile.runtime.TermuxRuntime
 import com.mineserve.mobile.server.BdsEnvironmentManager
 import com.mineserve.mobile.server.CrashReportAnalyzer
@@ -45,6 +47,10 @@ class McApplication : Application(), Configuration.Provider {
 
     /** 内嵌 MCP 服务器管理器（局域网 AI 助手接入） */
     lateinit var mcpServerManager: McpServerManager
+        private set
+
+    /** 应用级内网穿透管理器（供 UI 与后台自动化共同复用同一通道状态） */
+    lateinit var tunnelManager: com.mineserve.mobile.server.TunnelManager
         private set
 
     /**
@@ -84,6 +90,12 @@ class McApplication : Application(), Configuration.Provider {
     /** 镜像源名称列表 */
     val mirrorSources: List<String> get() = termuxRuntime.installer.mirrorSources
 
+    /** 独立的 Termux 终端运行环境状态（与原生运行环境 isBootstrapped 完全隔离） */
+    private val _termuxEnvState = MutableStateFlow(TermuxEnvState())
+    val termuxEnvState: StateFlow<TermuxEnvState> = _termuxEnvState.asStateFlow()
+
+    val termuxMirrorSources: List<String> get() = termuxRuntime.termuxInstaller.mirrorSources
+
     /** 请求停止当前镜像源下载并切换到下一个 */
     fun switchBootstrapMirror() {
         val idx = currentMirrorIndex.value
@@ -109,7 +121,9 @@ class McApplication : Application(), Configuration.Provider {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var bootstrapInitializationInFlight = false
+    @Volatile private var termuxInstallJob: kotlinx.coroutines.Job? = null
     @Volatile private var backgroundWorkRegistered = false
+    @Volatile private var notificationChannelsCreated = false
 
     /**
      * 语言覆盖的唯一入口。
@@ -135,8 +149,17 @@ class McApplication : Application(), Configuration.Provider {
         // install() 只接管一次，装完立即把异常交回原来的处理链，所以下面那个
         // 「全局崩溃捕获」写 crash_log.txt 的逻辑仍然照常生效，两者是接力关系不是替换。
         CrashReporter.install(this)
-        // 只是往 WorkManager 排一个后台任务，不在这儿做网络请求，不会拖慢冷启动。
-        CrashReporter.uploadPending(this)
+        // WorkManager.getInstance() 首次调用会初始化 Room/SQLite 与 JobScheduler IPC；
+        // 挪到 IO 线程且仅在确有待补发文件时才触发 WorkManager，避免冷启动主线程白白耗时。
+        scope().launch {
+            runCatching {
+                if (CrashReporter.hasPendingReports(this@McApplication)) {
+                    CrashReporter.uploadPending(this@McApplication)
+                } else {
+                    CrashReporter.cleanupUploaded(this@McApplication)
+                }
+            }
+        }
 
         // Debug 构建启用 StrictMode：尽早发现主线程磁盘/网络违规
         if (BuildConfig.DEBUG) {
@@ -189,27 +212,43 @@ class McApplication : Application(), Configuration.Provider {
         // 初始化多线程下载设置持有器（供各下载模块读取）
         DownloadPrefs.init(this)
 
+        // 主题最先在 IO 线程并行预热：主线程不再 runBlocking 等 DataStore，
+        // 让 Activity/Compose 初始化与主题配置读取完全并行，首帧绘制零阻塞。
+        skinRepository = com.mineserve.mobile.data.skin.SkinRepository(
+            this, com.mineserve.mobile.data.skin.SkinInstaller(this)
+        )
+        scope().launch { runCatching { skinRepository.bootstrap() } }
+
+        // Android 8/9（API < 29）补齐 TLS 1.3 支持（供 frpc 元数据站等仅支持 TLS 1.3 的源使用）。
+        // API >= 29 零开销；低版本挪到 IO 线程避免主线程加载 libconscrypt_jni.so，
+        // Tls13Compat.configure() 内部自带按需初始化兜底。
+        if (com.mineserve.mobile.data.Tls13Compat.isLegacyTlsPlatform()) {
+            scope().launch { runCatching { com.mineserve.mobile.data.Tls13Compat.installProviderIfNeeded() } }
+        }
+
         // 加载崩溃归因规则（内置 assets/rules/server_errors.json + 用户自定义规则目录）。
-        // 同步执行，只读有界的内容（内置 asset 几 KB，自定义规则单个限额 256 KB）；
-        // 之后 CrashReportAnalyzer.analyze() 才能在 UI 线程同步调用而无需再做 IO。
+        // 挪到 IO 线程异步解析 JSON 与编译正则；attachContext() 仅内存赋值，
+        // 若极端情况下 analyze() 先一步被调用也会按需同步懒加载兜底。
         CrashReportAnalyzer.logger = { msg ->
             android.util.Log.w("CrashReportAnalyzer", msg)
         }
-        CrashReportAnalyzer.initialize(this)
+        CrashReportAnalyzer.attachContext(this)
+        scope().launch { runCatching { CrashReportAnalyzer.initialize(this@McApplication) } }
 
         termuxRuntime = TermuxRuntime(this)
 
-        // 启动时推送上次崩溃日志到控制台（IO 线程，不阻塞主线程启动）
-        if (crashLogFile.exists() && crashLogFile.length() > 0) {
-            scope().launch {
-                try {
+        // 启动时推送上次崩溃日志到控制台（存在性检查一并放 IO 线程，避免主线程 stat 阻塞）
+        scope().launch {
+            try {
+                if (crashLogFile.exists() && crashLogFile.length() > 0) {
                     val lastCrash = crashLogFile.readText().takeLast(3000)
                     termuxRuntime.emitLog("[crash] 上次崩溃日志:\n$lastCrash")
                     crashLogFile.renameTo(java.io.File(filesDir, "home/crash_log_read.txt"))
-                } catch (_: Exception) {}
-            }
+                }
+            } catch (_: Exception) {}
         }
         repository = ServerRepository(this, termuxRuntime)
+        tunnelManager = com.mineserve.mobile.server.TunnelManager(this, logSink = { termuxRuntime.emitLog(it) })
         bdsEnvironment = BdsEnvironmentManager(this, termuxRuntime)
         // 冷启动读一次磁盘，界面第一帧就能显示「已就绪 / 未初始化」。
         // 必须放 IO 协程：isReady() / installedBox64Version() 会对存储目录做多次 stat，
@@ -220,34 +259,36 @@ class McApplication : Application(), Configuration.Provider {
         container = AppContainer(this)
         mcpServerManager = McpServerManager(this, repository)
 
-        // 主题：先同步把「当前生效主题」的 JSON 解析好（只读文本，约 3–8ms），
-        // 让首帧就能拿到正确配色；内置包解压与图片解码留给随后的 IO 协程。
-        // 不能把图片解码也放进同步段：背景图 30–60ms，冷启动会肉眼可见地变慢。
-        skinRepository = com.mineserve.mobile.data.skin.SkinRepository(
-            this, com.mineserve.mobile.data.skin.SkinInstaller(this)
-        )
-        runCatching { skinRepository.primeSync() }
-        scope().launch { runCatching { skinRepository.bootstrap() } }
-
         mcpServerManager.start()
-        createNotificationChannel()
+        // 通知通道注册涉及 NotificationManagerService Binder IPC，挪到 IO 线程；
+        // McForegroundService.ensureForeground() 与 ServerEventNotifier.notify() 均会按需幂等补建。
+        scope().launch { runCatching { ensureNotificationChannels() } }
 
         // 1.2.x 的「每日定时开/停服」已并入「更多 → 自动化」。旧字段若原样留着，
         // BootReceiver 与前台服务仍会每天照旧开停服，而设置页已经没有开关可以关掉它 ——
-        // 因此启动时一次性迁移成定时任务，并用迁移后的配置重注册/取消旧闹钟。
+        // 因此启动时一次性迁移成定时任务，并用迁移后的配置重注册/取消旧闹钟；
+        // 同时无论是否需要迁移，冷启动都确保自动化闹钟与执行历史状态已对齐。
         scope().launch {
             runCatching {
+                com.mineserve.mobile.data.AutomationHistoryStore.ensureLoaded(this@McApplication)
                 val current = repository.currentConfig()
                 termuxRuntime.setAptMirror(current.aptMirror)
                 val migrated = com.mineserve.mobile.data.AutomationMigration.migrate(current)
-                if (migrated == current) return@runCatching
-                val saved = repository.updateAndSaveConfig { com.mineserve.mobile.data.AutomationMigration.migrate(it) }
-                com.mineserve.mobile.data.ScheduleManager.register(this@McApplication, saved)
-                com.mineserve.mobile.data.AutomationScheduler.register(
-                    this@McApplication,
-                    com.mineserve.mobile.data.AutomationScheduler.withNextRunsAssigned(saved.automationTasks)
-                )
-                android.util.Log.i("McApplication", "旧版每日定时设置已迁移为自动化任务：${saved.automationTasks.size} 条")
+                val assignedTasks = com.mineserve.mobile.data.AutomationScheduler.withNextRunsAssigned(migrated.automationTasks)
+                val effective = if (migrated != current || assignedTasks != current.automationTasks) {
+                    val saved = repository.updateAndSaveConfigImmediate { cfg ->
+                        val m = com.mineserve.mobile.data.AutomationMigration.migrate(cfg)
+                        m.copy(automationTasks = com.mineserve.mobile.data.AutomationScheduler.withNextRunsAssigned(m.automationTasks))
+                    }
+                    com.mineserve.mobile.data.ScheduleManager.register(this@McApplication, saved)
+                    if (migrated != current) {
+                        android.util.Log.i("McApplication", "旧版每日定时设置已迁移为自动化任务：${saved.automationTasks.size} 条")
+                    }
+                    saved
+                } else {
+                    current
+                }
+                com.mineserve.mobile.data.AutomationScheduler.register(this@McApplication, effective.automationTasks)
             }
         }
 
@@ -265,6 +306,19 @@ class McApplication : Application(), Configuration.Provider {
         // 设置 bootstrap 速度回调
         termuxRuntime.installer.onSpeed = { _, speedBps ->
             _bootstrapSpeed.value = speedBps
+        }
+
+        // 设置独立 Termux 安装器的速度/日志/镜像索引同步
+        termuxRuntime.termuxInstaller.onLog = { msg ->
+            termuxRuntime.emitLog(if (msg.startsWith("[termux-env]")) msg else "[termux-env] $msg")
+        }
+        termuxRuntime.termuxInstaller.onSpeed = { _, speedBps ->
+            _termuxEnvState.value = _termuxEnvState.value.copy(speedBps = speedBps)
+        }
+        scope().launch {
+            termuxRuntime.termuxInstaller.currentMirrorIndex.collect { idx ->
+                _termuxEnvState.value = _termuxEnvState.value.copy(mirrorIndex = idx)
+            }
         }
 
         // 保活默认开启：应用启动 3 秒内自动拉起前台保活服务并注册周期检查（用户可在保活页关闭）
@@ -318,6 +372,8 @@ class McApplication : Application(), Configuration.Provider {
                 android.util.Log.i("McApplication", "原生运行环境已被用户卸载：等待手动初始化")
                 _isBootstrapped.value = false
             }
+            // 仅探测 Termux 终端环境本地状态，绝不在冷启动自动联网下载
+            refreshTermuxEnvInternal()
         }
     }
 
@@ -443,6 +499,116 @@ class McApplication : Application(), Configuration.Provider {
         }
     }
 
+    /** 刷新 Termux 终端环境状态（本地 IO 探测）。 */
+    fun refreshTermuxEnv() {
+        scope().launch { refreshTermuxEnvInternal() }
+    }
+
+    private fun refreshTermuxEnvInternal() {
+        val ready = termuxRuntime.isTermuxEnvReady()
+        val size = if (ready) termuxRuntime.termuxEnvSizeBytes() else 0L
+        _termuxEnvState.value = _termuxEnvState.value.copy(
+            installed = ready,
+            sizeBytes = size
+        )
+    }
+
+    /** 切换 Termux 安装镜像源。 */
+    fun switchTermuxMirror() {
+        termuxRuntime.termuxInstaller.requestStopAndSwitch()
+    }
+
+    /** 安装 Termux 终端环境（仅从「依赖管理」触发）。 */
+    fun installTermuxEnv() {
+        synchronized(this) {
+            if (termuxInstallJob?.isActive == true) return
+            termuxInstallJob = scope().launch {
+                try {
+                    runCatching {
+                        val cfg = repository.currentConfig()
+                        termuxRuntime.setDownloadMirror(cfg.downloadMirror)
+                        termuxRuntime.setAptMirror(cfg.aptMirror)
+                    }
+                    _termuxEnvState.value = _termuxEnvState.value.copy(
+                        installing = true,
+                        phase = TermuxBootstrapInstaller.InstallPhase.DOWNLOAD_ROOTFS,
+                        progress = 0,
+                        speedBps = 0L,
+                        error = null
+                    )
+                    val ok = termuxRuntime.termuxInstaller.ensureInstalled { phase, progress ->
+                        _termuxEnvState.value = _termuxEnvState.value.copy(
+                            installing = true,
+                            phase = phase,
+                            progress = progress
+                        )
+                    }
+                    val size = if (ok) termuxRuntime.termuxEnvSizeBytes() else 0L
+                    _termuxEnvState.value = _termuxEnvState.value.copy(
+                        installed = ok,
+                        installing = false,
+                        phase = TermuxBootstrapInstaller.InstallPhase.DONE,
+                        progress = if (ok) 100 else 0,
+                        speedBps = 0L,
+                        mirrorIndex = -1,
+                        error = if (ok) null else getString(R.string.s8),
+                        sizeBytes = size
+                    )
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    _termuxEnvState.value = _termuxEnvState.value.copy(
+                        installing = false,
+                        speedBps = 0L,
+                        mirrorIndex = -1
+                    )
+                } catch (t: Throwable) {
+                    android.util.Log.e("McApplication", "installTermuxEnv failed", t)
+                    _termuxEnvState.value = _termuxEnvState.value.copy(
+                        installed = false,
+                        installing = false,
+                        progress = 0,
+                        speedBps = 0L,
+                        mirrorIndex = -1,
+                        error = t.message ?: getString(R.string.s8),
+                        sizeBytes = 0L
+                    )
+                }
+            }
+        }
+    }
+
+    /** 重装 Termux 终端环境：清理后重新下载安装。 */
+    fun reinstallTermuxEnv() {
+        scope().launch {
+            val runningJob = synchronized(this@McApplication) { termuxInstallJob }
+            runningJob?.cancel()
+            runningJob?.join()
+            termuxRuntime.termuxInstaller.deleteTermux(cleanCache = false)
+            _termuxEnvState.value = TermuxEnvState()
+            installTermuxEnv()
+        }
+    }
+
+    /** 彻底卸载 Termux 终端环境（不触碰原生环境与服务端数据）。 */
+    fun uninstallTermuxEnv() {
+        scope().launch {
+            val runningJob = synchronized(this@McApplication) { termuxInstallJob }
+            runningJob?.cancel()
+            runningJob?.join()
+            termuxRuntime.termuxInstaller.deleteTermux(cleanCache = true)
+            _termuxEnvState.value = TermuxEnvState()
+        }
+    }
+
+    /** 幂等创建常驻与事件通知通道，供后台初始化协程与前台服务按需调用。 */
+    fun ensureNotificationChannels(force: Boolean = false) {
+        if (!force && notificationChannelsCreated) return
+        synchronized(this) {
+            if (!force && notificationChannelsCreated) return
+            createNotificationChannel()
+            notificationChannelsCreated = true
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -471,7 +637,7 @@ class McApplication : Application(), Configuration.Provider {
      * 其余界面随 `Activity.recreate()` 自然更新。
      */
     fun refreshLocalizedSurfaces() {
-        runCatching { createNotificationChannel() }
+        runCatching { ensureNotificationChannels(force = true) }
             .onFailure { android.util.Log.w("McApplication", "刷新通知渠道失败: ${it.message}") }
         runCatching { com.mineserve.mobile.data.WidgetUpdater.refresh(this) }
             .onFailure { android.util.Log.w("McApplication", "刷新桌面组件失败: ${it.message}") }

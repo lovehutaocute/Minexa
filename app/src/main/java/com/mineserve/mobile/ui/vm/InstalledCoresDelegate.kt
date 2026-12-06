@@ -77,7 +77,7 @@ internal class InstalledCoresDelegate(
         if (!requireServerStopped("删除服务器核心")) return
         scope.launch {
             try {
-                val cfg = repo.currentConfig()
+                val cfg = withContext(Dispatchers.IO) { repo.currentConfig() }
                 val core = cfg.installedCores.find { it.name == name }
                     ?: throw RuntimeException(str(R.string.msg_core_not_found, name))
                 val dir = repo.termuxRuntime.serverDirFor(core.dirName)
@@ -146,7 +146,7 @@ internal class InstalledCoresDelegate(
                         ?.sortedBy { it.name.lowercase() }.orEmpty()
                 }
                 if (scanned.isEmpty()) return@launch
-                val cfg = repo.currentConfig()
+                val cfg = withContext(Dispatchers.IO) { repo.currentConfig() }
                 val known = cfg.installedCores.map { it.dirName }.toHashSet()
                 // 待迁移的旧记录不算「已知」以外的异常：它们的 dirName 可能和这里的目录名撞上，
                 // 但 location 仍为 Legacy，由迁移流程负责，不在扫描里改。
@@ -241,7 +241,9 @@ internal class InstalledCoresDelegate(
      * 定位 `dirName` 的唯一依据，等它停下来再清。
      */
     private suspend fun pruneMissingCores(): Int {
-        val cfg = repo.currentConfig()
+        // currentConfig() 在冷启动 DataStore 尚未就绪时会触发 runBlocking 读盘与目录校对，
+        // 必须放在 IO 线程，避免 McViewModel.init / onResume 在主线程卡住首帧绘制。
+        val cfg = withContext(Dispatchers.IO) { repo.currentConfig() }
         val candidates = cfg.installedCores.filter { it.location == StorageLocation.Internal }
         if (candidates.isEmpty()) return 0
         val missing = withContext(Dispatchers.IO) {

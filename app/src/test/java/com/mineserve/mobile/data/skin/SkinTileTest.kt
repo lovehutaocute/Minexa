@@ -225,4 +225,37 @@ class SkinTileTest {
         assertEquals(SkinTileSlots.ALL.size, tiles.size)
         SkinTileSlots.ALL.forEach { assertNotNull("槽位 $it 没解出来", tiles[it]) }
     }
+
+    @Test
+    fun `hero 溢出参数与 heroCard cover 缩放被正确解析，旧包保持默认`() {
+        png("assets/hero.png", 694, 643)
+        png("assets/tiles/heroCard.png", 328, 149)
+        val rt = pack(
+            assets = mapOf(
+                "hero" to "assets/hero.png",
+                "heroCard" to "assets/tiles/heroCard.png"
+            ),
+            meta = mapOf(
+                "hero" to """{"width":694,"height":643,"scale":"overflow","overflowScale":1.20,"overflowRightRatio":0.042,"overflowTopFraction":0.84}""",
+                "heroCard" to """{"width":328,"height":149,"scale":"cover"}"""
+            )
+        )!!
+        val skin = rt.resolve(false, 1080)
+        assertTrue(skin.assets.heroOverflow)
+        assertEquals(1.20f, skin.assets.heroOverflowScale, 0.001f)
+        assertEquals(0.042f, skin.assets.heroOverflowRightRatio, 0.001f)
+        assertEquals(0.84f, skin.assets.heroOverflowTopFraction, 0.001f)
+        assertEquals("cover", skin.assets.tiles["heroCard"]?.scale)
+
+        // 旧包不传扩展字段时默认 0f / 0.5f
+        val legacy = pack(
+            assets = mapOf("hero" to "assets/hero.png"),
+            meta = mapOf("hero" to """{"width":694,"height":643,"scale":"overflow"}""")
+        )!!
+        val legacySkin = legacy.resolve(false, 1080)
+        assertTrue(legacySkin.assets.heroOverflow)
+        assertEquals(0f, legacySkin.assets.heroOverflowScale, 0.001f)
+        assertEquals(0f, legacySkin.assets.heroOverflowRightRatio, 0.001f)
+        assertEquals(0.5f, legacySkin.assets.heroOverflowTopFraction, 0.001f)
+    }
 }

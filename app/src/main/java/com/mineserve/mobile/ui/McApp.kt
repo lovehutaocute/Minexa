@@ -2,12 +2,22 @@ package com.mineserve.mobile.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.ReportDrawn
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.ContentScale
+import com.mineserve.mobile.ui.components.skinTile
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.res.stringResource
 import com.mineserve.mobile.R
@@ -42,6 +52,7 @@ import com.mineserve.mobile.ui.components.skinTileOverlay
 import com.mineserve.mobile.ui.screens.BackupScreen
 import com.mineserve.mobile.ui.screens.DashboardScreen
 import com.mineserve.mobile.ui.screens.DiagnosticsScreen
+import com.mineserve.mobile.ui.screens.DonateScreen
 import com.mineserve.mobile.ui.screens.DownloadHelpScreen
 import com.mineserve.mobile.ui.screens.DownloadScreen
 import com.mineserve.mobile.ui.screens.FileManagerScreen
@@ -63,6 +74,7 @@ import com.mineserve.mobile.ui.screens.TerminalScreen
 import com.mineserve.mobile.ui.screens.EnvManagerScreen
 import com.mineserve.mobile.ui.screens.FtpScreen
 import com.mineserve.mobile.ui.screens.MoreScreen
+import com.mineserve.mobile.ui.screens.AppearanceScreen
 import com.mineserve.mobile.ui.screens.AutomationScreen
 import com.mineserve.mobile.ui.screens.ThemeScreen
 import com.mineserve.mobile.ui.screens.McpScreen
@@ -92,6 +104,8 @@ import com.mineserve.mobile.ui.theme.rememberTickHaptic
  */
 @Composable
 fun McApp() {
+    // 通知系统与 ART 首帧已布局并进入绘制，辅助 Profile-Guided 启动优化并精确统计冷启动耗时。
+    ReportDrawn()
     val vm: McViewModel = viewModel(factory = McViewModel.Factory)
     val currentCrashContent by vm.currentCrashContent.collectAsState()
     val currentCrashAnalysis by vm.currentCrashAnalysis.collectAsState()
@@ -231,9 +245,10 @@ fun McApp() {
         lastError = legacyMigration.lastError,
         onMigrateSkippingUnreadable = { vm.runLegacyMigration(skipUnreadable = true) }
     )
-    // 更新通知点击 → 打开更新对话框
-    LaunchedEffect(McApplication.get().openUpdateRequest.value) {
-        if (McApplication.get().openUpdateRequest.value) {
+    // 更新通知点击 → 打开更新对话框（collectAsState 保证 onNewIntent 触发后也能即时响应）
+    val openUpdateRequested by McApplication.get().openUpdateRequest.collectAsState()
+    LaunchedEffect(openUpdateRequested) {
+        if (openUpdateRequested) {
             vm.showUpdateDialog()
             McApplication.get().consumeOpenUpdateRequest()
         }
@@ -277,29 +292,49 @@ fun McApp() {
                     // frostedGlass 要在 navigationBarsPadding 之前：否则玻璃只盖住内容区，
                     // 手势条那一条会露出来。贴图同理，放在 padding 之前才能铺到手势条下面。
                     modifier = Modifier
-                        .frostedGlass(androidx.compose.ui.graphics.RectangleShape, glass)
+                        .frostedGlass(
+                            shape = androidx.compose.ui.graphics.RectangleShape,
+                            enabled = glass,
+                            tint = if (navTile) {
+                                if (skin.assets.background != null) androidx.compose.ui.graphics.Color.Transparent
+                                else skin.ext.glassTop.copy(alpha = 0.28f)
+                            } else null,
+                            withRim = !navTile
+                        )
+                        .then(
+                            if (!glass && navTile) Modifier.background(skin.ext.glassTop)
+                            else Modifier
+                        )
                         .skinTileOverlay(
                             SkinTileSlots.NAVBAR,
                             androidx.compose.ui.graphics.RectangleShape
                         )
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         .navigationBarsPadding(),
                     containerColor = when {
                         navTile -> androidx.compose.ui.graphics.Color.Transparent
                         glass -> androidx.compose.ui.graphics.Color.Transparent
-                        skin.assets.background != null ->
-                            skin.scheme.surface.copy(alpha = skin.metrics.navSurfaceAlpha.coerceIn(0.6f, 1f))
                         else -> skin.scheme.surface
                     }
                 ) {
                     McTab.values().forEach { t ->
+                        val selected = tab == t && current == null
+                        val label = stringResource(t.labelRes)
                         NavigationBarItem(
                             // 停在「更多」时不能让下面的 Tab 也高亮：两者同为一级，只能亮一个
-                            selected = tab == t && current == null,
+                            selected = selected,
                             onClick = { selectTab(t) },
-                            icon = { Icon(t.icon, contentDescription = stringResource(t.labelRes)) },
+                            icon = {
+                                NavTabIcon(
+                                    slot = navTileSlot(t),
+                                    fallbackIcon = t.icon,
+                                    contentDescription = label,
+                                    selected = selected
+                                )
+                            },
                             label = {
                                 Text(
-                                    stringResource(t.labelRes),
+                                    label,
                                     fontSize = 10.sp,
                                     maxLines = 1,
                                     softWrap = false
@@ -316,13 +351,22 @@ fun McApp() {
                             )
                         )
                     }
+                    val moreSelected = current?.page == SubPage.More
+                    val moreLabel = stringResource(R.string.mcapp_more)
                     NavigationBarItem(
-                        selected = current?.page == SubPage.More,
+                        selected = moreSelected,
                         onClick = { navigate(SubPage.More) },
-                        icon = { Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.mcapp_more)) },
+                        icon = {
+                            NavTabIcon(
+                                slot = SkinTileSlots.NAV_MORE,
+                                fallbackIcon = Icons.Outlined.MoreVert,
+                                contentDescription = moreLabel,
+                                selected = moreSelected
+                            )
+                        },
                         label = {
                             Text(
-                                stringResource(R.string.mcapp_more),
+                                moreLabel,
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 softWrap = false
@@ -338,6 +382,9 @@ fun McApp() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // 横屏/刘海屏（Android 15+ 强制 LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS）避让侧边挖孔；
+                // 竖屏下水平方向 cutout 为 0dp，不产生额外留白。
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 // 底部导航栏已经让位，但系统导航条（手势横条）仍在，这里只避让它，
                 // 不再额外留出任何「给底栏预留」的空白。
                 .then(if (deepLevel) Modifier.navigationBarsPadding() else Modifier)
@@ -474,13 +521,22 @@ private fun SubPageContent(
         )
         SubPage.Mcp -> McpScreen(vm = vm, onBack = onBack)
         SubPage.Ftp -> FtpScreen(vm = vm, onBack = onBack)
-        SubPage.Automation -> AutomationScreen(vm = vm, onBack = onBack)
+        SubPage.Automation -> AutomationScreen(
+            vm = vm,
+            onBack = onBack,
+            onOpenKeepAlive = { onNavigate(SubPage.KeepAlive, "") }
+        )
         SubPage.Theme -> ThemeScreen(onBack = onBack)
+        SubPage.Appearance -> AppearanceScreen(
+            onBack = onBack,
+            onOpenThemePacks = { onNavigate(SubPage.Theme, "") }
+        )
         SubPage.Players -> PlayersScreen(
             vm = vm,
             onNavigateProperties = { onNavigate(SubPage.Properties, "") },
             onNavigateOpGuide = { onNavigate(SubPage.OpLevelGuide, "") }
         )
+        SubPage.Donate -> DonateScreen(onBack = onBack)
         SubPage.More -> MoreScreen(
             onNetwork = { onNavigate(SubPage.Network, "") },
             onBackup = { onNavigate(SubPage.Backup, "") },
@@ -490,7 +546,7 @@ private fun SubPageContent(
             onWidgetSettings = { onNavigate(SubPage.WidgetSettings, "") },
             onMcp = { onNavigate(SubPage.Mcp, "") },
             onFtp = { onNavigate(SubPage.Ftp, "") },
-            onTheme = { onNavigate(SubPage.Theme, "") },
+            onAppearance = { onNavigate(SubPage.Appearance, "") },
             onAutomation = { onNavigate(SubPage.Automation, "") }
         )
     }
@@ -541,7 +597,10 @@ private fun PageForKey(
                     onPlayers = { onNavigate(SubPage.Players, "") }
                 )
                 McTab.Files -> FileManagerScreen(vm = vm)
-                McTab.Terminal -> TerminalScreen(vm = vm)
+                McTab.Terminal -> TerminalScreen(
+                    vm = vm,
+                    onOpenEnvManager = { tab -> onNavigate(SubPage.EnvManager, tab.toString()) }
+                )
                 McTab.Settings -> SettingsScreen(
                     vm = vm,
                     onNavigate = { page -> onNavigate(page, "") }
@@ -555,5 +614,37 @@ private fun PageForKey(
                 SubPageContent(entry = entry, vm = vm, onNavigate = onNavigate, onBack = onBack)
             }
         }
+    }
+}
+
+private fun navTileSlot(tab: McTab): String = when (tab) {
+    McTab.Dashboard -> SkinTileSlots.NAV_DASHBOARD
+    McTab.Download -> SkinTileSlots.NAV_DOWNLOAD
+    McTab.ServerManagement -> SkinTileSlots.NAV_SERVER
+    McTab.Files -> SkinTileSlots.NAV_FILES
+    McTab.Terminal -> SkinTileSlots.NAV_TERMINAL
+    McTab.Settings -> SkinTileSlots.NAV_SETTINGS
+}
+
+/** 底部导航图标：主题包给了自定义图标贴图就画彩色原图，没给就回退到默认线性 Icon。 */
+@Composable
+private fun NavTabIcon(
+    slot: String,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    selected: Boolean
+) {
+    val tile = skinTile(slot)
+    if (tile != null) {
+        Image(
+            bitmap = tile.bitmap,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(28.dp)
+                .alpha(if (selected) 1f else 0.90f)
+        )
+    } else {
+        Icon(fallbackIcon, contentDescription = contentDescription)
     }
 }

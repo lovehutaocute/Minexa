@@ -20,6 +20,7 @@ internal class RuntimeDelegateGraph(
     private val updateConfig: ((McConfig) -> McConfig) -> Unit,
     private val updateAndSaveConfig: ((McConfig) -> McConfig) -> McConfig,
     private val formatMessage: (Int, List<Any?>) -> String,
+    private val onBeforeDeleteProotContainer: (ProotDistro) -> Unit = {},
     private val reportMessage: (String) -> Unit,
     private val reportError: (String) -> Unit
 ) {
@@ -71,6 +72,7 @@ internal class RuntimeDelegateGraph(
             isInstalling = isInstalling,
             setJavaOperation = java::setJavaOperation,
             refreshJava = java::refreshJava,
+            onBeforeDeleteContainer = onBeforeDeleteProotContainer,
             reportMessage = reportMessage,
             reportError = reportError
         )

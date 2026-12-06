@@ -127,8 +127,15 @@ internal class AppUpdateDelegate(
             if (!AppUpdateService.isApk(file)) {
                 throw IllegalStateException(str(R.string.err_apk_corrupt))
             }
-            val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-                ?: throw IllegalStateException(str(R.string.err_apk_read_pkg))
+            val archive = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageArchiveInfo(
+                    file.absolutePath,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            } ?: throw IllegalStateException(str(R.string.err_apk_read_pkg))
             if (archive.packageName != context.packageName) {
                 throw IllegalStateException(str(R.string.err_apk_pkg_mismatch))
             }
@@ -156,10 +163,20 @@ internal class AppUpdateDelegate(
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 clipData = ClipData.newRawUri("update-apk", uri)
             }
-            val installers = context.packageManager.queryIntentActivities(
-                intent,
-                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
-            )
+            val installers = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentActivities(
+                    intent,
+                    android.content.pm.PackageManager.ResolveInfoFlags.of(
+                        android.content.pm.PackageManager.MATCH_DEFAULT_ONLY.toLong()
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentActivities(
+                    intent,
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+                )
+            }
             if (installers.isEmpty()) {
                 throw IllegalStateException(str(R.string.err_no_installer))
             }
@@ -178,13 +195,14 @@ internal class AppUpdateDelegate(
 
     fun installDownloadedUpdate(path: String) = installApk(app, File(path))
 
-    /** 自动检查发现新版时发系统通知，点击进入更新对话框 */
+    /** 自动检查发现新版时发系统通知，点击进入更新对话框（独立 ID，不覆盖前台服务 1001 通知） */
     private fun showUpdateNotification(app: Context, info: AppRelease) {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notifId = UPDATE_NOTIFICATION_ID
         val contentIntent = PendingIntent.getActivity(
-            app, 1001,
+            app, notifId,
             Intent(app, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("open_update", true)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -196,7 +214,11 @@ internal class AppUpdateDelegate(
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
             .build()
-        try { nm.notify(1001, notification) } catch (_: Exception) {}
+        try { nm.notify(notifId, notification) } catch (_: Exception) {}
+    }
+
+    private companion object {
+        private const val UPDATE_NOTIFICATION_ID = 2109
     }
 
     private fun str(id: Int, vararg args: Any?): String =

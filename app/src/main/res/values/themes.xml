@@ -8,4 +8,9 @@
         <item name="android:windowLightStatusBar" tools:targetApi="m">true</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
     </style>
+
+    <!-- Android 8–11 冷启动预览窗：用居中品牌图标替代纯白底，MainActivity.onCreate 会立刻切回正式主题 -->
+    <style name="Theme.MineServeMobile.Splash" parent="Theme.MineServeMobile">
+        <item name="android:windowBackground">@drawable/launch_screen</item>
+    </style>
 </resources>

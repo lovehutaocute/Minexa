@@ -46,8 +46,12 @@ internal class TunnelControlsDelegate(
         }
     }
 
-    /** 删除一份 FRP 配置；删的正好是当前配置时自动切到剩下的第一份。 */
+    /** 删除一份 FRP 配置；若正在运行则先停止该配置对应的隧道并清理状态。 */
     fun deleteFrpProfile(id: String) {
+        scope.launch {
+            runCatching { tunnelManager.stopFrpProfile(id) }
+            tunnelManager.removeFrpProfileState(id)
+        }
         updateConfig { cfg ->
             val left = cfg.frpProfiles.filterNot { it.id == id }
             cfg.copy(
@@ -67,17 +71,29 @@ internal class TunnelControlsDelegate(
 
     // ── 启停 ─────────────────────────────────────────────────
 
+    /** 启动当前激活的 FRP 配置（或作为无参入口）。 */
     fun startFrp() {
+        val profile = FrpProfiles.active(config.value)
+        if (profile == null) {
+            reportError(str(R.string.msg_frp_profile_required))
+            return
+        }
+        startFrpProfile(profile.id)
+    }
+
+    /** 启动指定 id 的 FRP 配置；支持多条 FRP 隧道同时运行。 */
+    fun startFrpProfile(profileId: String) {
         if (!isBootstrapped.value) {
             reportError(str(R.string.s192))
             return
         }
-        if (tunnelManager.frpState.value.status == TunnelStatus.Starting) {
+        val currentState = tunnelManager.frpProfileStates.value[profileId]
+        if (currentState?.status == TunnelStatus.Starting) {
             reportError(str(R.string.s200))
             return
         }
         val cfg = config.value
-        val profile = FrpProfiles.active(cfg)
+        val profile = cfg.frpProfiles.firstOrNull { it.id == profileId }
         if (profile == null) {
             reportError(str(R.string.msg_frp_profile_required))
             return
@@ -85,6 +101,9 @@ internal class TunnelControlsDelegate(
         FrpProfiles.validationError(profile)?.let {
             reportError(it)
             return
+        }
+        if (cfg.activeFrpProfileId != profileId) {
+            updateConfig { it.copy(activeFrpProfileId = profileId) }
         }
         scope.launch {
             try {
@@ -102,24 +121,96 @@ internal class TunnelControlsDelegate(
                     if (aligned.changed > 0) {
                         runtime = runtime.copy(frpConfigText = aligned.text)
                         tunnelManager.note(
-                            "配置里的转发端口 ${aligned.from} 不是游戏真实端口 $realPort，" +
+                            "[${profile.name}] 配置里的转发端口 ${aligned.from} 不是游戏真实端口 $realPort，" +
                                 "本次已按 $realPort 启动（你的配置原文没有被改）"
                         )
                     }
                 }
-                tunnelManager.startFrp(runtime)
-                reportStart(tunnelManager.frpState.value)
+                tunnelManager.startFrpProfile(profile, runtime)
+                val st = tunnelManager.frpProfileStates.value[profile.id] ?: tunnelManager.frpState.value
+                reportStart(st)
             } catch (e: Exception) {
                 reportError(str(R.string.s206, e.message))
             }
         }
     }
 
+    /** 停止指定 id 的 FRP 隧道，不影响其他并发隧道。 */
+    fun stopFrpProfile(profileId: String) {
+        scope.launch {
+            try {
+                tunnelManager.stopFrpProfile(profileId)
+                reportMessage(str(R.string.s207))
+            } catch (e: Exception) {
+                reportError(str(R.string.s208, e.message))
+            }
+        }
+    }
+
+    /** 停止全部正在运行的 FRP 隧道。 */
     fun stopFrp() {
         scope.launch {
             try {
                 tunnelManager.stopFrp()
                 reportMessage(str(R.string.s207))
+            } catch (e: Exception) {
+                reportError(str(R.string.s208, e.message))
+            }
+        }
+    }
+
+    fun startPlayit() {
+        if (tunnelManager.playitState.value.status == TunnelStatus.Starting) {
+            reportError(str(R.string.s200))
+            return
+        }
+        scope.launch {
+            try {
+                refreshServerPropertiesNow()
+                val targetPort = realServerPort()
+                val result = tunnelManager.startPlayit(
+                    config.value.copy(localPort = targetPort, tunnelType = TunnelType.Playit)
+                )
+                result.exceptionOrNull()?.let { err ->
+                    reportError(err.message ?: str(R.string.s204, ""))
+                } ?: reportStart(tunnelManager.playitState.value)
+            } catch (e: Exception) {
+                reportError(str(R.string.s206, e.message))
+            }
+        }
+    }
+
+    fun stopPlayit() {
+        scope.launch {
+            try {
+                tunnelManager.stopPlayit()
+                reportMessage(str(R.string.s207))
+            } catch (e: Exception) {
+                reportError(str(R.string.s208, e.message))
+            }
+        }
+    }
+
+    fun hasPlayitSavedSecret(): Boolean =
+        tunnelManager.playitBackend?.hasSavedSecret() == true
+
+    fun isPlayitBinaryAvailable(): Boolean =
+        tunnelManager.playitBackend?.isBinaryAvailable() == true
+
+    fun clearPlayitSecret() {
+        scope.launch {
+            runCatching { tunnelManager.stopPlayit() }
+            tunnelManager.playitBackend?.clearSavedSecret()
+            updateConfig { it.copy(playitSecret = "") }
+            reportMessage(str(R.string.net_playit_secret_cleared))
+        }
+    }
+
+    fun stopAllTunnels() {
+        scope.launch {
+            try {
+                tunnelManager.stop()
+                reportMessage(str(R.string.net_all_tunnels_stopped))
             } catch (e: Exception) {
                 reportError(str(R.string.s208, e.message))
             }

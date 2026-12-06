@@ -272,7 +272,13 @@ class StunTcpSession private constructor(
          * `SO_REUSEADDR`，正是内核 bind 冲突检查所读的那个标志。
          */
         private fun enableReuseAddress(socket: Socket) {
-            socket.setOption(StandardSocketOptions.SO_REUSEADDR, true)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                socket.setOption(StandardSocketOptions.SO_REUSEADDR, true)
+            } else {
+                // Android 9–12 (API 28–32) 没有 java.net.Socket#setOption（API 33 新增），
+                // 直接调 reuseAddress = true 同样设置内核 SOL_SOCKET / SO_REUSEADDR。
+                socket.reuseAddress = true
+            }
         }
 
         /**

@@ -101,19 +101,99 @@ static void preload_jre_libs(const char *java_home) {
     }
 }
 
+static int find_jvm_dir(const char *java_home, char *out_jvm_dir, size_t out_size,
+                        char *out_lib_root, size_t lib_root_size) {
+    static const char *const jvm_rel[] = {
+        "lib/server/libjvm.so",
+        "lib/client/libjvm.so",
+        "lib/aarch64/server/libjvm.so",
+        "lib/aarch64/client/libjvm.so",
+        "jre/lib/aarch64/server/libjvm.so",
+        "jre/lib/aarch64/client/libjvm.so",
+        NULL
+    };
+    static const char *const lib_rel[] = {
+        "lib",
+        "lib/aarch64",
+        "jre/lib/aarch64",
+        NULL
+    };
+    out_jvm_dir[0] = '\0';
+    out_lib_root[0] = '\0';
+    for (int i = 0; jvm_rel[i] != NULL; i++) {
+        char probe[PATH_MAX];
+        snprintf(probe, sizeof(probe), "%s/%s", java_home, jvm_rel[i]);
+        if (access(probe, F_OK) == 0) {
+            snprintf(out_jvm_dir, out_size, "%s", probe);
+            char *slash = strrchr(out_jvm_dir, '/');
+            if (slash) *slash = '\0';
+            break;
+        }
+    }
+    for (int i = 0; lib_rel[i] != NULL; i++) {
+        char probe[PATH_MAX];
+        snprintf(probe, sizeof(probe), "%s/%s", java_home, lib_rel[i]);
+        if (access(probe, F_OK) == 0) {
+            snprintf(out_lib_root, lib_root_size, "%s", probe);
+            break;
+        }
+    }
+    return out_jvm_dir[0] != '\0';
+}
+
+/*
+ * OpenJDK libjli.so 的 RequiresSetenv() 要求 LD_LIBRARY_PATH 以 dirname(libjvm.so) 开头，
+ * 否则会尝试 execve("$JAVA_HOME/bin/java") 重设环境变量（Android app_data_file 禁止 exec，
+ * 会直接报 Permission denied）。在调 JLI_Launch 前保证前缀对齐。
+ */
+static void ensure_ld_library_path_prefix(const char *java_home) {
+    char jvm_dir[PATH_MAX];
+    char lib_root[PATH_MAX];
+    if (!find_jvm_dir(java_home, jvm_dir, sizeof(jvm_dir), lib_root, sizeof(lib_root))) {
+        return;
+    }
+    char desired[PATH_MAX * 2 + 4];
+    if (lib_root[0] != '\0') {
+        snprintf(desired, sizeof(desired), "%s:%s", jvm_dir, lib_root);
+    } else {
+        snprintf(desired, sizeof(desired), "%s", jvm_dir);
+    }
+    const char *cur = getenv("LD_LIBRARY_PATH");
+    size_t desired_len = strlen(desired);
+    if (cur && strncmp(cur, desired, desired_len) == 0 &&
+        (cur[desired_len] == '\0' || cur[desired_len] == ':')) {
+        return;
+    }
+    size_t cur_len = cur ? strlen(cur) : 0;
+    size_t total = desired_len + 1 + cur_len + 1;
+    char *updated = (char *) malloc(total);
+    if (!updated) return;
+    if (cur && cur[0] != '\0') {
+        snprintf(updated, total, "%s:%s", desired, cur);
+    } else {
+        snprintf(updated, total, "%s", desired);
+    }
+    setenv("LD_LIBRARY_PATH", updated, 1);
+    free(updated);
+}
+
 int main(int argc, char **argv) {
     disable_heap_tagging();
 
-    const char *java_home = getenv("JAVA_HOME");
-    if (!java_home || java_home[0] == '\0') {
+    const char *raw_java_home = getenv("JAVA_HOME");
+    if (!raw_java_home || raw_java_home[0] == '\0') {
         LOGE("JAVA_HOME 未设置");
         return 1;
     }
+    char real_java_home[PATH_MAX];
+    const char *java_home = realpath(raw_java_home, real_java_home) ? real_java_home : raw_java_home;
+
     const char *libjli_path = getenv("EC_LIBJLI");
     if (!libjli_path || libjli_path[0] == '\0') {
         libjli_path = "libjli.so";
     }
 
+    ensure_ld_library_path_prefix(java_home);
     preload_jre_libs(java_home);
 
     dlerror();

@@ -2,6 +2,7 @@ package com.mineserve.mobile.data
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import androidx.core.app.NotificationCompat
 import com.mineserve.mobile.R
@@ -21,6 +22,8 @@ object ServerEventNotifier {
     const val ID_STOPPED = 2104
     const val ID_SCHEDULE_FAIL = 2105
     const val ID_BACKUP_DONE = 2106
+    const val ID_BOOT_FGS_BLOCKED = 2107
+    const val ID_AUTOMATION_NOTIFY = 2108
 
     fun level(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_LEVEL, 1)
@@ -51,7 +54,14 @@ object ServerEventNotifier {
      * 按当前等级发送通知；requiredLevel 表示事件所需的档位（1=重要，2=全部）。
      * 玩家事件使用固定 id 覆盖更新，避免快速加入/离开时刷出多张通知。
      */
-    fun notify(context: Context, title: String, text: String, id: Int, requiredLevel: Int) {
+    fun notify(
+        context: Context,
+        title: String,
+        text: String,
+        id: Int,
+        requiredLevel: Int,
+        contentIntent: PendingIntent? = null
+    ) {
         if (level(context) < requiredLevel) return
         try {
             createChannel(context)
@@ -60,6 +70,7 @@ object ServerEventNotifier {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .apply { if (contentIntent != null) setContentIntent(contentIntent) }
                 .setAutoCancel(true)
                 .build()
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)

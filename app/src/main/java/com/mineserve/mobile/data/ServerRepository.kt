@@ -310,6 +310,29 @@ class ServerRepository(
         return updated
     }
 
+    /**
+     * 原子读改写配置并**立即同步落盘**（绕过 300ms 防抖）。
+     *
+     * 用于后台闹钟、Service 或 WorkManager 执行完任务后保存 `lastRunMs`/`nextRunMs`：
+     * 后台轻量进程随时可能被系统挂起或冻结，不能依赖 300ms 防抖延迟写入。
+     */
+    suspend fun updateAndSaveConfigImmediate(transform: (McConfig) -> McConfig): McConfig {
+        val updated = updateConfig(transform)
+        if (!configDecodeFailed) {
+            try {
+                context.configDataStore.edit { prefs ->
+                    prefs[CONFIG_KEY] = json.encodeToString(McConfig.serializer(), updated)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "立即落盘配置失败，已回退队列重排: ${e.message}", e)
+                saveChannel.trySend(updated)
+            }
+        }
+        return updated
+    }
+
     /** 当前配置的内存快照（已含尚未落盘的修改）。 */
     fun currentConfig(): McConfig {
         ensureConfigLoaded()

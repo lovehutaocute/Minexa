@@ -124,7 +124,7 @@ internal class ConsoleLineDelegate(
                     }
                 }
             }
-            if (!handled && startupPhase == StartupPhase.Ready) markServerReady()
+            if (startupPhase == StartupPhase.Ready) markServerReady()
         } catch (_: Exception) {
             // 解析失败不影响正常运行
         }
@@ -162,7 +162,9 @@ internal class ConsoleLineDelegate(
         )
     }
     private fun updateStartupPhaseFromLog(phase: StartupPhase?) {
-        phase ?: return
+        // Ready 必须经由 markServerReady() 原子地同步设置 startupPhase 与 runningSinceMs，
+        // 避免 startupPhase 先变为 Ready 而 runningSinceMs 仍为 0 的不一致状态。
+        if (phase == null || phase == StartupPhase.Ready) return
         repo.updateServerState { state ->
             if (!state.isRunning || state.startupPhase == StartupPhase.Ready) return@updateServerState state
             if (phase.progress <= state.startupPhase.progress) return@updateServerState state

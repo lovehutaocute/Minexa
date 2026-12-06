@@ -43,10 +43,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.ui.HeaderBlock
+import com.mineserve.mobile.ui.McSurfaceCard
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.Indigo
@@ -113,16 +115,27 @@ fun ServerManagementScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 2.dp)
             ) {
+                val isStarting = state.isRunning && state.runningSinceMs == 0L
+                val dotColor = when {
+                    isStarting -> Color(0xFFFFA726)
+                    state.isRunning -> Mint
+                    else -> Muted
+                }
+                val statusText = when {
+                    isStarting -> stringResource(R.string.widget_status_starting)
+                    state.isRunning -> stringResource(R.string.sm_running)
+                    else -> stringResource(R.string.sm_not_running)
+                }
                 Box(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(McShape.Circle)
-                        .background(if (state.isRunning) Mint else Muted)
+                        .background(dotColor)
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(
-                    if (state.isRunning) stringResource(R.string.sm_running) else stringResource(R.string.sm_not_running),
-                    color = if (state.isRunning) Mint else Muted,
+                    statusText,
+                    color = dotColor,
                     fontSize = 12.sp
                 )
             }
@@ -289,15 +302,12 @@ private fun ManagementEntry(title: String, description: String, icon: androidx.c
     // 与 McCard 同款外观：统一圆角 + 1dp 描边 + 极浅投影 + 统一内边距，
     // 加入吨位感图标底托、右箭头导引与轻按压反馈。
     val haptic = rememberTickHaptic()
-    Card(
+    McSurfaceCard(
         onClick = { haptic(); onClick() },
         modifier = Modifier
             .fillMaxWidth()
             .pressScale(pressedScale = 0.985f),
-        shape = McShape.Card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line)
+        shape = McShape.Card
     ) {
         androidx.compose.foundation.layout.Row(
             Modifier.padding(McSpacing.CardInner),

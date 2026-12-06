@@ -93,6 +93,10 @@ import com.mineserve.mobile.R
 import com.mineserve.mobile.ui.ConfirmDialog
 import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
+import com.mineserve.mobile.ui.TerminalContainer
+import com.mineserve.mobile.ui.TerminalContainerStatus
+import com.mineserve.mobile.ui.TerminalDisplayLine
+import com.mineserve.mobile.ui.TerminalLogTone
 import com.mineserve.mobile.ui.TerminalSession
 import com.mineserve.mobile.ui.TerminalSessionType
 import com.mineserve.mobile.ui.components.AppDialog
@@ -142,10 +146,34 @@ private val quickMcCommands = listOf(
 )
 
 @Composable
-fun TerminalScreen(vm: McViewModel) {
+fun TerminalScreen(
+    vm: McViewModel,
+    onOpenEnvManager: (Int) -> Unit = {}
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE) }
     var lightTheme by remember { mutableStateOf(prefs.getBoolean(KEY_TERMINAL_LIGHT, false)) }
+    // 终端页拥有独立的深/浅色背景（默认深色），进入时同步状态栏图标亮暗色，
+    // 避免系统浅色模式下在深色终端顶部出现「黑底黑字」不可见的状态栏时间与信号图标。
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    if (!hostView.isInEditMode) {
+        DisposableEffect(lightTheme, systemDark) {
+            val window = generateSequence(hostView.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>()
+                .firstOrNull()?.window
+            if (window != null) {
+                androidx.core.view.WindowCompat.getInsetsController(window, hostView)
+                    .isAppearanceLightStatusBars = lightTheme
+            }
+            onDispose {
+                if (window != null) {
+                    androidx.core.view.WindowCompat.getInsetsController(window, hostView)
+                        .isAppearanceLightStatusBars = !systemDark
+                }
+            }
+        }
+    }
     CompositionLocalProvider(
         LocalTerminalPalette provides if (lightTheme) LightTerminalPalette else DarkTerminalPalette
     ) {
@@ -156,7 +184,8 @@ fun TerminalScreen(vm: McViewModel) {
             onLightThemeChange = { on ->
                 lightTheme = on
                 prefs.edit().putBoolean(KEY_TERMINAL_LIGHT, on).apply()
-            }
+            },
+            onOpenEnvManager = onOpenEnvManager
         )
     }
 }
@@ -166,24 +195,27 @@ private fun TerminalPane(
     vm: McViewModel,
     prefs: SharedPreferences,
     lightTheme: Boolean,
-    onLightThemeChange: (Boolean) -> Unit
+    onLightThemeChange: (Boolean) -> Unit,
+    onOpenEnvManager: (Int) -> Unit
 ) {
     val sessions by vm.terminalSessions.collectAsState()
     val activeId by vm.activeTerminalSessionId.collectAsState()
     val active = sessions.firstOrNull { it.id == activeId } ?: sessions.firstOrNull() ?: return
 
     val mcSnapshot by vm.mcTerminalSnapshot.collectAsState()
-    val termuxSnapshots by vm.termuxSnapshots.collectAsState()
+    val mcConsoleLines by vm.terminalConsoleLines.collectAsState()
+    val sessionSnapshots by vm.sessionSnapshots.collectAsState()
+    val terminalContainers by vm.terminalContainers.collectAsState()
     val serverProps by vm.serverProperties.collectAsState()
     val context = LocalContext.current
     val pal = LocalTerminalPalette.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var rawFocusTick by remember { mutableIntStateOf(0) }
 
-    // 全新双模式交互体验：默认在 Termux 会话开启原始 PTY 模式，MC 会话可随时一键切换
+    // 全新双模式交互体验：默认在容器会话开启原始 PTY 模式，MC 会话可随时一键切换
     var rawMode by remember(active.id, prefs) {
         mutableStateOf(
-            if (active.type == TerminalSessionType.Termux) true
+            if (active.type == TerminalSessionType.Container) true
             else prefs.getBoolean(KEY_TERMINAL_RAW_MODE, false)
         )
     }
@@ -198,28 +230,41 @@ private fun TerminalPane(
 
     var translateLogs by remember { mutableStateOf(prefs.getBoolean("localize", true)) }
     var showSettings by remember { mutableStateOf(false) }
+    var showContainerPicker by remember { mutableStateOf(false) }
+    var containerGuidanceTarget by remember { mutableStateOf<TerminalContainer?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     val isChineseUi = java.util.Locale.getDefault().language == "zh"
-    var autoScrollPaused by rememberSaveable { mutableStateOf(false) }
+    var autoScrollPaused by rememberSaveable(active.id) { mutableStateOf(false) }
     var pendingDangerousCommand by remember { mutableStateOf<String?>(null) }
-    val listState = rememberLazyListState()
+    val listState = remember(active.id) { LazyListState() }
+
+    LaunchedEffect(translateLogs, isChineseUi) {
+        vm.setLogTranslationEnabled(translateLogs && isChineseUi)
+    }
 
     LaunchedEffect(Unit) {
-        vm.setLogTranslationEnabled(translateLogs && isChineseUi)
         vm.loadRecentTerminalLog()
         vm.loadServerProperties()
+        vm.refreshTerminalContainers()
+    }
+
+    LaunchedEffect(showContainerPicker) {
+        if (showContainerPicker) {
+            containerGuidanceTarget = null
+            vm.refreshTerminalContainers()
+        }
     }
 
     LaunchedEffect(active.id, active.type) {
-        if (active.type == TerminalSessionType.Termux) {
-            vm.ensureTermuxInteractiveShell(active.id)
+        if (active.type == TerminalSessionType.Container) {
+            vm.ensureContainerInteractiveShell(active.id)
         }
     }
 
     val activeSnapshot: TerminalSnapshot = if (active.type == TerminalSessionType.Minecraft) {
         mcSnapshot
     } else {
-        termuxSnapshots[active.id] ?: TerminalSnapshot(emptyList(), 0, 0, 80, 24)
+        sessionSnapshots[active.id] ?: TerminalSnapshot(emptyList(), 0, 0, 80, 24)
     }
 
     val sendRawBytes: (ByteArray) -> Unit = { bytes ->
@@ -241,7 +286,7 @@ private fun TerminalPane(
         )
         if (dangerous) {
             pendingDangerousCommand = command
-        } else if (active.type == TerminalSessionType.Termux) {
+        } else if (active.type == TerminalSessionType.Container) {
             vm.executeTerminalCommand(active.id, command)
         } else if (command.trim() == "save-all") {
             vm.saveWorld()
@@ -259,7 +304,7 @@ private fun TerminalPane(
             }
             histPos = cmdHistory.size
             histStash = ""
-            if (active.type == TerminalSessionType.Termux && active.busy) {
+            if (active.type == TerminalSessionType.Container && active.busy) {
                 if (!vm.sendTerminalRawBytes(active.id, (text + "\r").toByteArray(Charsets.UTF_8))) {
                     vm.sendTerminalInput(active.id, text)
                 }
@@ -363,12 +408,22 @@ private fun TerminalPane(
                 onTogglePause = { autoScrollPaused = !autoScrollPaused },
                 onCopy = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = activeSnapshot.lines.joinToString("\n") { it.plainText }
-                    clipboard.setPrimaryClip(ClipData.newPlainText(active.name, text))
+                    val rawText = if (active.type == TerminalSessionType.Minecraft && !rawMode) {
+                        val original = vm.consoleLines.value
+                        if (original.isNotEmpty()) {
+                            original.joinToString("\n")
+                        } else {
+                            activeSnapshot.lines.joinToString("\n") { it.plainText }
+                        }
+                    } else {
+                        activeSnapshot.lines.joinToString("\n") { it.plainText }
+                    }
+                    val safeText = if (rawText.length > 240_000) rawText.takeLast(240_000) else rawText
+                    runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(active.name, safeText)) }
                     Toast.makeText(context, context.getString(R.string.tm_copied), Toast.LENGTH_SHORT).show()
                 },
                 onClear = clearSession,
-                onNewSession = { vm.createTerminalSession() },
+                onNewSession = { showContainerPicker = true },
                 onOpenSettings = { showSettings = true },
                 menuOpen = menuOpen,
                 onMenuOpenChange = { menuOpen = it },
@@ -379,6 +434,7 @@ private fun TerminalPane(
                 activeId = activeId,
                 onSelect = { vm.selectTerminalSession(it) },
                 onClose = { vm.closeTerminalSession(it) },
+                onAddSession = { showContainerPicker = true },
                 pal = pal
             )
             if (active.type == TerminalSessionType.Minecraft && !rawMode) {
@@ -406,25 +462,71 @@ private fun TerminalPane(
                         onSpecialKey = handleSpecialKey
                     )
                 }
-                key(active.id) {
-                    PtyTerminalViewport(
-                        sessionId = active.id,
-                        snapshot = activeSnapshot,
-                        rawMode = rawMode,
-                        listState = listState,
-                        autoScrollPaused = autoScrollPaused,
-                        pal = pal,
-                        onResize = { cols, rows -> vm.resizeTerminalSession(active.id, cols, rows) },
-                        onTapTerminal = {
-                            if (rawMode) {
-                                rawFocusTick++
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                key(active.id, rawMode) {
+                    if (active.type == TerminalSessionType.Minecraft && !rawMode) {
+                        McLineConsoleViewport(
+                            lines = mcConsoleLines,
+                            emptyMessage = stringResource(R.string.tm_empty),
+                            listState = listState,
+                            autoScrollPaused = autoScrollPaused,
+                            pal = pal,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        PtyTerminalViewport(
+                            sessionId = active.id,
+                            snapshot = activeSnapshot,
+                            emptyMessage = if (active.type == TerminalSessionType.Minecraft) {
+                                stringResource(R.string.tm_empty)
+                            } else {
+                                stringResource(R.string.term_container_empty, active.name)
+                            },
+                            rawMode = rawMode,
+                            listState = listState,
+                            autoScrollPaused = autoScrollPaused,
+                            pal = pal,
+                            onResize = { cols, rows -> vm.resizeTerminalSession(active.id, cols, rows) },
+                            onTapTerminal = {
+                                if (rawMode) {
+                                    rawFocusTick++
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showContainerPicker) {
+        TerminalContainerPickerDialog(
+            containers = terminalContainers,
+            guidanceTarget = containerGuidanceTarget,
+            onSelectContainer = { status ->
+                if (status.ready) {
+                    vm.createTerminalSession(status.container)
+                    showContainerPicker = false
+                    containerGuidanceTarget = null
+                } else {
+                    containerGuidanceTarget = status.container
+                }
+            },
+            onGoInstall = { container ->
+                showContainerPicker = false
+                containerGuidanceTarget = null
+                val tab = when (container) {
+                    is TerminalContainer.Termux -> ENV_TAB_TERMUX
+                    is TerminalContainer.Proot -> ENV_TAB_JAVA
+                    is TerminalContainer.Native -> ENV_TAB_TERMUX
+                }
+                onOpenEnvManager(tab)
+            },
+            onDismiss = {
+                showContainerPicker = false
+                containerGuidanceTarget = null
+            }
+        )
     }
 
     if (showSettings) {
@@ -611,9 +713,79 @@ private fun HiddenRawPtyInputBridge(
 }
 
 @Composable
+private fun McLineConsoleViewport(
+    lines: List<TerminalDisplayLine>,
+    emptyMessage: String,
+    listState: LazyListState,
+    autoScrollPaused: Boolean,
+    pal: TerminalPalette,
+    modifier: Modifier = Modifier
+) {
+    val tailKey = lines.size to (lines.lastOrNull()?.id ?: -1L)
+    var userScrolledUp by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible < layout.totalItemsCount - 2
+        }.distinctUntilChanged().collect { userScrolledUp = it }
+    }
+    LaunchedEffect(listState, autoScrollPaused, tailKey) {
+        if (autoScrollPaused || userScrolledUp || listState.isScrollInProgress) return@LaunchedEffect
+        if (lines.isEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        listState.scrollToItem(lines.lastIndex)
+    }
+    LaunchedEffect(autoScrollPaused) {
+        if (!autoScrollPaused && lines.isNotEmpty()) {
+            userScrolledUp = false
+            listState.scrollToItem(lines.lastIndex)
+        }
+    }
+
+    if (lines.isEmpty()) {
+        EmptyTerminalState(message = emptyMessage, pal = pal, modifier = modifier)
+    } else {
+        LazyColumn(
+            state = listState,
+            modifier = modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            items(
+                count = lines.size,
+                key = { idx -> lines[idx].id },
+                contentType = { "mc-line" }
+            ) { idx ->
+                val row = lines[idx]
+                val color = when (row.tone) {
+                    TerminalLogTone.Command -> pal.logCommand
+                    TerminalLogTone.Error -> pal.logError
+                    TerminalLogTone.Warning -> pal.logWarning
+                    TerminalLogTone.Info -> pal.logInfo
+                    TerminalLogTone.Debug -> pal.logDebug
+                    TerminalLogTone.Download -> pal.logDownload
+                    TerminalLogTone.Success -> pal.logSuccess
+                    TerminalLogTone.Default -> pal.logDefault
+                }
+                Text(
+                    text = row.text,
+                    color = color,
+                    style = logTextStyle,
+                    softWrap = true
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PtyTerminalViewport(
     sessionId: String,
     snapshot: TerminalSnapshot,
+    emptyMessage: String,
     rawMode: Boolean,
     listState: LazyListState,
     autoScrollPaused: Boolean,
@@ -673,7 +845,7 @@ private fun PtyTerminalViewport(
         }
 
         if (lines.isEmpty()) {
-            EmptyTerminalState(pal = pal, modifier = Modifier.fillMaxSize())
+            EmptyTerminalState(message = emptyMessage, pal = pal, modifier = Modifier.fillMaxSize())
         } else {
             LazyColumn(
                 state = listState,
@@ -689,8 +861,9 @@ private fun PtyTerminalViewport(
                 ) { idx ->
                     val styledLine = lines[idx]
                     val showCursor = rawMode && idx == snapshot.cursorLineIndex
-                    val annotated = remember(styledLine, showCursor, snapshot.cursorCol, pal) {
-                        buildTerminalAnnotatedLine(styledLine, showCursor, snapshot.cursorCol, pal)
+                    val cursorColKey = if (showCursor) snapshot.cursorCol else -1
+                    val annotated = remember(styledLine, showCursor, cursorColKey, pal) {
+                        buildTerminalAnnotatedLine(styledLine, showCursor, cursorColKey, pal)
                     }
                     Text(
                         text = annotated,
@@ -1124,6 +1297,7 @@ private fun SessionTabs(
     activeId: String,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
+    onAddSession: () -> Unit,
     pal: TerminalPalette
 ) {
     Row(
@@ -1137,6 +1311,13 @@ private fun SessionTabs(
     ) {
         sessions.forEach { session ->
             val selected = session.id == activeId
+            val closable = session.type != TerminalSessionType.Minecraft
+            val badge = when (val c = session.container) {
+                null -> stringResource(R.string.term_badge_mc)
+                is TerminalContainer.Native -> stringResource(R.string.term_badge_native)
+                is TerminalContainer.Termux -> stringResource(R.string.term_badge_termux)
+                is TerminalContainer.Proot -> "PRoot"
+            }
             Row(
                 modifier = Modifier
                     .height(SessionChipHeight)
@@ -1144,11 +1325,29 @@ private fun SessionTabs(
                     .background(if (selected) pal.accent else pal.chipBg)
                     .clickable { onSelect(session.id) }
                     .padding(
-                        start = 14.dp,
-                        end = if (session.type == TerminalSessionType.Termux) 4.dp else 14.dp
+                        start = 12.dp,
+                        end = if (closable) 4.dp else 14.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .clip(McShape.Small)
+                        .background(
+                            if (selected) pal.onAccent.copy(alpha = 0.18f)
+                            else pal.surface.copy(alpha = 0.7f)
+                        )
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        badge,
+                        color = if (selected) pal.onAccent else pal.muted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 Text(
                     session.name,
                     color = if (selected) pal.onAccent else pal.muted,
@@ -1157,9 +1356,9 @@ private fun SessionTabs(
                     maxLines = 1,
                     modifier = Modifier
                         .widthIn(max = 180.dp)
-                        .then(if (session.type == TerminalSessionType.Termux) Modifier.padding(end = 2.dp) else Modifier)
+                        .then(if (closable) Modifier.padding(end = 2.dp) else Modifier)
                 )
-                if (session.type == TerminalSessionType.Termux) {
+                if (closable) {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -1176,6 +1375,21 @@ private fun SessionTabs(
                     }
                 }
             }
+        }
+        Box(
+            modifier = Modifier
+                .size(SessionChipHeight)
+                .clip(McShape.Chip)
+                .background(pal.chipBg)
+                .clickable(onClick = onAddSession),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.Add,
+                contentDescription = stringResource(R.string.tm_new_session),
+                tint = pal.ink,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -1216,7 +1430,147 @@ private fun QuickCommandRow(onSend: (String) -> Unit, pal: TerminalPalette) {
 }
 
 @Composable
-private fun EmptyTerminalState(pal: TerminalPalette, modifier: Modifier = Modifier) {
+private fun TerminalContainerPickerDialog(
+    containers: List<TerminalContainerStatus>,
+    guidanceTarget: TerminalContainer?,
+    onSelectContainer: (TerminalContainerStatus) -> Unit,
+    onGoInstall: (TerminalContainer) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AppDialog(
+        onDismissRequest = onDismiss,
+        shape = McShape.Dialog,
+        title = { Text(stringResource(R.string.term_picker_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    stringResource(R.string.term_picker_desc),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+                containers.forEach { item ->
+                    val title = when (val c = item.container) {
+                        is TerminalContainer.Native -> stringResource(R.string.term_picker_native_title)
+                        is TerminalContainer.Termux -> stringResource(R.string.term_picker_termux_title)
+                        is TerminalContainer.Proot -> stringResource(R.string.term_picker_proot_title, c.distro.displayName)
+                    }
+                    val desc = when (item.container) {
+                        is TerminalContainer.Native -> stringResource(R.string.term_picker_native_desc)
+                        is TerminalContainer.Termux -> stringResource(R.string.term_picker_termux_desc)
+                        is TerminalContainer.Proot -> stringResource(R.string.term_picker_proot_desc)
+                    }
+                    val highlighted = guidanceTarget == item.container
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(McShape.Row)
+                            .background(
+                                if (highlighted) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (highlighted) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                shape = McShape.Row
+                            )
+                            .clickable { onSelectContainer(item) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                desc,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(McShape.Chip)
+                                .background(
+                                    if (item.ready) Color(0xFF16A34A).copy(alpha = 0.14f)
+                                    else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (item.ready) R.string.term_picker_status_ready
+                                    else R.string.term_picker_status_missing
+                                ),
+                                color = if (item.ready) Color(0xFF15803D)
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                guidanceTarget?.let { target ->
+                    val hint = when (target) {
+                        is TerminalContainer.Native -> stringResource(R.string.term_container_not_ready_native)
+                        is TerminalContainer.Termux -> stringResource(R.string.term_picker_need_termux_hint)
+                        is TerminalContainer.Proot -> stringResource(R.string.term_picker_need_proot_hint)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(McShape.Row)
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            hint,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                        if (target !is TerminalContainer.Native) {
+                            Spacer(Modifier.height(4.dp))
+                            TextButton(
+                                onClick = { onGoInstall(target) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.term_picker_goto_install),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.env_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun EmptyTerminalState(
+    message: String,
+    pal: TerminalPalette,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1240,7 +1594,7 @@ private fun EmptyTerminalState(pal: TerminalPalette, modifier: Modifier = Modifi
         }
         Spacer(Modifier.height(14.dp))
         Text(
-            stringResource(R.string.tm_empty),
+            message,
             color = pal.muted,
             fontSize = 12.sp,
             lineHeight = 18.sp,

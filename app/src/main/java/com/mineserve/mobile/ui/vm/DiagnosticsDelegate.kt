@@ -182,13 +182,16 @@ internal class DiagnosticsDelegate(
             )
         } else {
             val dir = runtime.serverDirFor(active.dirName)
-            val entryName = active.serverFile?.trim()?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
-            val jar = entryName?.let { File(dir, it) }
+            val entryName = active.serverFile?.trim()?.takeIf { it.isNotBlank() }
+            val resolvedEntry = com.mineserve.mobile.server.ServerCoreDetector.resolveEntryFile(dir, entryName)
+                ?: com.mineserve.mobile.server.ServerCoreDetector.detect(dir).serverFile?.let {
+                    com.mineserve.mobile.server.ServerCoreDetector.resolveEntryFile(dir, it)
+                }
             val dirReady = dir.isDirectory && dir.canRead() && dir.canWrite()
             checks += DiagnosticCheck(
                 "core", str(R.string.diag_check_core),
-                if (!dirReady) str(R.string.diag_check_core_dir_bad) else if (jar?.isFile != true) str(R.string.diag_check_core_entry_missing, entryName ?: "未指定") else str(R.string.diag_check_core_ok, active.name),
-                if (dirReady && jar?.isFile == true) DiagnosticStatus.Pass else DiagnosticStatus.Failed
+                if (!dirReady) str(R.string.diag_check_core_dir_bad) else if (resolvedEntry?.isFile != true) str(R.string.diag_check_core_entry_missing, entryName ?: "未指定") else str(R.string.diag_check_core_ok, active.name),
+                if (dirReady && resolvedEntry?.isFile == true) DiagnosticStatus.Pass else DiagnosticStatus.Failed
             )
             val fontNeeded = runtime.needsFontRuntime(active.core)
             // 用接收 vendor 的版本：Proot / Termux Java 8 的字体在容器内，

@@ -6,7 +6,8 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -38,6 +39,7 @@ import kotlin.concurrent.thread
 class FrpcProcessManager private constructor(private val appContext: Context) {
 
     companion object {
+        const val DEFAULT_SLOT = "__default__"
         private const val MAX_LOG_LINES = 2000
 
         /**
@@ -73,6 +75,22 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
             }
     }
 
+    private class SlotRuntime(
+        val slotId: String,
+        val logTag: String? = null
+    ) {
+        @Volatile var process: Process? = null
+        @Volatile var currentStatus: TunnelStatus? = null
+        @Volatile var stopping: Boolean = false
+        val logLock = Any()
+        val logBuffer = ArrayDeque<String>()
+        @Volatile var onLog: ((String) -> Unit)? = null
+        @Volatile var onState: ((TunnelStatus?, Int?) -> Unit)? = null
+    }
+
+    private val slots = ConcurrentHashMap<String, SlotRuntime>()
+    private val slotStartLock = Any()
+
     private val logLock = Any()
     private val logBuffer = ArrayDeque<String>()
 
@@ -104,24 +122,41 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
     @Volatile
     private var stopping = false
 
-    /** 子进程 PID；未运行时返回 -1。 */
+    /** 子进程 PID；未运行时返回 -1。兼容 Android 9–13（反射字段）与 Android 14–17（Process.pid()）。 */
     val pid: Int
         get() {
             val p = process ?: return -1
-            return try {
+            runCatching {
+                (p.javaClass.getMethod("pid").invoke(p) as? Long)?.toInt()
+            }.getOrNull()?.let { if (it > 0) return it }
+            runCatching {
                 val field = p.javaClass.getDeclaredField("pid")
                 field.isAccessible = true
                 field.getInt(p)
-            } catch (_: Exception) {
-                -1
-            }
+            }.getOrNull()?.let { if (it > 0) return it }
+            return Regex("""\bpid=(\d+)""").find(p.toString())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
         }
 
     val isRunning: Boolean
         get() = process?.isAlive == true
 
+    /** 指定多实例槽位是否在运行。 */
+    fun isSlotRunning(slotId: String): Boolean =
+        if (slotId == DEFAULT_SLOT) isRunning else slots[slotId]?.process?.isAlive == true
+
+    /** 任意 frpc 进程（默认或任意槽位）是否在运行。 */
+    fun isAnyRunning(): Boolean =
+        isRunning || slots.values.any { it.process?.isAlive == true }
+
     /** 历史日志快照（供界面重建时回放）。 */
     fun logSnapshot(): List<String> = synchronized(logLock) { logBuffer.toList() }
+
+    /** 指定槽位的历史日志快照（多隧道各自诊断失败原因用）。 */
+    fun slotLogSnapshot(slotId: String): List<String> {
+        if (slotId == DEFAULT_SLOT) return logSnapshot()
+        val slot = slots[slotId] ?: return emptyList()
+        return synchronized(slot.logLock) { slot.logBuffer.toList() }
+    }
 
     /**
      * 注入日志与状态回调。
@@ -184,8 +219,188 @@ class FrpcProcessManager private constructor(private val appContext: Context) {
         synchronized(logLock) { logBuffer.clear() }
     }
 
+    fun clearSlotLog(slotId: String) {
+        if (slotId == DEFAULT_SLOT) {
+            clearLog()
+            return
+        }
+        val slot = slots[slotId] ?: return
+        synchronized(slot.logLock) { slot.logBuffer.clear() }
+    }
+
     /**
-     * 启动隧道。
+     * 启动一个独立的命名槽位（支持多个 FRP 隧道并发运行）。
+     *
+     * 每个 [slotId] 拥有独立的子进程、stdout 读取线程与独立日志缓冲，互不抢占。
+     */
+    fun startSlot(
+        slotId: String,
+        configFile: File,
+        runtime: FrpcRuntime,
+        extraEnv: Map<String, String> = emptyMap(),
+        logTag: String? = null,
+        onLog: ((String) -> Unit)? = null,
+        onState: (TunnelStatus?, Int?) -> Unit
+    ) {
+        if (slotId == DEFAULT_SLOT) {
+            start(configFile, runtime, extraEnv, owner = null)
+            return
+        }
+        synchronized(slotStartLock) {
+            val slot = slots.getOrPut(slotId) { SlotRuntime(slotId, logTag) }
+            if (slot.process?.isAlive == true) {
+                throw IllegalStateException("该隧道已在运行，请先停止")
+            }
+            validateLaunchPrereqs(configFile, runtime)
+            stopSlotProcess(slot)
+
+            slot.onLog = onLog
+            slot.onState = onState
+            slot.stopping = false
+
+            val loader = runtime.loaderFile!!
+            val pb = buildProcessBuilder(loader, configFile, runtime, extraEnv)
+            val p = pb.start()
+            slot.process = p
+            slot.currentStatus = TunnelStatus.Starting
+            emitSlotLog(slot, "[frpc${tagSuffix(logTag)}] 引擎 ${runtime.installedVersion ?: "(版本未知)"}，配置 ${configFile.name}")
+            onState(TunnelStatus.Starting, null)
+
+            thread(name = "frpc-stdout-${slotId.take(16)}") {
+                try {
+                    BufferedReader(InputStreamReader(p.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            val clean = ANSI_PATTERN.replace(line, "")
+                            emitSlotLog(slot, if (logTag.isNullOrBlank()) clean else "[$logTag] $clean")
+                            if (slot.currentStatus == TunnelStatus.Starting &&
+                                TUNNEL_READY_PATTERN.containsMatchIn(clean)
+                            ) {
+                                slot.currentStatus = TunnelStatus.Running
+                                slot.onState?.invoke(TunnelStatus.Running, null)
+                            }
+                            line = reader.readLine()
+                        }
+                    }
+                } catch (e: Exception) {
+                    emitSlotLog(slot, "[frpc${tagSuffix(logTag)}] 读取输出失败：${e.message}")
+                }
+
+                val code = try {
+                    p.waitFor()
+                } catch (_: InterruptedException) {
+                    -1
+                }
+                synchronized(slotStartLock) {
+                    if (slot.process === p) {
+                        slot.process = null
+                        slot.currentStatus = null
+                        slot.onState?.invoke(null, code)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 优雅停止指定槽位并等待退出。 */
+    fun stopSlotAndWait(slotId: String, timeoutMs: Long = 3000) {
+        if (slotId == DEFAULT_SLOT) {
+            stopAndWait(timeoutMs)
+            return
+        }
+        val slot = slots[slotId] ?: return
+        val p = slot.process ?: return
+        slot.stopping = true
+        p.destroy()
+        try {
+            if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                emitSlotLog(slot, "[frpc${tagSuffix(slot.logTag)}] 优雅停止超时，强制结束")
+                p.destroyForcibly()
+                p.waitFor(2000, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    /** 停止全部多槽位与默认槽位进程。 */
+    fun stopAllSlots(timeoutMs: Long = 3000) {
+        stopAndWait(timeoutMs)
+        slots.keys.toList().forEach { id ->
+            runCatching { stopSlotAndWait(id, timeoutMs) }
+        }
+    }
+
+    private fun validateLaunchPrereqs(configFile: File, runtime: FrpcRuntime) {
+        if (!configFile.isFile) {
+            throw IllegalStateException("配置文件不存在：${configFile.absolutePath}")
+        }
+        if (!runtime.isInstalled()) {
+            throw IllegalStateException(
+                "frpc 引擎未安装。请先在「依赖管理」导入 libfrpc.so 引擎文件。"
+            )
+        }
+        val loader = runtime.loaderFile
+        if (loader == null || !loader.exists()) {
+            throw IllegalStateException(
+                "未找到 ${FrpcRuntime.LOADER_NAME}，它应随 APK 打包在 lib 目录中。" +
+                    "若使用非官方构建，请确认已启用 CMake 构建（app/src/main/cpp/CMakeLists.txt）。"
+            )
+        }
+    }
+
+    private fun buildProcessBuilder(
+        loader: File,
+        configFile: File,
+        runtime: FrpcRuntime,
+        extraEnv: Map<String, String>
+    ): ProcessBuilder {
+        val workDir = configFile.parentFile ?: appContext.filesDir
+        workDir.mkdirs()
+
+        return ProcessBuilder(loader.absolutePath, configFile.absolutePath).apply {
+            directory(workDir)
+            redirectErrorStream(true)
+            val env = environment()
+            env["MINESERVE_FRPC_LIB"] = runtime.engineFile.absolutePath
+            env["LD_LIBRARY_PATH"] = "${runtime.engineDir.absolutePath}:${loader.parentFile?.absolutePath}"
+            env["HOME"] = workDir.absolutePath
+            env["TMPDIR"] = appContext.cacheDir.absolutePath
+            env["LANG"] = "en_US.UTF-8"
+            env.putAll(extraEnv)
+        }
+    }
+
+    private fun stopSlotProcess(slot: SlotRuntime) {
+        val existing = slot.process ?: return
+        if (existing.isAlive) {
+            emitSlotLog(slot, "[frpc${tagSuffix(slot.logTag)}] 停止上一个进程")
+            existing.destroy()
+            try {
+                existing.waitFor(2000, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        slot.process = null
+    }
+
+    private fun tagSuffix(tag: String?): String = if (tag.isNullOrBlank()) "" else " · $tag"
+
+    private fun emitSlotLog(slot: SlotRuntime, line: String) {
+        synchronized(slot.logLock) {
+            slot.logBuffer.addLast(line)
+            while (slot.logBuffer.size > MAX_LOG_LINES) slot.logBuffer.removeFirst()
+        }
+        synchronized(logLock) {
+            logBuffer.addLast(line)
+            while (logBuffer.size > MAX_LOG_LINES) logBuffer.removeFirst()
+        }
+        slot.onLog?.invoke(line) ?: logSink?.invoke(line)
+    }
+
+    /**
+     * 启动隧道（默认槽位）。
      *
      * 含文件与进程操作，**必须在后台线程调用**。
      *

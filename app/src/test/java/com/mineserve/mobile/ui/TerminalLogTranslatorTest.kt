@@ -63,4 +63,52 @@ class TerminalLogTranslatorTest {
         assertTrue(TerminalLogTranslator.translate("[Server thread/WARN]: You need to agree to the EULA to run the server").startsWith("未接受 Minecraft EULA"))
         assertTrue(TerminalLogTranslator.translate("[Server thread/INFO]: You are not white-listed on this server").startsWith("您不在服务器白名单中"))
     }
+
+    @Test
+    fun translatesBdsStartupAndPlayerLogsPreservingOriginal() {
+        val opening = TerminalLogTranslator.translate("NO LOG FILE! - [2026-11-09 12:34:09:510 INFO] Opening level 'worlds/mv_seed/db'")
+        assertTrue(opening.startsWith("正在打开世界存档「worlds/mv_seed/db」"))
+        assertTrue(opening.contains("原文:"))
+
+        val accepting = TerminalLogTranslator.translate("NO LOG FILE! - [2026-11-09 12:34:09:562 INFO] Accepting clients on [::]:19311")
+        assertTrue(accepting.contains("[::]:19311"))
+        assertTrue(accepting.contains("原文:"))
+
+        val started = TerminalLogTranslator.translate("NO LOG FILE! - [2026-11-09 12:34:13:569 INFO] Server started.")
+        assertTrue(started.startsWith("服务端已启动完成"))
+        assertTrue(started.contains("原文:"))
+
+        val connected = TerminalLogTranslator.translate("[2026-11-09 12:35:00:000 INFO] Player connected: Steve, xuid: 2535412345")
+        assertTrue(connected.contains("玩家 Steve 已连接"))
+        assertTrue(connected.contains("2535412345"))
+    }
+
+    @Test
+    fun prefixesJavaAndBdsSlashOrTimestampErrorAndWarnLevels() {
+        val javaErr = TerminalLogTranslator.translate("[12:00:00] [Server thread/ERROR]: Unexpected codec mismatch")
+        assertTrue("javaErr=$javaErr", javaErr.startsWith("错误："))
+        assertTrue(javaErr.contains("原文:"))
+
+        val bdsErr = TerminalLogTranslator.translate("NO LOG FILE! - [2026-11-09 12:34:09:507 ERROR] Custom disk warning")
+        assertTrue("bdsErr=$bdsErr", bdsErr.startsWith("错误："))
+
+        val allayWarn = TerminalLogTranslator.translate("[13:19:20 WARN] [main] [MacAddressUtil] Custom warning text")
+        assertTrue("allayWarn=$allayWarn", allayWarn.startsWith("警告："))
+    }
+
+    @Test
+    fun doesNotClobberAlreadyChineseAppLogs() {
+        val bdsHint = "[bds] 若见到 box64 的 Loading needed libs 提示可忽略，以出现 Starting Server 为准"
+        assertEquals(bdsHint, TerminalLogTranslator.translate(bdsHint))
+    }
+
+    @Test
+    fun translatesTunnelAndSingleLinePreview() {
+        val frp = TerminalLogTranslator.translate("[tunnel] 2026/12/06 [I] [proxy] start proxy success")
+        assertTrue(frp.startsWith("FRP 穿透代理启动成功"))
+        assertTrue(frp.contains("原文:"))
+
+        val single = TerminalLogTranslator.translateSingleLine("[Server thread/INFO]: Done (2.5s)! For help, type \"help\"")
+        assertEquals("服务端已启动完成（耗时 2.5s）", single)
+    }
 }

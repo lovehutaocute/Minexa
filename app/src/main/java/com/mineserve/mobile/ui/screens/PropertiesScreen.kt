@@ -106,10 +106,13 @@ import com.mineserve.mobile.ui.theme.FieldGray
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Line
+import com.mineserve.mobile.ui.theme.LocalGlassEnabled
+import com.mineserve.mobile.ui.theme.LocalSkin
+import com.mineserve.mobile.ui.theme.frostedGlass
 import com.mineserve.mobile.ui.theme.McIcon
+import com.mineserve.mobile.ui.theme.McMotion
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
-import com.mineserve.mobile.ui.theme.McMotion
 import com.mineserve.mobile.ui.theme.Muted
 import kotlin.math.roundToInt
 import com.mineserve.mobile.data.skin.SkinTileSlots
@@ -315,15 +318,6 @@ private fun DynamicPropertiesScreen(
 
                     /*
                      * 分组不再是一整张卡，而是切成「组头 + 提示 + 每行」若干 Lazy item。
-                     *
-                     * 滑动卡顿的根因就在这里：原来一个分组就是一个 item，卡片内部
-                     * `forEachIndexed` 把所有行一次性组合。P0 组分动辄三十多行，每行还带
-                     * 输入框 / 滑块 / 分段控件，等于每滚过一屏就要组合几百个 Composable，
-                     * 而且是「一张卡」这个不可拆分单元，只露出一半也得整卡组合+测量。
-                     *
-                     * 现在每行独立成 item，Lazy 只组合屏幕上那 6~8 行。视觉上靠连续白底
-                     * 拼回一张卡：组头画上圆角，最后一行画下圆角，中间的行只有左右边距，
-                     * 相接处无缝、也不画分隔线。
                      */
                     sections.forEach { (group, groupRows) ->
                         val expanded = isGroupExpanded(group, groupRows.size)
@@ -967,13 +961,22 @@ private fun MotdHeroCard(
 ) {
     // 色板插入请求：用自增 id 触发一次「末尾追加」，由输入框负责拼到本地文本上
     var motdInsert by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    val glass = LocalGlassEnabled.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = McSpacing.Page, vertical = McSpacing.CardGap),
+            .padding(horizontal = McSpacing.Page, vertical = McSpacing.CardGap)
+            .frostedGlass(
+                shape = McShape.Card,
+                enabled = glass,
+                tint = IndigoSoft.copy(alpha = 0.56f),
+                withRim = false
+            ),
         shape = McShape.Card,
-        colors = CardDefaults.cardColors(containerColor = IndigoSoft),
-        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.18f))
+        colors = CardDefaults.cardColors(
+            containerColor = if (glass) Color.Transparent else IndigoSoft
+        ),
+        border = BorderStroke(1.dp, Indigo.copy(alpha = if (glass) 0.28f else 0.18f))
     ) {
         Column(Modifier.padding(McSpacing.CardInner)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1124,11 +1127,12 @@ private fun ServerListPreview(motd: String, maxPlayers: Int, emptyText: String) 
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val skinExt = LocalSkin.current.ext
         Box(
             modifier = Modifier
                 .size(34.dp)
                 .clip(McShape.Small)
-                .background(Brush.linearGradient(listOf(Indigo, Color(0xFF6E7FD6)))),
+                .background(Brush.linearGradient(listOf(Indigo, skinExt.pillEnd))),
             contentAlignment = Alignment.Center
         ) {
             Text("M", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)

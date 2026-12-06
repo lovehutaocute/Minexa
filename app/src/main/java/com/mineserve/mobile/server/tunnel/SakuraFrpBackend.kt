@@ -15,8 +15,10 @@ import java.io.File
  */
 class SakuraFrpBackend(
     runtime: FrpcRuntime,
-    processManager: FrpcProcessManager
-) : FrpcBackend(runtime, processManager, TunnelType.SakuraFrp) {
+    processManager: FrpcProcessManager,
+    slotId: String = FrpcProcessManager.DEFAULT_SLOT,
+    logTag: String? = null
+) : FrpcBackend(runtime, processManager, TunnelType.SakuraFrp, slotId, logTag) {
 
     @Volatile
     private var pendingPublicUrl: String? = null
@@ -32,7 +34,8 @@ class SakuraFrpBackend(
         }
 
         val configText = SakuraFrpApi.tunnelConfig(token, tunnelId)
-        val file = File(tunnelDir, "frpc-sakura.toml")
+        val fileName = slotFileSuffix?.let { "frpc-sakura-$it.toml" } ?: "frpc-sakura.toml"
+        val file = File(tunnelDir, fileName)
         file.writeText(ensureConsoleLog(configText))
 
         // 同 MeFrpBackend：优先用平台 API 算好的 remoteAddress，配置文本只作兜底。

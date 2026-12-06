@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.BdsChannel
 import com.mineserve.mobile.data.BdsUpdateProgress
+import com.mineserve.mobile.ui.McSurfaceCard
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.SmoothProgressBar
 import com.mineserve.mobile.ui.theme.Coral
@@ -68,12 +69,9 @@ fun BdsCoreCard(vm: McViewModel) {
         if (showHistory) vm.loadBdsVersions()
     }
 
-    Card(
+    McSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = McShape.Card,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        border = BorderStroke(1.dp, Line)
+        shape = McShape.Card
     ) {
         Column(
             Modifier.padding(McSpacing.CardInner),

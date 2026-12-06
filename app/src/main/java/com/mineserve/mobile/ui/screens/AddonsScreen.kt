@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
 import com.mineserve.mobile.server.BdsPacks
 import com.mineserve.mobile.server.Worlds
+import com.mineserve.mobile.ui.AnimatedCardVisibility
 import com.mineserve.mobile.ui.BackBar
 import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McCard
@@ -183,7 +184,7 @@ private fun BdsAddonsContent(vm: McViewModel) {
         val orphans = current.orphans(tab)
 
         // 强制资源包：只有资源包 tab 才有意义（texturepack-required 只影响资源包）
-        if (tab == BdsPacks.Kind.RESOURCE) {
+        AnimatedCardVisibility(visible = tab == BdsPacks.Kind.RESOURCE) {
             McCard(title = stringResource(R.string.ad_tpr_title)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -256,7 +257,7 @@ private fun BdsAddonsContent(vm: McViewModel) {
             }
         }
 
-        if (orphans.isNotEmpty()) {
+        AnimatedCardVisibility(visible = orphans.isNotEmpty()) {
             McCard(title = stringResource(R.string.ad_orphan_title), collapsible = true, initiallyExpanded = false) {
                 Text(stringResource(R.string.ad_orphan_desc), color = Muted, fontSize = 11.sp)
                 Spacer(Modifier.height(6.dp))
@@ -269,7 +270,7 @@ private fun BdsAddonsContent(vm: McViewModel) {
         // 包目录里躺着的 .mcpack / .mcaddon：BDS 对 .mcaddon 是直接报错的，
         // 这里给一键解压，省得用户去文件管理里手工拆。
         val archives = current.archives.filter { it.kind == tab }
-        if (archives.isNotEmpty()) {
+        AnimatedCardVisibility(visible = archives.isNotEmpty()) {
             McCard(title = stringResource(R.string.ad_archives_title)) {
                 Text(stringResource(R.string.ad_archives_desc), color = Muted, fontSize = 11.sp)
                 Spacer(Modifier.height(6.dp))

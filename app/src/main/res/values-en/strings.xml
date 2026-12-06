@@ -149,11 +149,11 @@
     <string name="s339" formatted="false">Delete</string>
     <string name="s340" formatted="false">Cloud Panel</string>
     <string name="s351" formatted="false">Initialize Runtime Environment</string>
-    <string name="s352" formatted="false">Downloading and extracting Termux environment (%1$s%%)</string>
-    <string name="s353" formatted="false">Download Termux runtime environment (approx. 50MB)</string>
+    <string name="s352" formatted="false">Initializing native runtime (%1$s%%)</string>
+    <string name="s353" formatted="false">Initialize native runtime (local setup)</string>
     <string name="s354" formatted="false">Initialization failed</string>
     <string name="s355" formatted="false">Retry</string>
-    <string name="s356" formatted="false">Downloading and extracting Termux runtime environment, please wait…</string>
+    <string name="s356" formatted="false">Preparing native runtime, please wait…</string>
     <string name="s357" formatted="false">One-click Install Dependencies</string>
     <string name="s358" formatted="false">View Logs</string>
     <string name="s359" formatted="false">Downloading JDK / fonts / frp via apt</string>
@@ -1049,7 +1049,7 @@
     <string name="env_entry_desc">Manage dependencies &amp; environment</string>
     <string name="env_tab_java">Java</string>
     <string name="env_tab_deps">Dependencies</string>
-    <string name="env_tab_termux">Runtime</string>
+    <string name="env_tab_termux">Termux</string>
     <string name="env_uninstall">Uninstall</string>
     <string name="env_reinstall">Reinstall</string>
     <string name="env_install">Install</string>
@@ -1065,7 +1065,7 @@
     <string name="env_deps_hint">font runtime / frp / proot (required by the server and tunneling)</string>
     <string name="env_deps_none_installed">All dependencies are uninstalled</string>
     <string name="env_deps_uninstall_confirm">This deletes font runtime, frp and proot files (Termux and Java are not affected). Reinstall when needed. This cannot be undone.</string>
-    <string name="env_deps_need_bootstrap">Dependencies can be installed once the Termux environment is ready</string>
+    <string name="env_deps_need_bootstrap">Dependencies can be installed once the native runtime is ready</string>
     <string name="env_termux_ready">Environment is ready</string>
     <string name="env_termux_missing">Not initialized</string>
     <string name="env_termux_error">Initialization failed: %1$s</string>
@@ -2124,7 +2124,7 @@
     <string name="dlx_import_server">Import server</string>
     <string name="dlx_show_all">Show all %1$d versions</string>
     <string name="dlx_show_common">Show common versions only</string>
-    <string name="dlx_import_desc">Choose how to import. Folder and archive are for an existing complete server; JAR is for a single server core; modpacks only support Modrinth .mrpack, which downloads the server mods and applies overrides automatically.</string>
+    <string name="dlx_import_desc">Choose how to import: Folder/Archive support server packs and modpacks (auto-organizing directories and launch entries); JAR imports a single core; Modpack supports Modrinth .mrpack, CurseForge .zip, and server packs, automatically provisioning missing cores and launch files.</string>
     <string name="dlx_folder">Folder</string>
     <string name="dlx_archive">Archive</string>
     <string name="dlx_modpack">Modpack</string>
@@ -2247,7 +2247,7 @@
     <string name="mirror_speed_ms">%1$d ms</string>
     <string name="mirror_speed_selected">In use</string>
 
-    <string name="setup_start_hint">First run needs the Termux runtime (~50 MB). Tap the button below to download and extract it.</string>
+    <string name="setup_start_hint">The native runtime is not initialized yet. Tap the button below to initialize it.</string>
     <string name="setup_start_init">Start setup</string>
     <string name="step_jdk">JDK 17 runtime</string>
     <string name="step_fonts">Font runtime</string>
@@ -2687,4 +2687,404 @@
     <string name="auto_standby_listening">Standby active on port %1$d</string>
     <string name="notif_title_standby">Minexa Standby Listening</string>
     <string name="notif_text_standby">Listening on port %1$d · Auto-wakes on player ping</string>
+
+    <!-- UI redesign strings for EnvManager & Settings -->
+    <string name="env_header_sub">Manage runtimes, dependencies &amp; containers</string>
+    <string name="env_status_ready_pill">Env. ready</string>
+    <string name="env_status_need_init_pill">Needs setup</string>
+    <string name="env_java_installed_count">%1$d installed</string>
+    <string name="env_java_target_prefix">Target: </string>
+    <string name="env_deps_core_title">Core dependencies</string>
+    <string name="env_deps_steps_done">%1$d / %2$d done</string>
+    <string name="env_termux_progress_title">Deploying Bootstrap environment</string>
+    <string name="env_proot_delete_container_size">Delete container (%1$s · ~%2$s)</string>
+    <string name="set_speed_test_btn">Speed test</string>
+    <string name="set_language_current_badge">Current</string>
+    <string name="set_threads_disabled_hint">Multi-part disabled; using single connection</string>
+    <string name="set_licenses_title">Open Source Licenses</string>
+    <string name="set_licenses_subtitle">Third-party components, licenses &amp; upstream sources</string>
+    <string name="set_licenses_intro">Minexa is licensed under GPL-3.0. The following third-party native and open-source components are distributed under their respective licenses (PRoot runs as a standalone child process):</string>
+    <string name="set_licenses_open_repo">Upstream</string>
+    <string name="boot_fgs_blocked_title">Auto-start service blocked by system</string>
+    <string name="boot_fgs_blocked_text">System background restrictions prevented the keep-alive service from starting after boot. Tap to open Minexa.</string>
+
+    <!-- Isolated Termux terminal environment & multi-container terminal -->
+    <string name="env_native_title">Native Runtime</string>
+    <string name="env_native_hint">Built-in directory skeleton used by MC servers, Java, PHP, and core dependencies. Initializes locally on startup without Termux.</string>
+    <string name="env_termux_card_title">Termux Terminal Environment</string>
+    <string name="env_termux_card_hint">Used exclusively as an interactive environment in the Terminal tab (~30 MB). Installing or removing it does not affect MC servers, Java, PHP, or PRoot.</string>
+    <string name="env_termux_installed">Installed</string>
+    <string name="env_termux_not_installed">Not installed</string>
+    <string name="env_termux_downloading">Downloading Termux (%1$d%%)</string>
+    <string name="env_termux_extracting">Extracting Termux (%1$d%%)</string>
+    <string name="env_termux_configuring">Configuring Termux (%1$d%%)</string>
+    <string name="env_termux_mirror_current">Mirror: %1$s</string>
+    <string name="env_termux_mirror_switch">Switch mirror</string>
+    <string name="env_termux_size">Using ~%1$s (isolated from server data)</string>
+    <string name="env_termux_pkg_uninstall_confirm">This removes the isolated Termux terminal environment (including packages installed via pkg/apt). MC servers, worlds, Java, PHP, and PRoot containers will not be affected.</string>
+    <string name="env_termux_pkg_reinstall_confirm">This cleans and re-downloads the Termux terminal environment (affects only the Termux terminal container).</string>
+    <string name="term_container_native_session">Native %1$d</string>
+    <string name="term_container_termux_session">Termux %1$d</string>
+    <string name="term_container_proot_session">%1$s %2$d</string>
+    <string name="term_picker_title">Select Terminal Container</string>
+    <string name="term_picker_desc">Each container runs in an isolated environment and process. You can open multiple sessions and switch freely.</string>
+    <string name="term_picker_native_title">Native Shell</string>
+    <string name="term_picker_native_desc">Built-in mksh (libmksh.so) · Ready to use without downloads</string>
+    <string name="term_picker_termux_title">Termux</string>
+    <string name="term_picker_termux_desc">Isolated Termux userspace · Supports bash / apt / pkg</string>
+    <string name="term_picker_proot_title">PRoot · %1$s</string>
+    <string name="term_picker_proot_desc">Isolated Ubuntu Linux container (shares rootfs with server runtime)</string>
+    <string name="term_picker_status_ready">Ready</string>
+    <string name="term_picker_status_missing">Not installed</string>
+    <string name="term_picker_goto_install">Install in Env. Manager</string>
+    <string name="term_picker_need_termux_hint">Termux terminal environment is not installed yet. Install it in Environment Manager → Termux first.</string>
+    <string name="term_picker_need_proot_hint">This PRoot container is not installed yet. Install a PRoot Java or BDS runtime in Environment Manager first.</string>
+    <string name="term_badge_mc">MC</string>
+    <string name="term_badge_native">Native</string>
+    <string name="term_badge_termux">Termux</string>
+    <string name="term_container_empty">Terminal session created.\nConnecting to %1$s shell…</string>
+    <string name="term_container_not_ready_native">Native shell is unavailable. Please verify app installation or native runtime state.</string>
+    <string name="term_container_not_ready_termux">Termux terminal environment is not installed. Go to Environment Manager → Termux to install it.</string>
+    <string name="term_container_not_ready_proot">PRoot container (%1$s) is not installed. Install it in Environment Manager first.</string>
+    <string name="term_container_spawn_failed">Failed to start container terminal process. Verify the environment and retry.</string>
+
+    <!-- Donate -->
+    <string name="donate_entry_title">Support the Author</string>
+    <string name="donate_entry_subtitle">Help keep Minexa free, ad-free, and actively maintained</string>
+    <string name="donate_eyebrow">SUPPORT AUTHOR</string>
+    <string name="donate_title">Support &amp; Donate</string>
+    <string name="donate_message_title">A Note from the Author</string>
+    <string name="donate_default_message">Minexa is a free, ad-free, open-source Minecraft server manager for Android. If it has saved you time, any voluntary tip is deeply appreciated!</string>
+    <string name="donate_qr_title">Payment QR Code</string>
+    <string name="donate_channel_wechat">WeChat Pay</string>
+    <string name="donate_channel_alipay">Alipay</string>
+    <string name="donate_scan_wechat">Scan with WeChat, or save the QR code to your gallery</string>
+    <string name="donate_scan_alipay">Scan with Alipay, or tap below to open Alipay directly</string>
+    <string name="donate_save_qr">Save QR</string>
+    <string name="donate_open_alipay">Open Alipay</string>
+    <string name="donate_save_and_open_wechat">Save &amp; Open WeChat</string>
+    <string name="donate_saved_ok">QR code saved to Pictures/Minexa</string>
+    <string name="donate_saved_failed">Failed to save QR code. Please check storage permissions</string>
+    <string name="donate_alipay_missing">Alipay app not found. Try opening in browser or scanning the saved QR code</string>
+    <string name="donate_wechat_missing">QR code saved to gallery, but WeChat is not installed</string>
+    <string name="donate_loading">Loading latest donation config…</string>
+    <string name="donate_paused">Donations are currently paused. Thank you for your support!</string>
+    <string name="donate_load_failed">Unable to fetch donation config. Check your network and try again</string>
+    <string name="donate_retry">Retry</string>
+    <string name="donate_refresh">Refresh</string>
+    <string name="donate_source_cf">Cloudflare Primary</string>
+    <string name="donate_source_github">GitHub Fallback</string>
+    <string name="donate_source_cache">Local Cache</string>
+    <string name="donate_version_label">Config v%1$d</string>
+    <string name="donate_free_title">Free Ways to Support</string>
+    <string name="donate_free_desc">No worries if you prefer not to donate—starring the repository on GitHub or sharing feedback helps just as much!</string>
+    <string name="donate_star_github">Star on GitHub</string>
+    <string name="donate_join_qq">QQ Group</string>
+    <string name="donate_voluntary_note">100% voluntary · All features remain free · GPL-3.0 Open Source</string>
+    <string name="dash_startup_progress_title">Startup Progress</string>
+    <string name="dash_security_notice_title">Security &amp; Access</string>
+    <string name="dash_startup_badge">%1$d%% · %2$s</string>
+    <string name="net_header_sub">Local LAN, FRP / STUN &amp; Virtual Mesh</string>
+    <string name="net_active_tunnels">%1$d tunnel(s) active</string>
+    <string name="net_idle_badge">Standby</string>
+    <string name="net_guide_expand_action">Show steps</string>
+    <string name="net_guide_collapse_action">Hide steps</string>
+    <string name="bk_header_sub">Auto rotation, public archive &amp; world reset</string>
+    <string name="bk_perm_ready_pill">Storage Ready</string>
+    <string name="bk_perm_missing_pill">Perm Needed</string>
+    <string name="bk_auto_badge_off">Off</string>
+    <string name="bk_auto_badge_hours">Every %1$dh · %2$s</string>
+    <string name="bk_auto_badge_mins">Every %1$dm · %2$s</string>
+    <string name="diag_header_sub">Server health, runtime integrity &amp; port checks</string>
+    <string name="diag_pill_healthy">Healthy</string>
+    <string name="diag_pill_issues">%1$d issue(s)</string>
+    <string name="diag_pill_running">Scanning</string>
+    <string name="diag_pill_repairing">Repairing</string>
+    <string name="diag_checks_title">Checks (%1$d)</string>
+    <string name="diag_checks_count">%1$d items</string>
+    <string name="diag_count_pass">Pass %1$d</string>
+    <string name="diag_count_issue">Issue %1$d</string>
+    <string name="diag_count_repairable">Fixable %1$d</string>
+    <string name="diag_status_pass">Pass</string>
+    <string name="diag_status_warn">Issue</string>
+    <string name="diag_status_na">N/A</string>
+    <string name="diag_status_running">Running</string>
+    <string name="diag_crash_pill_none">No Crashes</string>
+    <string name="diag_crash_pill_found">Logs Found</string>
+    <string name="auto_header_sub">Scheduled tasks, stop backup &amp; standby wake</string>
+    <string name="auto_active_pill">%1$d active</string>
+    <string name="auto_none_active_pill">0 active</string>
+
+    <!-- Automation extensions -->
+    <string name="auto_result_missed_window">Missed scheduled window; rescheduled to next run</string>
+    <string name="auto_trigger_schedule">Schedule</string>
+    <string name="auto_trigger_manual">Manual run</string>
+    <string name="auto_trigger_ready">On server ready</string>
+    <string name="auto_trigger_stopped">On server stopped</string>
+    <string name="auto_trigger_crash">On server crash</string>
+    <string name="auto_trigger_player_join">On player join</string>
+    <string name="auto_trigger_empty">When server empty</string>
+    <string name="auto_trigger_low_tps">On low TPS</string>
+    <string name="auto_trigger_ready_desc">Triggers once each time the server finishes starting</string>
+    <string name="auto_trigger_stopped_desc">Triggers automatically after a clean server shutdown</string>
+    <string name="auto_trigger_crash_desc">Triggers immediately when an abnormal server exit occurs</string>
+    <string name="auto_trigger_player_join_desc">Triggers when a player joins; supports {player}</string>
+    <string name="auto_trigger_empty_desc">Triggers after the server stays empty for N minutes</string>
+    <string name="auto_trigger_low_tps_desc">Triggers when TPS falls below threshold (cooldown protected)</string>
+    <string name="auto_trigger_mode_schedule">Scheduled</string>
+    <string name="auto_trigger_mode_event">Event-based</string>
+    <string name="automation_freq_once">Once</string>
+    <string name="auto_desc_once">Once at %1$s</string>
+    <string name="auto_desc_empty">Empty for %1$d min</string>
+    <string name="auto_desc_low_tps">TPS &lt; %1$s</string>
+
+    <string name="auto_skip_not_running">Server not running; skipped</string>
+    <string name="auto_skip_running">Server is running; skipped</string>
+    <string name="auto_skip_no_players">No players online; skipped</string>
+    <string name="auto_skip_players_online">Players are online; skipped</string>
+    <string name="auto_skip_no_wifi">Not on Wi-Fi; skipped</string>
+    <string name="auto_skip_not_charging">Device not charging; skipped</string>
+    <string name="auto_skip_low_battery">Battery %1$d%% below %2$d%%; skipped</string>
+    <string name="auto_skip_already_running">Server is already running</string>
+    <string name="auto_skip_empty_command">Empty command or message; skipped</string>
+    <string name="auto_skip_running_for_chunks">Server running; chunk optimization skipped for safety</string>
+    <string name="auto_skip_chunks_java_only">Not a Java Anvil world; skipped</string>
+
+    <string name="auto_section_conditions">Conditions (Optional)</string>
+    <string name="auto_cond_any">Any state</string>
+    <string name="auto_cond_running">Running only</string>
+    <string name="auto_cond_stopped">Stopped only</string>
+    <string name="auto_cond_players_online">Players online</string>
+    <string name="auto_cond_no_players">Empty server</string>
+    <string name="auto_cond_wifi">Require Wi-Fi</string>
+    <string name="auto_cond_charging">Only while charging</string>
+    <string name="auto_cond_min_battery">Min battery</string>
+    <string name="auto_cond_battery_any">Any</string>
+    <string name="auto_cond_battery_pct">≥ %1$d%%</string>
+    <string name="auto_cond_summary_none">No extra conditions</string>
+
+    <string name="auto_ok_started">Started %1$s</string>
+    <string name="auto_ok_stopped">Server stopped cleanly</string>
+    <string name="auto_ok_restarted">Restarted %1$s</string>
+    <string name="auto_ok_broadcast">Broadcast: %1$s</string>
+    <string name="auto_ok_commands">Sent %1$d command(s)</string>
+    <string name="auto_ok_save_world">World save command sent</string>
+    <string name="auto_ok_optimize_chunks">Scanned %1$d regions, pruned %2$d chunks, freed %3$s</string>
+    <string name="auto_ok_clean_logs">Cleaned %1$d old logs, freed %2$s</string>
+    <string name="auto_ok_tunnel_started">Tunnel started</string>
+    <string name="auto_ok_tunnel_stopped">Tunnel stopped</string>
+    <string name="auto_ok_backup">Backed up %1$s (%2$s)</string>
+    <string name="auto_restart_warning_sec">Server will restart automatically in %1$d seconds</string>
+    <string name="auto_backup_no_permission">External storage permission missing; cannot write backup</string>
+    <string name="auto_default_notify_body">Core {core} · Online {online}/{max} · TPS {tps} · RAM {memory}</string>
+    <string name="auto_msg_task_saved">Saved automation task "%1$s"</string>
+    <string name="auto_msg_task_deleted">Automation task deleted</string>
+    <string name="auto_msg_running_now">Task dispatched; check history below for outcome</string>
+    <string name="auto_msg_history_cleared">Execution history cleared</string>
+
+    <string name="auto_type_save_world">Save world</string>
+    <string name="auto_type_optimize_chunks">Optimize chunks</string>
+    <string name="auto_type_clean_logs">Clean old logs</string>
+    <string name="auto_type_start_tunnel">Start tunnel</string>
+    <string name="auto_type_stop_tunnel">Stop tunnel</string>
+    <string name="auto_type_send_notify">Send notification</string>
+
+    <string name="auto_cat_server">Server Control</string>
+    <string name="auto_cat_maintenance">Backup &amp; Maintenance</string>
+    <string name="auto_cat_console">Broadcast &amp; Commands</string>
+    <string name="auto_cat_network_notify">Tunnel &amp; Alerts</string>
+
+    <string name="auto_type_start_desc">Start active server core</string>
+    <string name="auto_type_stop_desc">Save and shut down gracefully</string>
+    <string name="auto_type_restart_desc">Warn players then restart</string>
+    <string name="auto_type_save_world_desc">Flush world data to disk</string>
+    <string name="auto_type_world_backup_desc">Save and archive world folder</string>
+    <string name="auto_type_full_backup_desc">Archive full server directory</string>
+    <string name="auto_type_optimize_chunks_desc">Prune unused world chunks</string>
+    <string name="auto_type_clean_logs_desc">Remove old log &amp; crash files</string>
+    <string name="auto_type_broadcast_desc">Send in-game announcement</string>
+    <string name="auto_type_command_desc">Run console commands in order</string>
+    <string name="auto_type_start_tunnel_desc">Connect configured tunnel</string>
+    <string name="auto_type_stop_tunnel_desc">Disconnect running tunnel</string>
+    <string name="auto_type_send_notify_desc">Push local system notification</string>
+
+    <string name="auto_once_quick_10m">In 10m</string>
+    <string name="auto_once_quick_30m">In 30m</string>
+    <string name="auto_once_quick_1h">In 1h</string>
+    <string name="auto_once_quick_tonight">Tonight 23:00</string>
+    <string name="auto_once_quick_tomorrow">Tomorrow 08:00</string>
+    <string name="auto_once_date_today">Today</string>
+    <string name="auto_once_date_tomorrow">Tomorrow</string>
+    <string name="auto_once_date_plus_2d">In 2 days</string>
+    <string name="auto_once_selected_time">Scheduled at: %1$s</string>
+    <string name="auto_once_expired_warn">Selected time is in the past; pick a future time</string>
+
+    <string name="auto_empty_minutes_label">Empty duration</string>
+    <string name="auto_empty_minutes_val">%1$d min</string>
+    <string name="auto_low_tps_label">TPS threshold</string>
+    <string name="auto_cooldown_label">Trigger cooldown</string>
+    <string name="auto_cooldown_none">None</string>
+    <string name="auto_cooldown_sec">%1$ds</string>
+    <string name="auto_cooldown_min">%1$dm</string>
+
+    <string name="auto_param_countdown">Pre-restart warning countdown</string>
+    <string name="auto_param_countdown_now">Immediate</string>
+    <string name="auto_param_countdown_sec">%1$ds</string>
+    <string name="auto_param_chunk_threshold">Chunk prune threshold</string>
+    <string name="auto_param_chunk_0">Uninhabited</string>
+    <string name="auto_param_chunk_10s">&lt; 10s</string>
+    <string name="auto_param_chunk_1m">&lt; 1m</string>
+    <string name="auto_param_chunk_5m">&lt; 5m</string>
+    <string name="auto_param_chunk_safety">Only runs while stopped; skips safely if server is running</string>
+    <string name="auto_param_log_days">Keep logs for</string>
+    <string name="auto_param_log_days_val">%1$d days</string>
+    <string name="auto_param_tunnel_scope">Target tunnel lane</string>
+    <string name="auto_scope_frp">FRP</string>
+    <string name="auto_scope_playit">Playit.gg</string>
+    <string name="auto_scope_stun">STUN</string>
+    <string name="auto_scope_all">All</string>
+    <string name="auto_param_notify_title">Notification title (optional)</string>
+    <string name="auto_param_notify_body">Message body (blank = server status)</string>
+    <string name="auto_param_command_multi_hint">Supports multiple lines; tap variables below to insert</string>
+    <string name="auto_param_vars_label">Variables</string>
+    <string name="auto_param_backup_perm_warn">All-files access permission missing; scheduled backups will fail</string>
+    <string name="auto_param_grant_now">Grant</string>
+    <string name="auto_param_enable_now">Enable immediately</string>
+    <string name="auto_preview_rule">Rule Preview</string>
+    <string name="auto_preview_next_runs">Upcoming Runs</string>
+    <string name="auto_tap_pick_time">Tap to pick time</string>
+    <string name="auto_cron_presets_label">Cron presets</string>
+
+    <string name="auto_var_online">Online</string>
+    <string name="auto_var_tps">TPS</string>
+    <string name="auto_var_player">Player</string>
+    <string name="auto_var_core">Core</string>
+    <string name="auto_var_time">Time</string>
+    <string name="auto_var_memory">Memory</string>
+
+    <string name="auto_bg_card_title">Background Execution &amp; Permissions</string>
+    <string name="auto_bg_ready_pill">Background ready</string>
+    <string name="auto_bg_need_perm_pill">Action needed</string>
+    <string name="auto_perm_exact_alarm">Exact alarms</string>
+    <string name="auto_perm_battery">Battery exemption</string>
+    <string name="auto_perm_notification">Notifications</string>
+    <string name="auto_perm_keepalive">Keep-alive service</string>
+    <string name="auto_perm_ok">Ready</string>
+    <string name="auto_perm_fix">Enable</string>
+    <string name="auto_perm_keepalive_running">Running</string>
+    <string name="auto_perm_keepalive_stopped">Stopped</string>
+    <string name="auto_templates_title">Quick Templates</string>
+    <string name="auto_tpl_daily_backup">Daily 04:00 world backup</string>
+    <string name="auto_tpl_empty_stop">Auto-stop if empty 15m</string>
+    <string name="auto_tpl_ready_tunnel">Auto-start tunnel on ready</string>
+    <string name="auto_tpl_stop_chunks">Prune chunks after stop</string>
+    <string name="auto_next_run_at">Next: %1$s</string>
+    <string name="auto_running_badge">Running</string>
+    <string name="auto_status_success">Success</string>
+    <string name="auto_status_skipped">Skipped</string>
+    <string name="auto_status_failed">Failed</string>
+    <string name="auto_history_title">Recent Execution History</string>
+    <string name="auto_history_empty">No executions yet; results will appear here once triggered</string>
+    <string name="auto_history_clear">Clear</string>
+    <string name="auto_perm_oem_hint">On vivo / Xiaomi / OPPO / Huawei, also enable "Allow high background power" &amp; "Autostart" to avoid OS freezing</string>
+    <string name="auto_perm_oem_btn">Keep-alive</string>
+
+    <!-- Multi-FRP / Playit.gg -->
+    <string name="net_stop_all_tunnels">Stop all</string>
+    <string name="net_all_tunnels_stopped">All tunnels stopped</string>
+    <string name="net_frp_multi_hint">Multiple FRP profiles can run concurrently with independent controls</string>
+    <string name="net_frp_running_count">%1$d running</string>
+    <string name="net_frp_stop_all">Stop all FRP</string>
+    <string name="net_frp_add_short">New</string>
+    <string name="net_playit_card_title">Playit.gg Free Tunnel</string>
+    <string name="net_playit_intro">Free persistent public address with no router port forwarding. Supports both TCP (Java) and UDP (Bedrock).</string>
+    <string name="net_playit_claim_title">Agent claim required</string>
+    <string name="net_playit_claim_open">Open claim link</string>
+    <string name="net_playit_claim_copy">Copy claim URL</string>
+    <string name="net_playit_dashboard_open">Open playit.gg dashboard</string>
+    <string name="net_playit_secret_title">Playit Secret Key (Optional)</string>
+    <string name="net_playit_secret_hint">Leave blank to claim in browser on first start, or paste your agent secret key.</string>
+    <string name="net_playit_secret_clear">Clear saved key / Re-claim</string>
+    <string name="net_playit_secret_cleared">Cleared saved Playit key; you can re-claim on next start</string>
+    <string name="net_playit_start">Start Playit.gg</string>
+    <string name="net_playit_stop">Stop</string>
+    <string name="net_playit_address">Playit.gg public address</string>
+    <string name="net_playit_extra_tunnels">Synced tunnel mappings</string>
+    <string name="net_dash_playit_address">Playit.gg public address</string>
+
+    <!-- Network screen redesign -->
+    <string name="net_hero_title">Player Addresses</string>
+    <string name="net_hero_server_stopped_badge">Server stopped</string>
+    <string name="net_hero_server_stopped_banner">Server stopped: start the server first to accept players</string>
+    <string name="net_hero_start_server">Start</string>
+    <string name="net_hero_public_tag">Public</string>
+    <string name="net_hero_lan_tag">LAN</string>
+    <string name="net_hero_local_tag">Local</string>
+    <string name="net_hero_via_frp">Via FRP "%1$s" · Reachable anywhere</string>
+    <string name="net_hero_via_playit">Via Playit.gg · Reachable anywhere</string>
+    <string name="net_hero_via_stun">Via STUN · Direct public IP</string>
+    <string name="net_hero_via_easytier">Via EasyTier VPN · Network members</string>
+    <string name="net_method_section_title">Tunnel Method</string>
+    <string name="net_method_section_sub">Let remote players join</string>
+    <string name="net_method_recommended">Best</string>
+    <string name="net_method_frp">FRP</string>
+    <string name="net_method_playit">Playit</string>
+    <string name="net_method_stun">STUN</string>
+    <string name="net_method_easytier">EasyTier</string>
+    <string name="net_frp_sub">Relay via public server, supports multi-profile</string>
+    <string name="net_frp_start_short">Start</string>
+    <string name="net_frp_port_mismatch_badge">Port mismatch</string>
+    <string name="net_frp_port_mismatch_short">Local %1$d ≠ Server %2$d</string>
+    <string name="net_copied_short">Copied</string>
+    <string name="net_playit_sub">No public server needed, auto-assigned domain</string>
+    <string name="net_playit_bind_title">Binding Method</string>
+    <string name="net_playit_bind_one_of_two">Choose one</string>
+    <string name="net_playit_bind_claim_title">Claim Device</string>
+    <string name="net_playit_bind_claim_desc">Start to get a claim link and bind on playit.gg</string>
+    <string name="net_playit_bind_claim_saved_desc">Device key already claimed and saved; ready to start</string>
+    <string name="net_playit_bind_secret_title">Enter Agent Secret Key</string>
+    <string name="net_playit_bind_secret_desc">Paste an existing key directly without claiming</string>
+    <string name="net_playit_hero_hint">Once running, the public address appears in Player Addresses above</string>
+    <string name="net_row_log_empty">No logs yet</string>
+    <string name="net_row_platforms_sub">Sakura, OpenFrp, ChmlFrp, etc.</string>
+    <string name="net_row_guide_sub">Not sure which to pick? View tunnel guide</string>
+
+    <!-- Appearance Settings -->
+    <string name="more_appearance_desc">Theme colors, wallpaper, frosted glass &amp; theme packs</string>
+    <string name="theme_pack_subtitle">Import, export &amp; manage .mctheme packs</string>
+    <string name="appearance_subtitle">Customize theme colors, background &amp; card style</string>
+    <string name="appearance_color_title">Theme Colors</string>
+    <string name="appearance_color_desc">Choose a primary color or fine-tune secondary, accent, background, and card colors.</string>
+    <string name="appearance_reset">Reset</string>
+    <string name="appearance_color_reset_done">Default colors restored</string>
+    <string name="appearance_custom_color">Custom color</string>
+    <string name="appearance_more_colors">More Custom Colors</string>
+    <string name="appearance_role_primary">Primary</string>
+    <string name="appearance_role_secondary">Secondary</string>
+    <string name="appearance_role_tertiary">Accent</string>
+    <string name="appearance_role_background">Background</string>
+    <string name="appearance_role_surface">Card</string>
+    <string name="appearance_role_default">Default</string>
+    <string name="appearance_pick_color_title">Adjust %1$s</string>
+    <string name="appearance_hex_label">HEX Color</string>
+    <string name="appearance_bg_title">Background</string>
+    <string name="appearance_bg_desc">Change the app wallpaper and extract its dominant colors directly into your UI theme.</string>
+    <string name="appearance_bg_restore">Restore default</string>
+    <string name="appearance_bg_updated">App background updated</string>
+    <string name="appearance_bg_failed">Failed to set background: %1$s</string>
+    <string name="appearance_bg_cleared">Default background restored</string>
+    <string name="appearance_bg_source_custom">Custom background</string>
+    <string name="appearance_bg_source_pack">Theme pack background</string>
+    <string name="appearance_bg_empty_hint">Solid color background — tap to choose an image</string>
+    <string name="appearance_bg_pick">Pick Image</string>
+    <string name="appearance_bg_change">Change Image</string>
+    <string name="appearance_extract_button">Extract Colors</string>
+    <string name="appearance_extract_done">Background colors extracted and applied</string>
+    <string name="appearance_extract_failed">Extraction failed: %1$s</string>
+    <string name="appearance_extracted_swatches">Extracted</string>
+    <string name="appearance_glass_title">Frosted Glass Cards</string>
+    <string name="appearance_glass_desc">Render cards and navigation bar with translucent blur; turn off for solid standard cards.</string>
+    <string name="appearance_theme_pack_title">Theme Packs</string>
+    <string name="appearance_theme_pack_desc">Import, switch, or manage .mctheme packs</string>
+    <string name="appearance_theme_pack_active">Active pack: %1$s</string>
 </resources>

@@ -46,6 +46,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 立刻从冷启动预览主题切回正式应用主题，避免 DecorView 保留启动图标背景。
+        setTheme(R.style.Theme_MineServeMobile)
         super.onCreate(savedInstanceState)
         // 提高 UI 线程调度优先级：后台大游戏（如原神）会把 CPU 吃满，
         // 默认优先级下主线程时间片被挤占导致页面卡顿；与前台游戏体验保持一致的提权。
@@ -58,7 +60,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_REQUEST_VPN, false) == true) {
             com.mineserve.mobile.server.tunnel.easytier.EasyTierEngine
                 .prepareIntent(this)
-                ?.let { startActivity(it) }
+                ?.let { runCatching { startActivity(it) } }
         }
         lifecycleScope.launch {
             val repo = McApplication.get(this@MainActivity).repository
@@ -81,6 +83,17 @@ class MainActivity : ComponentActivity() {
             // 三键导航默认强制半透明对比度遮罩，关闭后才是全透明
             window.isNavigationBarContrastEnforced = false
         }
+        // Android 9–14 统一异形屏/挖孔延伸模式，与 Android 15+ 默认行为保持一致，避免横屏黑边
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            window.attributes = lp
+        }
         ensureNotificationPermission()
         // 高刷新率：见 applyHighestRefreshRate() 的说明
         applyHighestRefreshRate()
@@ -89,10 +102,17 @@ class MainActivity : ComponentActivity() {
             McApplication.get().requestOpenUpdate()
         }
         setContent {
-            // 主题包是全局状态：切换后这里重组，整棵树换肤（不重建 Activity）。
+            // 主题包与外观自定义均是全局状态：切换后这里重组，整棵树同步换肤（不重建 Activity）。
             val skinState by com.mineserve.mobile.McApplication.get(this@MainActivity)
                 .skinRepository.state.collectAsState()
-            MineServeMobileTheme(skin = skinState.active, glassEnabled = skinState.glassEnabled) {
+            MineServeMobileTheme(
+                skin = skinState.active,
+                assetsPrewarmed = skinState.activeAssetsReady,
+                glassEnabled = skinState.glassEnabled,
+                appearance = skinState.appearance,
+                customBackdrop = skinState.customBackdrop,
+                customBlurredBackdrop = skinState.customBlurredBackdrop
+            ) {
                 // 显式给出书写方向：虽然 Compose 会从 Configuration 推断，但这里再钉一次，
                 // 保证「切到波斯语 → 整棵树（含弹窗、抽屉这类子组合）立即 RTL」不依赖平台推断。
                 androidx.compose.runtime.CompositionLocalProvider(
@@ -110,22 +130,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 让窗口使用设备的最高刷新率（90/120/144Hz）。
+     * 让窗口使用设备当前分辨率下的最高刷新率（90/120/144Hz）。
      *
-     * 背景：应用没有任何地方主动锁 60 —— 全仓库没有 preferredRefreshRate /
-     * preferredDisplayModeId / setFrameRate / Choreographer 固定延时。
-     * 真正的限制来自 **targetSdk = 28**：Android 11（API 30）起，平台对
-     * targetSdk < 30 的应用在可变刷新率屏幕上不启用高刷（兼容策略），
-     * 系统会把这类应用的帧率钉在 60Hz，应用侧改不了这一层。
-     *
-     * 而 targetSdk=28 是本项目刻意选的（依赖 Android 10 起默认变 false 的
-     * extractNativeLibs，Termux 必须能把 jniLibs 的 .so 当真实文件复制出去，
-     * 见 AndroidManifest 注释）。因此这里不升 targetSdk，而是在**运行时**
-     * 主动申请最高刷新率 —— 部分设备/系统版本会接受该申请，
-     * 不接受时保持系统默认，不产生副作用。
-     *
-     * 做法：取当前 display 支持的最高刷新率，逐个尝试
-     * `preferredDisplayModeId`（Android 6+）与 `preferredRefreshRate`（Android 7+），
+     * 优先筛选与当前显示模式相同物理分辨率（physicalWidth × physicalHeight）的模式，
+     * 避免在支持多分辨率切换的设备上误切分辨率；再从中选刷新率最高的模式。
      * 失败只记日志，不影响启动。
      */
     private fun applyHighestRefreshRate() {
@@ -135,13 +143,23 @@ class MainActivity : ComponentActivity() {
             } else {
                 @Suppress("DEPRECATION")
                 windowManager.defaultDisplay
-            }
-            val modes = display?.supportedModes.orEmpty()
+            } ?: return
+            val modes = display.supportedModes
             if (modes.isEmpty()) return
-            val best = modes.maxByOrNull { it.refreshRate } ?: return
+            val currentMode = display.mode
+            val sameResolutionModes = if (currentMode != null) {
+                modes.filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+            } else {
+                emptyList()
+            }
+            val candidates = sameResolutionModes.ifEmpty { modes.toList() }
+            val best = candidates.maxByOrNull { it.refreshRate } ?: return
             val attrs = window.attributes
             // 已经是最高刷新率就不动，避免多余的模式切换闪烁
-            if (best.refreshRate <= display?.refreshRate ?: 0f) return
+            if (best.refreshRate <= display.refreshRate + 0.5f) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 attrs.preferredDisplayModeId = best.modeId
             }
@@ -165,6 +183,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_REQUEST_VPN, false)) {
+            com.mineserve.mobile.server.tunnel.easytier.EasyTierEngine
+                .prepareIntent(this)
+                ?.let { runCatching { startActivity(it) } }
+        }
+        if (intent.getBooleanExtra("open_update", false)) {
+            McApplication.get().requestOpenUpdate()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // 文件管理权限只能在设置页里给（Android 11+ 没有运行时对话框），
@@ -176,23 +207,29 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             val config = McApplication.get(this@MainActivity).repository.configFlow.first()
-            if (config.keepStatusOverlay) {
-                // 授权页返回时服务可能还没完成启动，确保服务存在并让它重新挂载悬浮窗。
-                if (McForegroundService.isRunning) {
+            try {
+                if (config.keepStatusOverlay) {
+                    // 授权页返回时服务可能还没完成启动，确保服务存在并让它重新挂载悬浮窗。
+                    if (McForegroundService.isRunning) {
+                        startService(Intent(this@MainActivity, McForegroundService::class.java).apply {
+                            action = McForegroundService.ACTION_REFRESH_KEEP_ALIVE
+                        })
+                    } else {
+                        McApplication.get(this@MainActivity).startForegroundService(
+                            Intent(this@MainActivity, McForegroundService::class.java).apply {
+                                action = McForegroundService.ACTION_START
+                            }
+                        )
+                    }
+                } else if (McForegroundService.isRunning) {
                     startService(Intent(this@MainActivity, McForegroundService::class.java).apply {
                         action = McForegroundService.ACTION_REFRESH_KEEP_ALIVE
                     })
-                } else {
-                    McApplication.get(this@MainActivity).startForegroundService(
-                        Intent(this@MainActivity, McForegroundService::class.java).apply {
-                            action = McForegroundService.ACTION_START
-                        }
-                    )
                 }
-            } else if (McForegroundService.isRunning) {
-                startService(Intent(this@MainActivity, McForegroundService::class.java).apply {
-                    action = McForegroundService.ACTION_REFRESH_KEEP_ALIVE
-                })
+            } catch (e: Exception) {
+                // Android 12–17：若 configFlow.first() 挂起期间页面已切到后台，
+                // startForegroundService / startService 可能抛 ForegroundServiceStartNotAllowedException。
+                Log.w(TAG, "onResume 同步前台服务跳过: ${e.message}")
             }
         }
     }

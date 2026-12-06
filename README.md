@@ -10,32 +10,34 @@
 
 </div>
 
-Minexa is a native Android app that runs Minecraft **Java and Bedrock** servers on a phone: Java-edition cores run on the bundled Termux runtime, a PRoot container, or a native JRE, while Bedrock is served by PowerNukkitX / PocketMine-MP / Allay or by **Mojang's official Bedrock Dedicated Server (BDS)** directly. It manages multiple servers, plugins and mods, integrates with Modrinth, tunnels and meshes networks, backs up automatically, keeps the process alive in the background, schedules tasks, and exposes MCP and FTP endpoints — all without root.
+Minexa is a native Android app (targeting Android 16 / API 36, `arm64-v8a`, 16 KB page-aligned) that runs Minecraft **Java and Bedrock** servers on a phone: Java-edition cores run on the host native runtime (`liblaunch.so` + pure-Kotlin APT-installed JDKs), a PRoot Linux container (`libproot.so`), or a Pojav/FCL native JRE, while Bedrock is served by PowerNukkitX / PocketMine-MP (`libphploader.so`) / Allay or by **Mojang's official Bedrock Dedicated Server (BDS)** via box64. It manages multiple servers, plugins and mods, integrates with Modrinth, tunnels and meshes networks, optimizes world chunks, wakes from low-power standby on player join, backs up automatically, keeps the process alive in the background, schedules tasks, and exposes MCP and FTP endpoints — all without root.
 
 ## ✨ Features
 
-- **No root**: bundled Termux bootstrap runtime. Java 11/17/21/25 run directly; Java 8 and servers that need a standard glibc environment use a PRoot Linux container (Ubuntu 20.04 / 22.04).
+- **No root & targetSdk 36 W^X compliant**: no bundled Termux bootstrap tarball or prebuilt `.so` bloat. Host JDKs are installed directly via a pure-Kotlin APT/deb extractor (`TermuxAptClient` / `DebArchiveExtractor`) and launched through NDK-built executables in `nativeLibraryDir` (`liblaunch.so`, `libmksh.so`, `libproot.so`, `libphploader.so`). Java 11/17/21/25 run directly; Java 8 and servers requiring standard glibc use a PRoot Linux container (Ubuntu 20.04 / 22.04).
 - **Official Bedrock (BDS)**: a PRoot Ubuntu container plus box64 translates Mojang's x86_64 `bedrock_server` to arm64. box64 and the x86_64 runtime libraries ship inside the APK, so first setup only downloads a ~32 MB container.
-- **Selectable runtimes**: Java, PHP, and BDS coexist; the launch uses exactly the environment you picked. PocketMine-MP uses the bundled PHP runtime.
-- **18 core types**: Paper, Purpur, Leaves, Leaf, Spigot, CraftBukkit, Fabric, Forge, NeoForge, Quilt, Vanilla, Velocity, BungeeCord, PowerNukkitX, PocketMine-MP, Allay, BDS (stable, Preview, and historical builds).
+- **Selectable runtimes**: Java, PHP, and BDS coexist; the launch uses exactly the environment you picked. PocketMine-MP uses an Android aarch64 PHP runtime executed via the user-space ELF loader `libphploader.so`.
+- **18 core options**: Paper, Purpur, Leaves, Leaf, Spigot, CraftBukkit, Fabric, Forge, NeoForge, Quilt, Vanilla, Velocity, BungeeCord, PowerNukkitX, PocketMine-MP, Allay, BDS (stable, Preview, and historical builds), plus an Unknown placeholder.
 - **Multi-server management**: servers are isolated from each other and switch with one tap; worlds, configs, plugins, and mods never mix.
 - **Import**: separate entries for folders, archives, a single JAR, and Modrinth `.mrpack`, with automatic core and version detection.
 - **Plugins and mods**: scan, enable/disable, SAF upload, URL install, and Modrinth search.
+- **World chunk optimization**: pure-Kotlin Anvil `.mca` pruner (Overworld, Nether, End) with `InhabitedTime` presets, dry-run preview, optional pre-backup, and atomic compaction.
 - **Networking**: self-hosted frp, SakuraFrp, and ME Frp; plus STUN hole punching and EasyTier mesh as two independent lanes. The dashboard shows both LAN and public addresses.
-- **自动化**: daily start/stop, periodic tasks (start / stop / restart / world backup / full backup / broadcast / custom command), and interval-based auto backup.
+- **Automation & low-power standby**: daily start/stop, periodic tasks (start / stop / restart / world backup / full backup / broadcast / custom command), interval-based auto backup, and **standby auto-wake** (releases WakeLock/WifiLock while stopped and wakes the server on Java SLP / Bedrock RakNet ping).
+- **Interactive PTY terminal**: real VT100/ANSI PTY terminal (`libminexapty.so`) with raw PTY / line mode toggle, command history, 23 quick commands, and multi-session tabs across Native (`mksh`), optional standalone Termux, and PRoot containers.
 - **Backup and crash reports**: world and full-server backups with SAF export; abnormal exits capture key log excerpts and native reports, and the crash screen aggregates every server's `crash-reports/`.
 - **File manager**: create, rename, copy/paste, multi-select delete, sorting, hidden files, details, and path copy.
 - **Remote control**: embedded MCP server (Streamable HTTP, 57 tools, Bearer auth) and an FTP server (default port 2121).
-- **Keep-alive**: foreground service, wake locks, boot startup, periodic checks, and an optional status overlay.
+- **Keep-alive**: `specialUse` foreground service, wake locks (held only while server is active/starting), boot startup, periodic checks, and an optional status overlay.
 - **Home-screen widgets**: overview, console, event log, and mod/plugin widgets with action buttons, refreshed by periodic work.
-- **Material 3 UI**: Jetpack Compose, 7 bottom tabs plus a "More" hub, with a real back stack for secondary pages.
+- **Material 3 UI**: Jetpack Compose, 6 bottom tabs plus a "More" hub (7 bottom bar items), with a real back stack for secondary pages (including an optional Donation/Support page in Settings).
 
 ## 📋 Requirements
 
-- Android 8.0 (API 26) or newer, `arm64-v8a`.
+- Android 8.0 (API 26) or newer, `arm64-v8a` (targeting Android 16 / API 36, 16 KB page-size aligned).
 - Android 11+ requires "All files access" on first use, otherwise the server directory cannot be read or written.
 - 4 GB RAM recommended; BDS additionally needs roughly 380 MB of disk (container, box64, core copy).
-- Network access is required for first setup, core downloads, and modpack imports.
+- Network access is required for JDK/runtime package downloads, core downloads, and modpack imports.
 
 ## 💾 Where servers live
 
@@ -124,15 +126,16 @@ The Download page offers 18 core options: the 17 below are downloadable, plus an
 
 | Group | What it is | Installable versions |
 |---|---|---|
-| **Termux JDK** | openjdk inside the Termux environment, installed via apt | Java 11 / 17 / 21 / 25 |
-| **Pojav JRE** | Android-native JRE packaged as `.ecpkg`, IPv6 supported | Java 17 / 21 / 25 |
-| **PRoot container** | Standard glibc container; rootfs downloaded in-app, JDK via apt | Java 8 / 11 / 17 / 21 (per distro) |
+| **Native / Termux JDK** | OpenJDK packages fetched via pure-Kotlin APT (`TermuxAptClient`) into `native-runtime/` and launched via `liblaunch.so` | Java 11 / 17 / 21 / 25 |
+| **Pojav / FCL JRE** | Android-native JRE packaged as `.ecpkg`, IPv6 supported, launched via `liblaunch.so` | Java 17 / 21 / 25 |
+| **PRoot container** | Standard glibc container (`libproot.so`); rootfs downloaded in-app, JDK via apt | Java 8 / 11 / 17 / 21 (per distro) |
 
 - Ubuntu 20.04 (focal): Java 8 / 11 / 17; Ubuntu 22.04 (jammy): Java 11 / 17 / 21. **Java 8 is focal-only**, and **Java 25 is unavailable in containers** (no arm64 package upstream).
 - One container can hold several Java versions; installing another later does not re-download the rootfs, and uninstalling one version leaves the others untouched.
 - Containers grant no root — PRoot is a userspace layer. The server directory enters the container as `/srv/mineserve`, so paths and behaviour stay identical.
+- A standalone **Termux terminal environment** (`TermuxBootstrapInstaller` in `filesDir/termux/`) is completely decoupled from the host server runtime and is only needed if you want an interactive Termux shell tab.
 
-- The PHP runtime is an Android aarch64 native build with the extensions PocketMine-MP needs, downloaded on demand (~10 MB) and shared by every PocketMine server.
+- The PHP runtime is an Android aarch64 native build with the extensions PocketMine-MP needs, downloaded on demand (~10 MB), shared by every PocketMine server, and executed via `libphploader.so` (complying with Android W^X).
 - **BDS is a separate runtime**, not a Java source: setup shows container → box64 → verification stages with typed failure reasons, in-place retry, remove/reinstall, and an environment health check covering DNS, TCP, TLS, and CA certificates.
 
 ### 🔌 Plugins, mods, and files
@@ -167,7 +170,7 @@ The Download page offers 18 core options: the 17 below are downloadable, plus an
 
 ## 📱 How does a phone run the server?
 
-Java 11/17/21/25 servers start through the Android shell into the bundled Termux runtime; servers that need standard glibc (including Java 8) run inside a PRoot Linux container; PocketMine-MP runs on the bundled PHP runtime; BDS runs through a PRoot Ubuntu container plus box64 translation. All of them are ordinary child processes managed by the app, not root processes.
+Java 11/17/21/25 servers (and Pojav/FCL JREs) run through `liblaunch.so` (which `dlopen`s `libjli.so` directly inside `nativeLibraryDir`, complying with Android `targetSdk 36` W^X); servers that need standard glibc (including Java 8) run inside a PRoot Linux container (`libproot.so` + `libproot-loader.so`); PocketMine-MP runs on the AndroidPHP runtime loaded by `libphploader.so`; BDS runs through a PRoot Ubuntu container plus box64 translation. All of them are ordinary child processes managed via `libminexapty.so` (PTY) or `ProcessBuilder`, not root processes.
 
 Console commands go to process stdin, output is displayed live and saved to `logs/latest.log`. Servers listen on normal device ports — TCP 25565 for Java, UDP 19132 for Bedrock by default. Use the phone's LAN IP locally, or a tunnel/port mapping publicly; the app cannot bypass NAT, carrier CGNAT, or firewalls.
 

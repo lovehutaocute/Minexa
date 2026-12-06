@@ -26,6 +26,7 @@ import com.mineserve.mobile.data.ServerStorage
 import com.mineserve.mobile.data.StepState
 import com.mineserve.mobile.data.StepStatus
 import com.mineserve.mobile.server.SessionLogReader
+import com.mineserve.mobile.ui.TerminalContainer
 import com.mineserve.mobile.ui.terminal.TerminalBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -67,6 +68,7 @@ class TermuxRuntime(context: Context) {
 
     private val appContext = context.applicationContext
     internal val installer = BootstrapInstaller(context)
+    internal val termuxInstaller = TermuxBootstrapInstaller(context)
 
     /** 独立原生运行时根目录（脱离 Termux bootstrap，供纯 Kotlin APT 解包的 JDK/依赖库/字体配置使用）。 */
     internal val nativeRuntimeDir: File = File(appContext.filesDir, "native-runtime")
@@ -118,7 +120,7 @@ class TermuxRuntime(context: Context) {
         return res
     }
 
-    /** 生成内置 `libshell.so` (mksh) 启动配置文件，将 `java`/`proot`/`php`/`frpc` 映射到 `nativeLibraryDir`。 */
+    /** 生成内置 `libmksh.so` (mksh) 启动配置文件，将 `java`/`proot`/`php`/`frpc` 映射到 `nativeLibraryDir`。 */
     fun ensureShellRcFile(
         preferredJavaVersion: JavaVersion? = null,
         preferredJavaVendor: JavaVendor? = null,
@@ -147,21 +149,24 @@ class TermuxRuntime(context: Context) {
             ?: listOf(JavaVersion.Java25, JavaVersion.Java21, JavaVersion.Java17, JavaVersion.Java11)
                 .firstNotNullOfOrNull { v -> resolveHostJavaHome(v, preferredJavaVendor) ?: resolveHostJavaHome(v, null) }
 
-        val javaHomeDir = resolvedJava?.first
+        val javaHomeDir = resolvedJava?.first?.let { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
         val resolvedVendor = resolvedJava?.second
-        val baseRuntimeLibs = nativeRuntimeLibDirs().joinToString(":") { it.absolutePath }
+        val baseRuntimeLibs = nativeRuntimeLibDirs()
+            .map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
+            .joinToString(":") { it.absolutePath }
         val injectIpv6Fix = resolvedVendor != JavaVendor.Fcl && jvmFlavor == JvmFlavor.PatchedJdk
         val phpBin = phpBinaryFor(PhpVersion.Default)
         val phpIni = File(phpBin.parentFile, "php.ini")
 
         val script = buildString {
-            appendLine("# Minexa native shell rc (targetSdk 36 / libshell.so)")
+            appendLine("# Minexa native shell rc (targetSdk 36 / libmksh.so)")
             appendLine("export PREFIX='${nativeRuntimeDir.absolutePath}'")
             appendLine("export HOME='${homeDir.absolutePath}'")
             appendLine("export TMPDIR='${tmpDir.absolutePath}'")
             appendLine("export MINEXA_NATIVE_LIB='$nativeLib'")
             appendLine("export FONTCONFIG_PATH='${fontConf.parentFile?.absolutePath ?: ""}'")
             appendLine("export FONTCONFIG_FILE='${fontConf.absolutePath}'")
+            systemTimeZoneId()?.let { tz -> appendLine("export TZ='$tz'") }
             appendLine("export PATH='${nativeRuntimeDir.absolutePath}/bin:/system/bin:/system/xbin'")
             appendLine("export PS1='\u001b[32mminexa\u001b[0m:\u001b[34m\$PWD\u001b[0m\\$ '")
             if (javaHomeDir != null && nativeLib.isNotEmpty()) {
@@ -173,7 +178,7 @@ class TermuxRuntime(context: Context) {
                         "local _jli=''; " +
                         "for _cand in \"\$_jh/lib/jli/libjli.so\" \"\$_jh/lib/aarch64/jli/libjli.so\" \"\$_jh/lib/libjli.so\" \"\$_jh/jre/lib/aarch64/jli/libjli.so\"; do " +
                         "[ -f \"\$_cand\" ] && _jli=\"\$_cand\" && break; done; " +
-                        "local _lp=\"\$_jh/lib:\$_jh/lib/jli:\$_jh/lib/server" +
+                        "local _lp=\"\$_jh/lib/server:\$_jh/lib:\$_jh/lib/jli" +
                         (if (baseRuntimeLibs.isNotEmpty()) ":$baseRuntimeLibs" else "") +
                         ":/system/lib64\"; " +
                         "${ipv6Preload}JAVA_HOME=\"\$_jh\" EC_LIBJLI=\"\$_jli\" LD_LIBRARY_PATH=\"\$_lp\" " +
@@ -193,6 +198,11 @@ class TermuxRuntime(context: Context) {
                     )
                 }
             }
+            appendLine(
+                "apt() { echo \"[Minexa] 宿主原生环境已移除 apt/dpkg，请在「依赖与环境管理」界面安装 Java、字体或 PHP；如需 Ubuntu apt 请进入 PRoot 容器执行。\"; return 1; }"
+            )
+            appendLine("pkg() { apt \"\$@\"; }")
+            appendLine("alias apt-get='apt'")
         }
         runCatching { rc.writeText(script) }
         return rc
@@ -215,7 +225,7 @@ class TermuxRuntime(context: Context) {
         NativeLibraryBundler.nativeLibraryDir(context)
     }
 
-    private val executor = CommandExecutor(installer, bundledLibDir)
+    private val executor = CommandExecutor(installer) { bundledLibDir }
 
     /** 关闭堆指针标签的注入库文件名（随 APK 打包在 jniLibs 下）。 */
     private val HEAP_TAG_FIX_LIB = NativeLibraryBundler.HEAP_TAG_FIX_LIB
@@ -443,7 +453,24 @@ class TermuxRuntime(context: Context) {
         _mcTerminalVersion.value = mcTerminalBuffer.version
     }
 
-    /** 为终端标签页拉起持久交互式 PTY Shell（优先内置 libshell.so，退回 bash / /system/bin/sh）。 */
+    fun isTermuxEnvReady(): Boolean = termuxInstaller.isReady()
+
+    fun termuxEnvSizeBytes(): Long = termuxInstaller.sizeBytes()
+
+    /** 根据容器类型启动对应的持久交互式 PTY Shell。 */
+    fun startContainerInteractiveShell(
+        container: TerminalContainer,
+        cols: Int,
+        rows: Int,
+        onRawBytes: (ByteArray, Int) -> Unit,
+        onExit: (Int) -> Unit
+    ): PtyProcess? = when (container) {
+        is TerminalContainer.Native -> startInteractiveShell(cols, rows, onRawBytes, onExit)
+        is TerminalContainer.Termux -> startTermuxInteractiveShell(cols, rows, onRawBytes, onExit)
+        is TerminalContainer.Proot -> startProotInteractiveShell(container.distro, cols, rows, onRawBytes, onExit)
+    }
+
+    /** 为终端标签页拉起持久交互式 PTY Shell（优先内置 libmksh.so，退回 bash / /system/bin/sh）。 */
     fun startInteractiveShell(
         cols: Int,
         rows: Int,
@@ -475,8 +502,105 @@ class TermuxRuntime(context: Context) {
             put("TMPDIR", File(appContext.cacheDir, "tmp").apply { mkdirs() }.absolutePath)
             put("PS1", "\\[\\e[32m\\]minexa\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ ")
         }
+        return launchPtyShell("native", shellCmd, env, homeDir, cols, rows, onRawBytes, onExit)
+    }
+
+    /** 拉起独立 Termux 容器的交互式 bash PTY Shell（经 libproot.so 绕过 targetSdk 36 W^X 限制）。 */
+    private fun startTermuxInteractiveShell(
+        cols: Int,
+        rows: Int,
+        onRawBytes: (ByteArray, Int) -> Unit,
+        onExit: (Int) -> Unit
+    ): PtyProcess? {
+        if (!PtyNative.isAvailable() || !termuxInstaller.isReady()) return null
+        val proot = nativeProotBinary() ?: return null
+        val loader = nativeProotLoader() ?: return null
+        val tmpDir = termuxInstaller.tmpDir.apply { mkdirs() }
+        val homeDir = termuxInstaller.homeDir.apply { mkdirs() }
+        val workspaceDir = File(installer.rootDir, "home").apply { mkdirs() }
+        val cmd = ProotCommandBuilder.buildTermuxArgs(
+            prootPath = proot.absolutePath,
+            usrDir = termuxInstaller.usrDir.absolutePath,
+            homeDir = homeDir.absolutePath,
+            workspaceDir = workspaceDir.absolutePath,
+            timeZoneId = systemTimeZoneId(),
+            command = null
+        )
+        val env = LinkedHashMap<String, String>(System.getenv()).apply {
+            put("PROOT_LOADER", loader.absolutePath)
+            put("PROOT_TMP_DIR", tmpDir.absolutePath)
+            put("TMPDIR", tmpDir.absolutePath)
+            put("TERM", "xterm-256color")
+            put("COLORTERM", "true")
+        }
+        return launchPtyShell("termux", cmd, env, homeDir, cols, rows, onRawBytes, onExit)
+    }
+
+    /** 拉起 PRoot Ubuntu 容器的交互式 PTY Shell。 */
+    private fun startProotInteractiveShell(
+        distro: ProotDistro,
+        cols: Int,
+        rows: Int,
+        onRawBytes: (ByteArray, Int) -> Unit,
+        onExit: (Int) -> Unit
+    ): PtyProcess? {
+        if (!PtyNative.isAvailable()) return null
+        val proot = nativeProotBinary() ?: return null
+        val loader = nativeProotLoader() ?: return null
+        val template = distro.availableJavaVersions.firstOrNull() ?: return null
+        val profile = ProotContainerProfile(distro, template)
+        if (!repairUbuntuRootfs(profile)) return null
+
+        val rootfs = containerRootfs(profile)
+        val shm = File(rootfs, "tmp").apply { mkdirs() }
+        val resolver = prepareUbuntuDns(
+            rootfs,
+            profile.hostResolvConf(installer.rootDir),
+            "${profile.distro.dirName}-resolv.conf"
+        )
+        val workspaceDir = File(installer.rootDir, "home").apply { mkdirs() }
+        val cmd = ProotCommandBuilder.build(
+            ProotCommandBuilder.Spec(
+                prootPath = proot.absolutePath,
+                rootfs = rootfs.absolutePath,
+                sharedMemoryPath = shm.absolutePath,
+                resolvConfPath = resolver.absolutePath,
+                workDir = "/root",
+                killOnExit = true,
+                sysvipc = true,
+                extraBinds = listOf("${workspaceDir.absolutePath}:/srv/mineserve"),
+                extraEnv = listOf("TERM=xterm-256color", "COLORTERM=true"),
+                includeDebianFrontend = false,
+                includeTimeZone = true,
+                shellMode = ProotCommandBuilder.ShellMode.COMMAND,
+                command = "if [ -x /bin/bash ]; then exec /bin/bash -l -i; else exec /bin/sh -l -i; fi",
+                equalsStyle = true
+            ),
+            timeZoneId = systemTimeZoneId()
+        )
+        val prootTmp = profile.prootTmpDir(installer.rootDir).apply { mkdirs() }
+        val env = LinkedHashMap<String, String>(prootEnvironment()).apply {
+            put("PROOT_LOADER", loader.absolutePath)
+            put("PROOT_TMP_DIR", prootTmp.absolutePath)
+            put("TMPDIR", prootTmp.absolutePath)
+            put("TERM", "xterm-256color")
+            put("COLORTERM", "true")
+        }
+        return launchPtyShell("proot-${distro.dirName}", cmd, env, workspaceDir, cols, rows, onRawBytes, onExit)
+    }
+
+    private fun launchPtyShell(
+        label: String,
+        shellCmd: List<String>,
+        env: Map<String, String>,
+        cwd: File,
+        cols: Int,
+        rows: Int,
+        onRawBytes: (ByteArray, Int) -> Unit,
+        onExit: (Int) -> Unit
+    ): PtyProcess? {
         val proc = runCatching {
-            PtyProcess.start(shellCmd, env, homeDir, cols.coerceAtLeast(20), rows.coerceAtLeast(6))
+            PtyProcess.start(shellCmd, env, cwd, cols.coerceAtLeast(20), rows.coerceAtLeast(6))
         }.getOrNull() ?: return null
 
         val readerThread = Thread({
@@ -489,14 +613,14 @@ class TermuxRuntime(context: Context) {
                     onRawBytes(buf, read)
                 }
             }
-        }, "termux-pty-reader").apply { start() }
+        }, "$label-pty-reader").apply { start() }
 
         Thread({
             val code = runCatching { proc.waitFor() }.getOrElse { 1 }
             runCatching { readerThread.join(1_000L) }
             proc.closeMaster()
             onExit(code)
-        }, "termux-pty-watch").start()
+        }, "$label-pty-watch").start()
         return proc
     }
 
@@ -1102,7 +1226,10 @@ class TermuxRuntime(context: Context) {
     }
 
     /**
-     * 在容器内用 apt 卸载**单个** JDK，保留 rootfs 与其他 Java 版本。
+     * 在 **PRoot 来宾容器内** 用 apt 卸载**单个** JDK，保留 rootfs 与其他 Java 版本。
+     *
+     * （注：此路径经 `proot` 在 Ubuntu 容器内执行，不受宿主 W^X 与无 apt 改造影响，
+     * 仅用于容器链路；宿主侧 Termux JDK 安装/卸载走纯 Kotlin `TermuxAptClient`。）
      *
      * ## 为什么需要它
      *
@@ -1770,7 +1897,7 @@ class TermuxRuntime(context: Context) {
         }
         emitLog("[java] 正在通过原生 APT 客户端安装 ${version.displayName}...")
         val result = TermuxAptClient.installPackages(
-            rootPackages = listOf(version.packageName),
+            rootPackages = listOf(version.packageName, "ca-certificates-java"),
             targetDir = nativeRuntimeDir,
             cacheDir = appContext.cacheDir,
             preferredMirror = preferredAptMirror,
@@ -2231,7 +2358,6 @@ class TermuxRuntime(context: Context) {
             put("PROOT_TMP_DIR", tmp)
             put("TMPDIR", tmp)
             put("PROOT_LOADER", loaderPath)
-            put("PROOT_LOADER_32", "$prefix/libexec/proot/loader32")
             put("TERMUX_APP_PACKAGE", "com.mineserve.mobile")
             put("TERMUX_APP__PACKAGE_NAME", "com.mineserve.mobile")
             put("TERMUX_VERSION", "mineServe")
@@ -2736,13 +2862,15 @@ class TermuxRuntime(context: Context) {
                 environment().putAll(spec.env)
             }
         } else {
-            val javaBin = File(jvmHome, "bin/java")
-            val jvmLib = File(jvmHome, "lib")
-            val libPaths = (listOf(
+            val resolvedHome = runCatching { jvmHome.canonicalFile }.getOrElse { jvmHome }
+            val javaBin = File(resolvedHome, "bin/java")
+            val jvmLib = File(resolvedHome, "lib")
+            val libPaths = (listOfNotNull(
+                FclLaunchSpecBuilder.findJvmLibDir(resolvedHome)?.absolutePath,
                 jvmLib.absolutePath,
-                File(jvmLib, "server").absolutePath,
-                File(jvmLib, "jli").absolutePath
-            ) + extraLibDirs.map { it.absolutePath } + "/system/lib64").distinct().joinToString(":")
+                File(jvmLib, "jli").takeIf { it.isDirectory }?.absolutePath
+            ) + extraLibDirs.map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir).absolutePath } + "/system/lib64")
+                .distinct().joinToString(":")
             ProcessBuilder(listOf(javaBin.absolutePath, "-Djava.io.tmpdir=${jvmTmp.absolutePath}") + args).apply {
                 redirectErrorStream(true)
                 redirectInput(File("/dev/null"))
@@ -3006,6 +3134,86 @@ class TermuxRuntime(context: Context) {
         return executor.execWithOutput(sh, "-c", wrapped, onLine = onLine)
     }
 
+    /** 按指定容器执行一次性终端命令（主要供无 PTY 场景降级使用）。 */
+    fun execContainerCommand(
+        container: TerminalContainer,
+        command: String,
+        onLine: (String) -> Unit
+    ): Int = when (container) {
+        is TerminalContainer.Native -> execTermux(command, onLine)
+        is TerminalContainer.Termux -> {
+            if (!termuxInstaller.isReady()) {
+                onLine("[termux] Termux 环境尚未安装")
+                127
+            } else {
+                val proot = nativeProotBinary()?.absolutePath
+                val loader = nativeProotLoader()?.absolutePath
+                if (proot == null || loader == null) {
+                    onLine("[termux] PRoot 原生加载器不可用")
+                    126
+                } else {
+                    val tmpDir = termuxInstaller.tmpDir.apply { mkdirs() }
+                    val homeDir = termuxInstaller.homeDir.apply { mkdirs() }
+                    val workspaceDir = File(installer.rootDir, "home").apply { mkdirs() }
+                    val args = ProotCommandBuilder.buildTermuxArgs(
+                        prootPath = proot,
+                        usrDir = termuxInstaller.usrDir.absolutePath,
+                        homeDir = homeDir.absolutePath,
+                        workspaceDir = workspaceDir.absolutePath,
+                        timeZoneId = systemTimeZoneId(),
+                        command = command
+                    )
+                    executor.execWithOutput(
+                        *args.toTypedArray(),
+                        env = mapOf(
+                            "PROOT_LOADER" to loader,
+                            "PROOT_TMP_DIR" to tmpDir.absolutePath,
+                            "TMPDIR" to tmpDir.absolutePath
+                        ),
+                        onLine = onLine
+                    )
+                }
+            }
+        }
+        is TerminalContainer.Proot -> {
+            val template = container.distro.availableJavaVersions.firstOrNull()
+            val profile = template?.let { ProotContainerProfile(container.distro, it) }
+            if (profile == null || !repairUbuntuRootfs(profile)) {
+                onLine("[proot] ${container.distro.displayName} 容器尚未安装或不可用")
+                126
+            } else {
+                val proot = nativeProotBinary()?.absolutePath ?: "proot"
+                val rootfs = containerRootfs(profile)
+                val shm = File(rootfs, "tmp").apply { mkdirs() }
+                val resolver = prepareUbuntuDns(
+                    rootfs,
+                    profile.hostResolvConf(installer.rootDir),
+                    "${profile.distro.dirName}-resolv.conf"
+                )
+                val workspaceDir = File(installer.rootDir, "home").apply { mkdirs() }
+                val args = ProotCommandBuilder.build(
+                    ProotCommandBuilder.Spec(
+                        prootPath = proot,
+                        rootfs = rootfs.absolutePath,
+                        sharedMemoryPath = shm.absolutePath,
+                        resolvConfPath = resolver.absolutePath,
+                        workDir = "/root",
+                        killOnExit = true,
+                        sysvipc = true,
+                        extraBinds = listOf("${workspaceDir.absolutePath}:/srv/mineserve"),
+                        includeDebianFrontend = true,
+                        includeTimeZone = true,
+                        shellMode = ProotCommandBuilder.ShellMode.LOGIN,
+                        command = command,
+                        equalsStyle = true
+                    ),
+                    timeZoneId = systemTimeZoneId()
+                )
+                executor.execWithOutput(*args.toTypedArray(), env = prootEnvironment(), onLine = onLine)
+            }
+        }
+    }
+
     fun sendTermuxInput(input: String): Boolean = executor.sendInteractiveInput(input)
 
     /**
@@ -3121,12 +3329,17 @@ class TermuxRuntime(context: Context) {
      */
     fun setDownloadMirror(mirror: DownloadMirror) {
         installer.preferredMirror = mirror
+        termuxInstaller.preferredMirror = mirror
     }
 
     /** Applies the selected domestic APT mirror immediately for later Java/dependency installs. */
     fun setAptMirror(mirror: AptMirror) {
         val effective = if (mirror == AptMirror.Official) AptMirror.Tuna else mirror
         preferredAptMirror = effective
+        termuxInstaller.preferredAptMirror = effective
+        if (termuxInstaller.isReady()) {
+            runCatching { termuxInstaller.postSetup() }
+        }
         emitLog("[apt] 软件源已切换至 ${effective.displayName}")
     }
 
@@ -3143,11 +3356,19 @@ class TermuxRuntime(context: Context) {
         return 1
     }
 
-    /** 判断指定 Java 版本目录及关键共享运行时（含 `libc++_shared.so`）是否完整。 */
+    /**
+     * 判断指定 Java 版本目录及关键共享运行时（`libc++_shared.so` / `libz.so.1` 等）是否完整。
+     *
+     * 缺其中任一共享库（例如仅保留旧迁移的 JDK 目录或 `zlib` 软链损坏）时 `liblaunch.so`
+     * `dlopen(libjli.so)` 会直接失败；这里按真实 `DT_NEEDED` 闭环判完整，驱动 [ensureJvmComplete] 补齐。
+     */
     private fun isJavaComplete(version: JavaVersion): Boolean {
         if (version == JavaVersion.Java8) return java8UbuntuReady()
-        val hasRuntimeCpp = nativeRuntimeLibDirs().any { File(it, "libc++_shared.so").isFile }
-        if (!hasRuntimeCpp) return false
+        val libDirs = nativeRuntimeLibDirs()
+        val hasAllRuntimeLibs = REQUIRED_TERMUX_JVM_SHARED_LIBS.all { libName ->
+            libDirs.any { dir -> File(dir, libName).let { it.isFile && it.length() > 0L } }
+        }
+        if (!hasAllRuntimeLibs) return false
         return javaCandidates(version).any { path ->
             val jvmDir = File(path)
             FclLaunchSpecBuilder.findLibJli(jvmDir) != null ||
@@ -3190,13 +3411,16 @@ class TermuxRuntime(context: Context) {
                 preferredMirror = preferredAptMirror,
                 includeTur = (version == JavaVersion.Java11),
                 excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
+                skipInstalledDeps = false,
                 onLog = { emitLog(it) }
             ).success
             if (ok && isJavaComplete(version)) {
                 repaired++
                 installer.onLog?.invoke("[bootstrap] ${version.displayName} 运行环境已修复")
             } else {
-                installer.onLog?.invoke("[bootstrap] 警告: ${version.displayName} 运行环境修复失败")
+                val msg = "[bootstrap] 警告: ${version.displayName} 运行环境修复失败"
+                installer.onLog?.invoke(msg)
+                emitLog(msg)
             }
         }
 
@@ -3223,6 +3447,7 @@ class TermuxRuntime(context: Context) {
                     preferredMirror = preferredAptMirror,
                     includeTur = (version == JavaVersion.Java11),
                     excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
+                    skipInstalledDeps = false,
                     onLog = { emitLog(it) }
                 ).success
             ) {
@@ -3639,11 +3864,15 @@ class TermuxRuntime(context: Context) {
      * （Termux 的 JDK 没有 $ORIGIN RPATH），会以 exit=127/1 退出，
      * 于是「明明库是好的」也被判成不可用，白丢一次修复机会。
      */
-    private fun jdkLibPath(jvmDir: File): String = (listOf(
-        File(jvmDir, "lib").absolutePath,
-        File(jvmDir, "lib/jli").absolutePath,
-        File(jvmDir, "lib/server").absolutePath
-    ) + nativeRuntimeLibDirs().map { it.absolutePath } + "/system/lib64").distinct().joinToString(":")
+    private fun jdkLibPath(jvmDir: File): String {
+        val resolved = runCatching { jvmDir.canonicalFile }.getOrElse { jvmDir }
+        return (listOfNotNull(
+            FclLaunchSpecBuilder.findJvmLibDir(resolved)?.absolutePath,
+            File(resolved, "lib").absolutePath,
+            File(resolved, "lib/jli").takeIf { it.isDirectory }?.absolutePath
+        ) + nativeRuntimeLibDirs().map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir).absolutePath } + "/system/lib64")
+            .distinct().joinToString(":")
+    }
 
     private fun runJdkViaLauncher(
         jvmDir: File,
@@ -3965,7 +4194,7 @@ class TermuxRuntime(context: Context) {
             val binInNative = File(nativeRuntimeDir, "bin/$first")
             if (binInNative.exists()) sb.append("\n  native-runtime/bin/$first: ${fileInfo(binInNative)}")
         }
-        val jvmDirs = File(nativeRuntimeDir, "usr/lib/jvm").listFiles()?.filter { it.isDirectory }.orEmpty()
+        val jvmDirs = File(nativeRuntimeDir, "lib/jvm").listFiles()?.filter { it.isDirectory }.orEmpty()
         sb.append("\n  已装 Termux JDK: ${if (jvmDirs.isEmpty()) "无" else jvmDirs.joinToString { it.name }}")
         return sb.toString()
     }
@@ -4915,6 +5144,11 @@ class TermuxRuntime(context: Context) {
 
         val phpLoader = nativePhpLoader()
             ?: throw RuntimeException("缺少原生 PHP 加载器 (${NativeLibraryBundler.PHP_LOADER_LIB})，请重新安装应用")
+        File(phpBinaryPath).let { phpFile ->
+            if (phpFile.isFile && phpFile.canWrite()) {
+                runCatching { Os.chmod(phpFile.absolutePath, 0b100_100_100) }
+            }
+        }
         val env = LinkedHashMap(executor.termuxEnv()).apply {
             put("PHPRC", phpIniPath)
             put("HOME", File(appContext.filesDir, "home").apply { mkdirs() }.absolutePath)
@@ -6081,10 +6315,19 @@ class TermuxRuntime(context: Context) {
 
     private data class ProcEntry(val pid: Int, val parentPid: Int, val comm: String, val cmdline: String)
 
-    private fun processPid(process: Process): Int? = runCatching {
+    private fun processPid(process: Process): Int? {
         if (process is PtyProcess) return process.pid
-        (process.javaClass.getMethod("pid").invoke(process) as? Long)?.toInt()
-    }.getOrNull()
+        // Android 14+ (API 34+) 官方提供 Process.pid()；Android 9–13 无此方法，回退字段与 toString 解析。
+        runCatching {
+            (process.javaClass.getMethod("pid").invoke(process) as? Long)?.toInt()
+        }.getOrNull()?.let { if (it > 0) return it }
+        runCatching {
+            val field = process.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            field.getInt(process)
+        }.getOrNull()?.let { if (it > 0) return it }
+        return Regex("""\bpid=(\d+)""").find(process.toString())?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
 
     /** Finds the Java descendant instead of measuring the shell or proot wrapper. */
     private fun findServerPid(rootPid: Int): Int? = runCatching {
@@ -6606,6 +6849,20 @@ internal const val CONTAINER_INSTALL_MIN_FREE_MB = 1536
  * 用户只会看到「启动失败」，所以在开始前就拦下来。
  */
 internal const val BDS_RUNTIME_MIN_FREE_MB = 600
+
+/**
+ * Termux OpenJDK（11/17/21/25）宿主运行时必需的共享动态库。
+ * 任一缺失都会导致 `liblaunch.so` `dlopen(libjli.so)` 或 JVM 启动时报 `not found`。
+ */
+internal val REQUIRED_TERMUX_JVM_SHARED_LIBS: List<String> = listOf(
+    "libc++_shared.so",
+    "libz.so.1",
+    "libandroid-shmem.so",
+    "libandroid-spawn.so",
+    "libiconv.so",
+    "libjpeg.so.8",
+    "liblcms2.so"
+)
 
 /**
  * 把容器安装的退出码翻成用户能照做的提示。

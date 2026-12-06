@@ -1,0 +1,23 @@
+# 部署配置（Cloudflare Worker + KV）
+#
+# 服务名称：minexa-donate
+# 自定义域名：https://donate.xn--fjqu03a.top
+#
+# 运行时 Secrets（用 npx wrangler secret put 设置，严禁写入本文件或仓库）：
+#   ADMIN_PASSWORD   管理后台登录密码（高强度随机字符串）
+#   SESSION_SECRET   会话 Cookie HMAC-SHA256 签名密钥
+#   GITHUB_TOKEN     最小权限 GitHub PAT（仅 lovehutaocute/Minexa Contents: Read & write）
+
+name = "minexa-donate"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[kv_namespaces]]
+binding = "DONATE_KV"
+id = "6ea4fbf51b73492783d9ae53b467b2fa"
+
+[vars]
+GITHUB_OWNER = "lovehutaocute"
+GITHUB_REPO = "Minexa"
+GITHUB_BRANCH = "master"
+GITHUB_PATH = "docs/donate-config.json"

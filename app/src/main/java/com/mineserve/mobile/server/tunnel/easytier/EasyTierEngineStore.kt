@@ -95,6 +95,7 @@ object EasyTierEngineStore {
         runCatching { EasyTierEngine.stop(context) }
         runCatching { com.easytier.jni.EasyTierJNI.stopAllInstances() }
         val f = engineFile(context)
+        if (f.exists()) runCatching { f.setWritable(true, false) }
         val deleted = !f.exists() || f.delete()
         versionFile(context).delete()
         return deleted
@@ -169,12 +170,18 @@ object EasyTierEngineStore {
         }
         installDir().mkdirs()
         val dest = engineFile()
-        if (dest.exists()) dest.delete()
+        if (dest.exists()) {
+            runCatching { dest.setWritable(true, false) }
+            dest.delete()
+        }
         if (!tmp.renameTo(dest)) {
             // rename 跨不了文件系统，走复制兜底
             tmp.copyTo(dest, overwrite = true)
             tmp.delete()
         }
+        // Android 14–17 Safer DCL：安装落盘后设为 0444 只读，满足 System.load 安全策略
+        runCatching { dest.setWritable(false, false) }
+        runCatching { android.system.Os.chmod(dest.absolutePath, 0b100_100_100) }
         versionFile().writeText(ENGINE_VERSION)
         return ENGINE_VERSION
     }

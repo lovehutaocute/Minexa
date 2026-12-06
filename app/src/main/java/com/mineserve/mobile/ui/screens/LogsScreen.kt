@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
+import com.mineserve.mobile.ui.TerminalLogTranslator
 import com.mineserve.mobile.ui.theme.Card
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.Ink
@@ -229,6 +230,7 @@ fun LogsScreen(vm: McViewModel, onBack: () -> Unit) {
                         onCheckedChange = {
                             logLocalized = it
                             logPrefs.edit().putBoolean("localize", it).apply()
+                            vm.setLogTranslationEnabled(it && isChineseLocale)
                         }
                     )
                 }
@@ -269,11 +271,13 @@ private fun McTerminalPanel(
         onToggle = onToggle,
         onCopy = {
             // 复制按需取当前全量历史，不进组合订阅（与 TerminalScreen 同一写法）。
+            // 截断至 240 KB 以内，防止 Android 9–17 Binder 事务上限（1 MB）引发 TransactionTooLargeException。
             val all = vm.consoleLines.value
             if (all.isNotEmpty()) {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("MCServer Logs", all.joinToString("\n")))
-                Toast.makeText(context, context.getString(R.string.s558, all.size), Toast.LENGTH_SHORT).show()
+                val text = all.joinToString("\n").let { if (it.length > 240_000) it.takeLast(240_000) else it }
+                runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("MCServer Logs", text)) }
+                Toast.makeText(context, context.getString(R.string.s558, all.size.toString()), Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, context.getString(R.string.s559), Toast.LENGTH_SHORT).show()
             }
@@ -323,6 +327,12 @@ private fun McTerminalPanel(
  * 由它派生的汉化文本/颜色、行 id 三件套、滚动跟随全部留在这里 —— 这些都以 `lines` 为 key
  * 或直接读 `lines`，留在页面顶层会把整页重新拉回 200ms 重组。
  */
+@androidx.compose.runtime.Immutable
+private data class ConsoleLogRow(val id: Long, val text: String, val color: Color)
+
+@androidx.compose.runtime.Immutable
+private data class TermuxLogRow(val id: Long, val line: String, val isCommand: Boolean)
+
 @Composable
 private fun McConsoleArea(
     vm: McViewModel,
@@ -332,35 +342,41 @@ private fun McConsoleArea(
 ) {
     val lines by vm.consoleLines.collectAsState()
 
-    // 日志每 200ms 批量刷新一次。显示文本和颜色的计算放到后台线程完成，
-    // 避免每次刷新都在主线程对全量行做汉化映射，导致触摸输入/滚动掉帧。
-    var displayLines by remember { mutableStateOf(emptyList<Pair<String, Color>>()) }
-    LaunchedEffect(lines, logLocalized, isChineseLocale) {
-        if (lines.isEmpty()) {
-            displayLines = emptyList()
-        } else {
-            displayLines = withContext(Dispatchers.Default) {
-                lines.map { line ->
-                    val text = if (logLocalized && isChineseLocale) localizeLogLine(line) else line
-                    text to consoleLineColor(line)
-                }
-            }
-        }
-    }
-
-    // 日志行 → 稳定 id：日志缓冲是有界的，写满后会从头部裁剪旧行，用下标作 LazyColumn 的 key
-    // 会在裁剪时把同一 key 指向不同内容，导致行内容闪变与滚动跳动。
-    // 这里维护一份自增 id，并在每次刷新时按「上一帧尾部 ↔ 新一帧头部」的重叠区间复用旧 id。
-    var logLineIds by remember { mutableStateOf(emptyList<Long>()) }
+    // 日志每 200ms 批量刷新一次。稳定行 id 与汉化/颜色计算合并到后台线程一次完成，
+    // 避免主线程跑 assignStableLineIds 以及 id/文本错位导致的二次重组。
+    var displayRows by remember { mutableStateOf(emptyList<ConsoleLogRow>()) }
     var prevLogLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var prevLogIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var nextLogId by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(lines) {
+    LaunchedEffect(lines, logLocalized, isChineseLocale) {
         if (lines.isEmpty()) {
-            logLineIds = emptyList(); prevLogLines = emptyList(); nextLogId = 0L
+            displayRows = emptyList()
+            prevLogLines = emptyList()
+            prevLogIds = emptyList()
+            nextLogId = 0L
         } else {
-            val (ids, next) = assignStableLineIds(prevLogLines, logLineIds, lines, nextLogId)
-            logLineIds = ids; nextLogId = next; prevLogLines = lines.toList()
+            val snapshotLines = lines
+            val oldLines = prevLogLines
+            val oldIds = prevLogIds
+            val startId = nextLogId
+            val (rows, ids, next) = withContext(Dispatchers.Default) {
+                val (newIds, nextId) = if (oldLines === snapshotLines && oldIds.size == snapshotLines.size) {
+                    oldIds to startId
+                } else {
+                    assignStableLineIds(oldLines, oldIds, snapshotLines, startId)
+                }
+                val built = List(snapshotLines.size) { index ->
+                    val line = snapshotLines[index]
+                    val text = if (logLocalized && isChineseLocale) TerminalLogTranslator.translate(line) else line
+                    ConsoleLogRow(id = newIds[index], text = text, color = consoleLineColor(line))
+                }
+                Triple(built, newIds, nextId)
+            }
+            displayRows = rows
+            prevLogLines = snapshotLines
+            prevLogIds = ids
+            nextLogId = next
         }
     }
 
@@ -368,7 +384,7 @@ private fun McConsoleArea(
     val listState = rememberLazyListState()
     // 进入页面时定位到最新日志（底部），而非顶部
     LaunchedEffect(Unit) {
-        if (lines.isNotEmpty()) listState.scrollToItem(lines.size - 1)
+        if (displayRows.isNotEmpty()) listState.scrollToItem(displayRows.size - 1)
     }
     Box(
         modifier = modifier
@@ -377,7 +393,7 @@ private fun McConsoleArea(
             .clip(McShape.Card)
             .background(LogPanelPalette.PanelBg)
     ) {
-        if (lines.isEmpty()) {
+        if (displayRows.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.s561), color = LogPanelPalette.Placeholder, fontSize = 12.sp)
             }
@@ -390,23 +406,22 @@ private fun McConsoleArea(
                     lastVisible >= info.totalItemsCount - 3
                 }
             }
-            androidx.compose.runtime.LaunchedEffect(lines.size, atBottom) {
-                if (lines.isNotEmpty() && atBottom) listState.scrollToItem(lines.size - 1)
+            androidx.compose.runtime.LaunchedEffect(displayRows.size, atBottom) {
+                if (displayRows.isNotEmpty() && atBottom) listState.scrollToItem(displayRows.size - 1)
             }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                itemsIndexed(
-                    displayLines,
-                    // id 列表与文本列表由不同 Effect 更新，短暂错位时用负数兜底，避免与真实 id 撞车导致重复 key 崩溃
-                    key = { index, _ -> logLineIds.getOrNull(index) ?: (-1L - index) },
-                    contentType = { _, _ -> "console-log" }
-                ) { _, (text, color) ->
+                items(
+                    items = displayRows,
+                    key = { it.id },
+                    contentType = { "console-log" }
+                ) { row ->
                     Text(
-                        text,
-                        color = color, fontSize = 10.sp, fontFamily = FontFamily.Monospace
+                        row.text,
+                        color = row.color, fontSize = 10.sp, fontFamily = FontFamily.Monospace
                     )
                 }
             }
@@ -439,8 +454,9 @@ private fun TermuxSessionPanel(
             val all = vm.termuxLines.value
             if (all.isNotEmpty()) {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Termux Logs", all.joinToString("\n")))
-                Toast.makeText(context, context.getString(R.string.s558, all.size), Toast.LENGTH_SHORT).show()
+                val text = all.joinToString("\n").let { if (it.length > 240_000) it.takeLast(240_000) else it }
+                runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("Termux Logs", text)) }
+                Toast.makeText(context, context.getString(R.string.s558, all.size.toString()), Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, context.getString(R.string.s559), Toast.LENGTH_SHORT).show()
             }
@@ -488,16 +504,34 @@ private fun TermuxSessionPanel(
 private fun TermuxLinesArea(vm: McViewModel, modifier: Modifier) {
     val termuxLines by vm.termuxLines.collectAsState()
 
-    var termuxLineIds by remember { mutableStateOf(emptyList<Long>()) }
+    var displayRows by remember { mutableStateOf(emptyList<TermuxLogRow>()) }
     var prevTermuxLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var prevTermuxIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var nextTermuxId by remember { mutableStateOf(0L) }
 
     LaunchedEffect(termuxLines) {
         if (termuxLines.isEmpty()) {
-            termuxLineIds = emptyList(); prevTermuxLines = emptyList(); nextTermuxId = 0L
+            displayRows = emptyList()
+            prevTermuxLines = emptyList()
+            prevTermuxIds = emptyList()
+            nextTermuxId = 0L
         } else {
-            val (ids, next) = assignStableLineIds(prevTermuxLines, termuxLineIds, termuxLines, nextTermuxId)
-            termuxLineIds = ids; nextTermuxId = next; prevTermuxLines = termuxLines.toList()
+            val snapshot = termuxLines
+            val oldLines = prevTermuxLines
+            val oldIds = prevTermuxIds
+            val startId = nextTermuxId
+            val (rows, ids, next) = withContext(Dispatchers.Default) {
+                val (newIds, nextId) = assignStableLineIds(oldLines, oldIds, snapshot, startId)
+                val built = List(snapshot.size) { index ->
+                    val line = snapshot[index]
+                    TermuxLogRow(id = newIds[index], line = line, isCommand = line.startsWith("$ "))
+                }
+                Triple(built, newIds, nextId)
+            }
+            displayRows = rows
+            prevTermuxLines = snapshot
+            prevTermuxIds = ids
+            nextTermuxId = next
         }
     }
 
@@ -508,28 +542,28 @@ private fun TermuxLinesArea(vm: McViewModel, modifier: Modifier) {
             .clip(McShape.Card)
             .background(LogPanelPalette.PanelBg)
     ) {
-        if (termuxLines.isEmpty()) {
+        if (displayRows.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.termux_placeholder), color = LogPanelPalette.Placeholder, fontSize = 12.sp)
             }
         } else {
             val tState = rememberLazyListState()
-            LaunchedEffect(termuxLines.size) {
-                if (termuxLines.isNotEmpty()) tState.scrollToItem(termuxLines.size - 1)
+            LaunchedEffect(displayRows.size) {
+                if (displayRows.isNotEmpty()) tState.scrollToItem(displayRows.size - 1)
             }
             LazyColumn(
                 state = tState,
                 modifier = Modifier.fillMaxSize().padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                itemsIndexed(
-                    termuxLines,
-                    key = { index, _ -> termuxLineIds.getOrNull(index) ?: (-1L - index) },
-                    contentType = { _, _ -> "termux-log" }
-                ) { _, line ->
+                items(
+                    items = displayRows,
+                    key = { it.id },
+                    contentType = { "termux-log" }
+                ) { row ->
                     Text(
-                        line,
-                        color = if (line.startsWith("$ ")) LogPanelPalette.AccentGreen else LogPanelPalette.Text,
+                        row.line,
+                        color = if (row.isCommand) LogPanelPalette.AccentGreen else LogPanelPalette.Text,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -609,46 +643,15 @@ private object LogPanelPalette {
 
 /** 日志行颜色（纯主线程判断，开销很小） */
 private fun consoleLineColor(line: String): Color = when {
-    line.contains("[ERROR]") || line.contains("ERROR") || line.contains("FATAL") -> LogPanelPalette.Error
-    line.contains("[WARN]") || line.contains("WARN") -> LogPanelPalette.Warn
+    line.contains("[ERROR]", true) || line.contains("/ERROR]", true) ||
+        line.contains(" ERROR]", true) || line.contains("FATAL", true) ||
+        line.contains("[SEVERE]", true) || line.contains("/SEVERE]", true) -> LogPanelPalette.Error
+    line.contains("[WARN]", true) || line.contains("/WARN]", true) ||
+        line.contains(" WARN]", true) || line.startsWith("WARNING:", true) -> LogPanelPalette.Warn
     line.contains("[tunnel]") -> LogPanelPalette.AccentBlue
     line.contains("[crash]") -> LogPanelPalette.Crash
     line.contains("[bootstrap]") -> LogPanelPalette.AccentGreen
     else -> LogPanelPalette.Text
-}
-
-// 正则只在进程生命周期内编译一次（原先每次 localizeLogLine 都重新编译）。
-private val JOINED_RE = Regex("(\\w+) joined the game")
-private val LEFT_RE = Regex("(\\w+) left the game")
-private val ONLINE_RE = Regex("There are (\\d+) of a max of (\\d+) players online")
-private val DONE_RE = Regex("Done \\(([\\d.]+)s\\)!.*")
-
-/** 日志行部分汉化：进服/离服/在线人数/世界保存/启动完成（仅显示层，不改原始数据） */
-private fun localizeLogLine(line: String): String {
-    return line
-        .replace(JOINED_RE, "玩家 $1 加入了游戏")
-        .replace(LEFT_RE, "玩家 $1 离开了游戏")
-        .replace(ONLINE_RE, "当前在线 $1/$2 人")
-        .replace("Saving worlds", "正在保存世界")
-        .replace("Saved the game", "世界已保存")
-        .replace("Saved the world", "世界已保存")
-        .replace(DONE_RE, "服务器启动完成（$1s）")
-        .replace("You need to agree to the EULA", "未接受 EULA，无法启动")
-        .replace("Address already in use", "端口被占用")
-        .replace("BindException", "端口绑定失败")
-        .replace("Can't keep up", "服务器过载/卡顿")
-        .replace("OutOfMemoryError", "内存不足")
-        .replace("Java heap space", "堆内存不足")
-        .replace("You are not white-listed", "不在白名单")
-        .replace("Stopping the server", "正在停止服务端")
-        .replace("Stopping server", "正在停止服务端")
-        .replace("Autosaved", "已自动保存")
-        .replace("Saving chunks", "正在保存区块")
-        .replace("Saving players", "正在保存玩家数据")
-        .replace("Internal Exception", "内部异常")
-        .replace("Connection reset", "连接被重置")
-        .replace("Connection refused", "连接被拒绝")
-        .replace("Timed out", "连接超时")
 }
 
 /** 可折叠会话面板（标题栏：状态点 + 名称 + 展开/收起箭头） */

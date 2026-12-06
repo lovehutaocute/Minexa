@@ -30,13 +30,25 @@ class BdsElfDepsTest {
     val temp = TemporaryFolder()
 
     private fun asset(name: String): File {
-        val candidates = listOf(
+        val rawCandidates = listOf(
             File("src/main/assets/box64/x86libs/$name"),
             File("app/src/main/assets/box64/x86libs/$name")
         )
-        val found = candidates.firstOrNull { it.isFile }
-        assumeTrue("找不到测试样本 $name（工作目录可能不同）", found != null)
-        return found!!
+        rawCandidates.firstOrNull { it.isFile }?.let { return it }
+        val archive = listOf(
+            File("src/main/assets/box64/x86libs.tar.xz"),
+            File("app/src/main/assets/box64/x86libs.tar.xz")
+        ).firstOrNull { it.isFile }
+        if (archive != null) {
+            val outDir = File(temp.root, "unpacked-x86libs")
+            if (!File(outDir, name).isFile) {
+                archive.inputStream().use { BdsRuntime.extractX86LibsTarXz(it, outDir) }
+            }
+            val extracted = File(outDir, name)
+            if (extracted.isFile) return extracted
+        }
+        assumeTrue("找不到测试样本 $name（工作目录可能不同）", false)
+        error("unreachable")
     }
 
     @Test

@@ -31,8 +31,23 @@ internal class ConsoleLogDelegate(
     /** 终端专用的后台预处理日志，避免 Compose 主线程翻译和关键词扫描。 */
     private val _terminalConsoleLines = MutableStateFlow<ImmutableList<TerminalDisplayLine>>(persistentListOf())
     val terminalConsoleLines: StateFlow<ImmutableList<TerminalDisplayLine>> = _terminalConsoleLines.asStateFlow()
-    private val _logTranslationEnabled = MutableStateFlow(true)
+    private val _logTranslationEnabled = MutableStateFlow(java.util.Locale.getDefault().language == "zh")
     val logTranslationEnabled: StateFlow<Boolean> = _logTranslationEnabled.asStateFlow()
+    @Volatile private var logTranslationOverridden = false
+
+    init {
+        if (java.util.Locale.getDefault().language == "zh") {
+            scope.launch(Dispatchers.IO) {
+                val prefEnabled = runCatching {
+                    app.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).getBoolean("localize", true)
+                }.getOrDefault(true)
+                if (!logTranslationOverridden && _logTranslationEnabled.value != prefEnabled) {
+                    _logTranslationEnabled.value = prefEnabled
+                    terminalDisplayDirty = true
+                }
+            }
+        }
+    }
 
     /** Small, stable preview for cards that only show the latest few server messages. */
     private val _consolePreviewLines = MutableStateFlow<ImmutableList<String>>(persistentListOf())
@@ -61,6 +76,7 @@ internal class ConsoleLogDelegate(
     private var lastPreviewPublishedAtMs = 0L
 
     fun setLogTranslationEnabled(enabled: Boolean) {
+        logTranslationOverridden = true
         _logTranslationEnabled.value = enabled
         terminalDisplayDirty = true
     }

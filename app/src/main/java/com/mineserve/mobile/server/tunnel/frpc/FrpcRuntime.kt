@@ -189,14 +189,20 @@ class FrpcRuntime(private val appContext: Context) {
 
             validate(payload)
 
-            if (engineFile.exists() && !engineFile.delete()) {
-                throw IllegalStateException("无法覆盖已安装的引擎，请先卸载后重试")
+            if (engineFile.exists()) {
+                runCatching { engineFile.setWritable(true, false) }
+                if (!engineFile.delete()) {
+                    throw IllegalStateException("无法覆盖已安装的引擎，请先卸载后重试")
+                }
             }
             if (!payload.renameTo(engineFile)) {
                 // renameTo 在部分文件系统上会失败，退回「复制 + 删临时文件」。
                 payload.copyTo(engineFile, overwrite = true)
                 payload.delete()
             }
+            // Android 14–17 Safer DCL：dlopen 的动态库设为 0444 只读
+            runCatching { engineFile.setWritable(false, false) }
+            runCatching { android.system.Os.chmod(engineFile.absolutePath, 0b100_100_100) }
             storeVersion(parseVersion(suggestedName))
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -210,6 +216,7 @@ class FrpcRuntime(private val appContext: Context) {
     /** 卸载引擎。 */
     fun uninstall(): Boolean {
         storeVersion(null)
+        if (engineFile.exists()) runCatching { engineFile.setWritable(true, false) }
         return !engineFile.exists() || engineFile.delete()
     }
 

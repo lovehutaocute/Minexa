@@ -91,6 +91,7 @@ class McForegroundService : Service() {
     private val leaveRegex = Regex(":\\s*([A-Za-z0-9_]{1,16})(?:\\[[^\\]]*\\])?\\s+(?:has\\s+)?left the game")
     private val pnxJoinRegex = Regex("(?:^|[: ]\\s*)([A-Za-z0-9_]{1,16})(?:\\[[^]]*])?\\s+logged in with entity id", RegexOption.IGNORE_CASE)
     private val pnxLeaveRegex = Regex("(?:^|[: ]\\s*)([A-Za-z0-9_]{1,16})(?:\\[[^]]*])?\\s+disconnected(?:[: ]|$)", RegexOption.IGNORE_CASE)
+    private val bdsJoinRegex = Regex("Player connected:\\s*([^,\\r\\n]+?)\\s*(?:,\\s*xuid:\\s*\\d+)?\\s*$", RegexOption.IGNORE_CASE)
 
     override fun onCreate() {
         super.onCreate()
@@ -170,6 +171,7 @@ class McForegroundService : Service() {
                                     ?: android.os.SystemClock.elapsedRealtime()
                             )
                         }
+                        AutomationEventCoordinator.onServerReady(this@McForegroundService)
                     }
                     recordWidgetEvents(line)
                 } catch (_: Exception) {
@@ -186,16 +188,25 @@ class McForegroundService : Service() {
             EventLogStore.add(context, dir, WidgetEventType.CHAT, it.groupValues[1], it.groupValues[2])
         }
         joinRegex.find(line)?.let {
-            EventLogStore.add(context, dir, WidgetEventType.JOIN, it.groupValues[1])
+            val player = it.groupValues[1]
+            EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
+            AutomationEventCoordinator.onPlayerJoined(context, player)
         }
         leaveRegex.find(line)?.let {
             EventLogStore.add(context, dir, WidgetEventType.LEAVE, it.groupValues[1])
         }
         pnxJoinRegex.find(line)?.let {
-            EventLogStore.add(context, dir, WidgetEventType.JOIN, it.groupValues[1])
+            val player = it.groupValues[1]
+            EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
+            AutomationEventCoordinator.onPlayerJoined(context, player)
         }
         pnxLeaveRegex.find(line)?.let {
             EventLogStore.add(context, dir, WidgetEventType.LEAVE, it.groupValues[1])
+        }
+        if (line.contains("Player connected", ignoreCase = true)) {
+            bdsJoinRegex.find(line)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { player ->
+                AutomationEventCoordinator.onPlayerJoined(context, player)
+            }
         }
     }
 
@@ -259,7 +270,8 @@ class McForegroundService : Service() {
             ACTION_AUTOMATION_TASK -> {
                 // 自动化定时任务（备份/重启/广播/自定义命令/开关服）同样不能在广播回调里跑。
                 val taskId = intent.getStringExtra(EXTRA_AUTOMATION_TASK_ID)
-                scope.launch { runAutomationTask(taskId) }
+                val runNow = intent.getBooleanExtra(EXTRA_AUTOMATION_RUN_NOW, false)
+                scope.launch { runAutomationTask(taskId, runNow) }
             }
             ACTION_STOP -> {
                 stopRequestedByUser = true
@@ -303,6 +315,8 @@ class McForegroundService : Service() {
      */
     private fun ensureForeground() {
         val alreadyForeground = foregroundStarted
+        // 通知通道在 Application 里异步创建；若服务先一步被系统拉起，这里幂等补建一次
+        runCatching { McApplication.get(this).ensureNotificationChannels() }
         val notif = runCatching {
             buildNotification(getString(R.string.notif_title_running), getString(R.string.notif_text_running))
         }.getOrNull()
@@ -403,55 +417,19 @@ class McForegroundService : Service() {
     }
 
     /**
-     * 执行一条自动化定时任务，并在结束后按最新配置重排下一个闹钟。
-     *
-     * 失败只发事件通知、不让异常冒出去杀服务进程；无论成败都推进 [AutomationTask.lastRunMs]
-     * 与 [AutomationTask.nextRunMs]，避免同一任务被反复触发。
+     * 执行自动化任务：手动触发单条执行，闹钟触发按同刻到点批量顺序执行。
      */
-    private suspend fun runAutomationTask(taskId: String?) {
-        if (taskId == null) return
-        val app = McApplication.get(this)
-        val repo = app.repository
-        val config = runCatching { repo.configFlow.first() }.getOrNull() ?: return
-        val task = config.automationTasks.find { it.id == taskId }
-        if (task == null || !task.enabled) {
-            // 任务已被删除/停用：仅重排剩余任务
-            AutomationScheduler.register(this, config.automationTasks)
-            return
-        }
-        var failure: Exception? = null
+    private suspend fun runAutomationTask(taskId: String?, runNow: Boolean = false) {
         try {
-            AutomationRunner.run(this, task, config)
+            if (runNow && !taskId.isNullOrBlank()) {
+                AutomationRunner.runTaskNow(this, taskId)
+            } else {
+                AutomationRunner.runScheduledDueTasks(this, taskId)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            failure = e
-        }
-
-        val now = System.currentTimeMillis()
-        val updated = runCatching {
-            repo.updateAndSaveConfig { current ->
-                current.copy(
-                    automationTasks = current.automationTasks.map { t ->
-                        if (t.id == task.id) {
-                            t.copy(lastRunMs = now, nextRunMs = AutomationScheduler.computeNextRun(t, now))
-                        } else t
-                    }
-                )
-            }
-        }.getOrDefault(config)
-        AutomationScheduler.register(this, updated.automationTasks)
-
-        if (failure != null) {
-            Log.e(TAG, "定时任务执行失败: ${task.name}", failure)
-            runCatching {
-                com.mineserve.mobile.data.ServerEventNotifier.notify(
-                    app,
-                    app.getString(R.string.notif_schedule_fail_title),
-                    app.getString(R.string.notif_schedule_fail_text, task.name, failure.message ?: ""),
-                    com.mineserve.mobile.data.ServerEventNotifier.ID_SCHEDULE_FAIL, 1
-                )
-            }
+            Log.e(TAG, "定时任务调度异常: $taskId", e)
         }
     }
 
@@ -467,12 +445,18 @@ class McForegroundService : Service() {
             McApplication.get(this).repository.updateServerState {
                 // A user-triggered start already owns the startup state. Do not
                 // turn it into "running" before the console reports readiness.
-                if (it.isRunning && it.runningSinceMs == 0L) return@updateServerState it
+                if (termux.isStartupPending() ||
+                    (it.isRunning && it.runningSinceMs == 0L) ||
+                    (it.startupPhase != StartupPhase.Idle && it.startupPhase != StartupPhase.Ready)
+                ) {
+                    return@updateServerState it
+                }
                 // The original launch log is not replayed after an app restart.
                 // Restore the timestamp so the dashboard cannot remain in the
                 // perpetual "starting" state after reattaching.
                 it.copy(
                     isRunning = true,
+                    startupPhase = StartupPhase.Ready,
                     runningSinceMs = it.runningSinceMs.takeIf { since -> since > 0L }
                         ?: android.os.SystemClock.elapsedRealtime()
                 )
@@ -500,7 +484,10 @@ class McForegroundService : Service() {
                 else -> it.copy(isRunning = false, runningSinceMs = 0L, tps = 0.0, cpuPercent = null, usedMemoryMb = 0L)
             }
         }
-        if (alive) {
+        val isReadyNow = app.repository.serverState.value.let {
+            it.isRunning && (it.runningSinceMs > 0L || it.startupPhase == StartupPhase.Ready)
+        }
+        if (alive && isReadyNow) {
             try {
                 val config = runCatching { app.repository.configFlow.first() }.getOrNull()
                 if (config != null) {
@@ -562,8 +549,12 @@ class McForegroundService : Service() {
                                 else -> it.copy(isRunning = false, runningSinceMs = 0L)
                             }
                         }
-                        // 服务器运行时，每 60 秒（2 个 tick）发送一次查询命令获取真实数据
-                        if (alive && tick % 2 == 0) {
+                        // 仅在服务器已真正启动就绪后，每 60 秒（2 个 tick）发送一次查询命令获取真实数据；
+                        // 启动中（如 BDS 转译加载期间）提前发 list 会污染控制台或干扰启动状态判断。
+                        val readyNow = app.repository.serverState.value.let {
+                            it.isRunning && (it.runningSinceMs > 0L || it.startupPhase == StartupPhase.Ready)
+                        }
+                        if (alive && readyNow && tick % 2 == 0) {
                             try {
                                 val config = runCatching {
                                     app.repository.configFlow.first()
@@ -588,6 +579,14 @@ class McForegroundService : Service() {
                         if (alive) {
                             com.mineserve.mobile.data.WidgetUpdater.refresh(this@McForegroundService)
                         }
+                        val st = app.repository.serverState.value
+                        AutomationEventCoordinator.onWatchdogSample(
+                            context = this@McForegroundService,
+                            isRunning = alive,
+                            isReady = st.startupPhase == StartupPhase.Ready || st.runningSinceMs > 0L,
+                            onlinePlayers = st.onlinePlayers,
+                            tps = st.tps
+                        )
                         syncStandbyState(alive = alive, startupPending = startupPending)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -914,6 +913,12 @@ class McForegroundService : Service() {
         StatusOverlay.hide(this)
     }
 
+    override fun onTimeout(startId: Int) {
+        Log.w(TAG, "收到系统 FGS onTimeout(startId=$startId)，主动结束前台服务避免 RemoteServiceException")
+        stopForegroundInternal()
+        stopSelf(startId)
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "收到系统 FGS onTimeout(startId=$startId, fgsType=$fgsType)，主动结束前台服务避免 RemoteServiceException")
         stopForegroundInternal()
@@ -941,6 +946,8 @@ class McForegroundService : Service() {
         const val ACTION_AUTOMATION_TASK = "com.mineserve.mobile.action.AUTOMATION_TASK"
         /** 要执行的自动化任务 id（[com.mineserve.mobile.data.AutomationTask.id]）。 */
         const val EXTRA_AUTOMATION_TASK_ID = "automation_task_id"
+        /** 是否为手动「立即执行」 */
+        const val EXTRA_AUTOMATION_RUN_NOW = "automation_run_now"
         private const val TAG = "McForegroundService"
 
         /** 服务是否在运行（供保活检查） */
@@ -960,20 +967,21 @@ class McForegroundService : Service() {
             startServiceSafely(context, intent)
         }
 
-        /** 把一个定时任务动作交给前台服务执行（理由同 [enqueueWidgetAction]）。 */
-        fun enqueueScheduleAction(context: Context, scheduleAction: String) {
+        /** 把一个定时任务动作交给前台服务执行（理由同 [enqueueWidgetAction]）；返回是否成功发起启动。 */
+        fun enqueueScheduleAction(context: Context, scheduleAction: String): Boolean {
             val intent = Intent(context, McForegroundService::class.java)
                 .setAction(ACTION_WIDGET_ACTION)
                 .putExtra(EXTRA_SCHEDULE_ACTION, scheduleAction)
-            startServiceSafely(context, intent)
+            return startServiceSafely(context, intent)
         }
 
-        /** 把一条自动化定时任务交给前台服务执行（理由同 [enqueueWidgetAction]）。 */
-        fun enqueueAutomationTask(context: Context, taskId: String) {
+        /** 把一条自动化定时任务交给前台服务执行；返回是否成功发起启动。 */
+        fun enqueueAutomationTask(context: Context, taskId: String, runNow: Boolean = false): Boolean {
             val intent = Intent(context, McForegroundService::class.java)
                 .setAction(ACTION_AUTOMATION_TASK)
                 .putExtra(EXTRA_AUTOMATION_TASK_ID, taskId)
-            startServiceSafely(context, intent)
+                .putExtra(EXTRA_AUTOMATION_RUN_NOW, runNow)
+            return startServiceSafely(context, intent)
         }
 
         /**
@@ -986,13 +994,13 @@ class McForegroundService : Service() {
             startServiceSafely(context, intent)
         }
 
-        private fun startServiceSafely(context: Context, intent: Intent) {
-            try {
-                if (isRunning) context.startService(intent)
-                else context.startForegroundService(intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "无法启动前台服务执行动作: ${e.message}")
-            }
+        private fun startServiceSafely(context: Context, intent: Intent): Boolean = try {
+            if (isRunning) context.startService(intent)
+            else context.startForegroundService(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "无法启动前台服务执行动作: ${e.message}")
+            false
         }
     }
 }

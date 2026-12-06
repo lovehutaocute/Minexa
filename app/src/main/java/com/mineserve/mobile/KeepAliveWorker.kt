@@ -20,6 +20,11 @@ import com.mineserve.mobile.service.McForegroundService
 class KeepAliveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // 无论保活是否开启，均自愈自动化调度链并检查是否有被 ROM 延迟/漏跑的到点任务
+        runCatching {
+            com.mineserve.mobile.service.AutomationRunner.runScheduledDueTasks(applicationContext)
+        }
+
         val keepAlive = KeepAliveWatchdog.isEnabled(applicationContext)
         if (!keepAlive) return Result.success()
         if (!McForegroundService.isRunning) {

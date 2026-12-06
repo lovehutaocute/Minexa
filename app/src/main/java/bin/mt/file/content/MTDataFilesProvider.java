@@ -50,6 +50,7 @@ public class MTDataFilesProvider extends DocumentsProvider {
     };
 
     private String packageName;
+    private volatile boolean pathsInitialized = false;
     private File dataDir;
     private File userDeDataDir;
     private File androidDataDir;
@@ -61,20 +62,47 @@ public class MTDataFilesProvider extends DocumentsProvider {
     @Override
     public void attachInfo(Context context, ProviderInfo info) {
         super.attachInfo(context, info);
+        // 仅记录包名，外部存储目录（getExternalFilesDir / getObbDir 会触发 StorageManagerService IPC
+        // 与 FUSE stat）延迟到真正被外部文件管理器查询时再初始化，避免拖慢冷启动首帧。
         try {
             packageName = context.getPackageName();
-            dataDir = context.getFilesDir().getParentFile();
-            String dataDirPath = dataDir.getPath();
-            if (dataDirPath.startsWith("/data/user/")) {
-                userDeDataDir = new File("/data/user_de/" + dataDirPath.substring(11));
-            }
-            File externalFilesDir = context.getExternalFilesDir(null);
-            if (externalFilesDir != null) {
-                androidDataDir = externalFilesDir.getParentFile();
-            }
-            androidObbDir = context.getObbDir();
         } catch (Exception e) {
             e.printStackTrace();
+        }
+    }
+
+    private void ensurePathsInitialized() {
+        if (pathsInitialized) {
+            return;
+        }
+        synchronized (this) {
+            if (pathsInitialized) {
+                return;
+            }
+            try {
+                Context context = getContext();
+                if (context != null) {
+                    if (packageName == null) {
+                        packageName = context.getPackageName();
+                    }
+                    dataDir = context.getFilesDir().getParentFile();
+                    if (dataDir != null) {
+                        String dataDirPath = dataDir.getPath();
+                        if (dataDirPath.startsWith("/data/user/")) {
+                            userDeDataDir = new File("/data/user_de/" + dataDirPath.substring(11));
+                        }
+                    }
+                    File externalFilesDir = context.getExternalFilesDir(null);
+                    if (externalFilesDir != null) {
+                        androidDataDir = externalFilesDir.getParentFile();
+                    }
+                    androidObbDir = context.getObbDir();
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                pathsInitialized = true;
+            }
         }
     }
 
@@ -89,6 +117,7 @@ public class MTDataFilesProvider extends DocumentsProvider {
      * 返回null表示在根目录
      */
     private File getFileForDocId(String docId, boolean checkExists) throws FileNotFoundException {
+        ensurePathsInitialized();
         String filename = docId;
         if (filename.startsWith(packageName)) {
             filename = filename.substring(packageName.length());
@@ -425,6 +454,7 @@ public class MTDataFilesProvider extends DocumentsProvider {
     @SuppressWarnings("OctalInteger")
     private void includeFile(MatrixCursor result, String docId, File file)
             throws FileNotFoundException {
+        ensurePathsInitialized();
         if (file == null) {
             file = getFileForDocId(docId);
         }

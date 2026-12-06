@@ -3,6 +3,7 @@ package com.mineserve.mobile.ui.vm
 import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.ServerRepository
 import com.mineserve.mobile.data.ServerState
+import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.server.McServerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,11 +47,36 @@ internal class McViewModelStartupDelegate(
                     repo.termuxRuntime.selectedProotDistro = distro
                 }
         }
-        // Read server.properties immediately so LAN/tunnel ports are correct before the settings page opens.
-        scope.launch { serverProperties.refreshServerPropertiesNow() }
+        // 监听激活核心变化（含冷启动 DataStore 首次加载、切换核心、导入/扫描登记）：
+        // 不能只在 init 里单次调用 refreshServerPropertiesNow()，冷启动时 DataStore 尚未吐出配置，
+        // activeDirName() 为 null 会直接跳过，导致概览页「安全与准入」卡片不显示且端口停在默认值。
+        scope.launch {
+            config
+                .map { cfg ->
+                    cfg.installedCores
+                        .firstOrNull { it.name == cfg.activeCoreName }
+                        ?.let { Triple(it.name, it.dirName, it.core) }
+                }
+                .distinctUntilChanged()
+                .collect { active ->
+                    if (active != null) {
+                        serverProperties.refreshServerPropertiesNow()
+                    } else {
+                        serverProperties.clearServerProperties()
+                    }
+                }
+        }
         scope.launch {
             var wasRunning = false
+            var lastPhase = StartupPhase.Idle
             serverState.collect { state ->
+                // 首次启动时 server.properties 是在服务端启动过程中才生成的，启动前读取为空；
+                // 在服务端就绪或退出时重读一次，让概览页「安全与准入」卡片和端口及时生效。
+                if ((state.startupPhase == StartupPhase.Ready && lastPhase != StartupPhase.Ready) ||
+                    (wasRunning && !state.isRunning)
+                ) {
+                    launch { serverProperties.refreshServerPropertiesNow() }
+                }
                 if (wasRunning && !state.isRunning) {
                     // Clear the list and count together, then load the completed run log.
                     playerPresence.clearOnlinePlayerNames()
@@ -62,6 +88,7 @@ internal class McViewModelStartupDelegate(
                     })
                 }
                 wasRunning = state.isRunning
+                lastPhase = state.startupPhase
             }
         }
         serverResources.startServerResourceCollection()

@@ -172,10 +172,8 @@ object BdsRuntime {
             if (!binaryOk) {
                 val temp = File(target.parentFile, "$BOX64_NAME.installing")
                 temp.delete()
-                context.assets.open(BUNDLED_ASSET_PATH).use { input ->
-                    FileOutputStream(temp).use { out -> input.copyTo(out, 256 * 1024) }
-                }
-                if (temp.length() <= MIN_BOX64_BYTES || !elfIsAarch64(temp)) {
+                val extracted = extractBundledBox64(context, temp)
+                if (!extracted || temp.length() <= MIN_BOX64_BYTES || !elfIsAarch64(temp)) {
                     temp.delete()
                     runCatching { Log.w(TAG, "内置 box64 不是可用的 aarch64 可执行文件") }
                     return false
@@ -215,25 +213,80 @@ object BdsRuntime {
     }
 
     /**
+     * 解压内置 box64 二进制（优先读取 LZMA2+ARM64 BCJ 压缩的 `box64.xz`，
+     * 兼容历史未压缩的 `box64` 资源路径）。使用纯 Java `org.tukaani.xz.XZInputStream`，
+     * Android 9–17 全版本零原生库依赖，8MB 字典约 0.4s 完成。
+     */
+    private fun extractBundledBox64(context: android.content.Context, target: File): Boolean {
+        val fromXz = runCatching {
+            context.assets.open(BUNDLED_XZ_ASSET_PATH).use { raw ->
+                org.tukaani.xz.XZInputStream(raw.buffered(64 * 1024)).use { xz ->
+                    FileOutputStream(target).use { out -> xz.copyTo(out, 256 * 1024) }
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (fromXz) return true
+        return runCatching {
+            context.assets.open(BUNDLED_ASSET_PATH).use { input ->
+                FileOutputStream(target).use { out -> input.copyTo(out, 256 * 1024) }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 从 `x86libs.tar.xz` 归档解包全部 x86_64 运行库到 [destDir]（同时供单测复用）。
+     * 返回解出的文件名列表；校验防路径穿越。
+     */
+    internal fun extractX86LibsTarXz(input: InputStream, destDir: File): List<String> {
+        destDir.mkdirs()
+        val extracted = mutableListOf<String>()
+        org.tukaani.xz.XZInputStream(input.buffered(64 * 1024)).use { xz ->
+            TarArchiveInputStream(xz).use { tar ->
+                var entry = tar.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val name = File(entry.name).name
+                        if (name.isNotBlank() && name != "." && name != "..") {
+                            val out = File(destDir, name)
+                            FileOutputStream(out).use { stream -> tar.copyTo(stream, 256 * 1024) }
+                            extracted += name
+                        }
+                    }
+                    entry = tar.nextEntry
+                }
+            }
+        }
+        return extracted
+    }
+
+    /**
      * 把内置的 x86_64 运行库解到 [x86LibDir]。
      *
-     * 用 `assets.list()` 遍历而不是写死清单：以后补一个库只要往 assets 里丢文件，
-     * 不用改代码；是否完整由 [hasX86Libs] 单独判定（那才是运行必需的那几个）。
+     * 优先从压缩归档 `box64/x86libs.tar.xz` 解包（大幅减小 APK 体积），缺失时回退到目录逐文件拷贝。
      */
     private fun installX86Libs(context: android.content.Context, prefix: File): Boolean {
         val dir = x86LibDir(prefix).apply { mkdirs() }
-        val names = context.assets.list(BUNDLED_X86LIB_ASSET_DIR)?.toList().orEmpty()
-        if (names.isEmpty()) {
-            runCatching { Log.w(TAG, "APK 内没有 x86_64 运行库资源目录") }
-            return false
-        }
-        names.forEach { name ->
-            val out = File(dir, name)
-            runCatching {
-                context.assets.open("$BUNDLED_X86LIB_ASSET_DIR/$name").use { input ->
-                    FileOutputStream(out).use { stream -> input.copyTo(stream, 256 * 1024) }
+        val names: List<String> = runCatching {
+            context.assets.open(BUNDLED_X86LIBS_ARCHIVE_PATH).use { raw ->
+                extractX86LibsTarXz(raw, dir)
+            }
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: run {
+            val listed = context.assets.list(BUNDLED_X86LIB_ASSET_DIR)?.toList().orEmpty()
+            if (listed.isEmpty()) {
+                runCatching { Log.w(TAG, "APK 内没有 x86_64 运行库资源") }
+                return false
+            }
+            listed.forEach { name ->
+                val out = File(dir, name)
+                runCatching {
+                    context.assets.open("$BUNDLED_X86LIB_ASSET_DIR/$name").use { input ->
+                        FileOutputStream(out).use { stream -> input.copyTo(stream, 256 * 1024) }
+                    }
                 }
             }
+            listed
         }
         // 逐个验「是 x86_64 的 ELF 且不像被截断」：assets 里这些是 3MB 级的二进制，
         // 一旦被替换成 LFS 指针或半截文件，box64 会在半分钟后的启动阶段才报一句
@@ -265,9 +318,13 @@ object BdsRuntime {
     /** 内置 box64 的版本标签（写进 box64.version，界面直接展示） */
     const val BUNDLED_VERSION = "0.4.5+20261024（内置）"
 
+    private const val BUNDLED_XZ_ASSET_PATH = "box64/box64.xz"
+
     private const val BUNDLED_ASSET_PATH = "box64/box64"
 
     private const val BUNDLED_RC_ASSET_PATH = "box64/box64.box64rc"
+
+    private const val BUNDLED_X86LIBS_ARCHIVE_PATH = "box64/x86libs.tar.xz"
 
     private const val BUNDLED_X86LIB_ASSET_DIR = "box64/x86libs"
 

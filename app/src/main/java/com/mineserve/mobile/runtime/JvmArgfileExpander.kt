@@ -186,6 +186,32 @@ internal object FclLaunchSpecBuilder {
         return candidates.firstOrNull { it.isFile }
     }
 
+    /**
+     * 定位包含 `libjvm.so` 的目录（`lib/server` 等）。
+     *
+     * OpenJDK `libjli.so` 的 `RequiresSetenv()` 会检查 `LD_LIBRARY_PATH` 是否以
+     * `dirname(libjvm.so)` 开头；若不是且路径中又出现了 `lib/server`，它会尝试
+     * `execve("$JAVA_HOME/bin/java")` 重设环境变量 —— 在 Android `targetSdk >= 29`
+     * 下因 `app_data_file` 禁止 `execve` 而报 `Permission denied`。
+     */
+    fun findJvmLibDir(jvmHome: File): File? {
+        val libSoCandidates = listOf(
+            File(jvmHome, "lib/server/libjvm.so"),
+            File(jvmHome, "lib/client/libjvm.so"),
+            File(jvmHome, "lib/aarch64/server/libjvm.so"),
+            File(jvmHome, "lib/aarch64/client/libjvm.so"),
+            File(jvmHome, "jre/lib/aarch64/server/libjvm.so"),
+            File(jvmHome, "jre/lib/aarch64/client/libjvm.so")
+        )
+        libSoCandidates.firstOrNull { it.isFile }?.parentFile?.let { return it }
+        return listOf(
+            File(jvmHome, "lib/server"),
+            File(jvmHome, "lib/client"),
+            File(jvmHome, "lib/aarch64/server"),
+            File(jvmHome, "jre/lib/aarch64/server")
+        ).firstOrNull { it.isDirectory }
+    }
+
     fun build(
         launcherBinary: File,
         jvmHome: File,
@@ -199,8 +225,12 @@ internal object FclLaunchSpecBuilder {
         extraEnv: Map<String, String> = emptyMap(),
         forceForkLaunchMechanism: Boolean = true
     ): FclLaunchSpec {
-        val jvmLib = File(jvmHome, "lib")
-        val libJli = findLibJli(jvmHome)
+        // 统一规范化路径（如 /data/user/0 -> /data/data），与 libjli.so 内
+        // GetApplicationHomeFromDll() 的 realpath() 结果保持逐字一致。
+        val resolvedHome = runCatching { jvmHome.canonicalFile }.getOrElse { jvmHome }
+        val jvmLib = File(resolvedHome, "lib")
+        val jvmLibDir = findJvmLibDir(resolvedHome)
+        val libJli = findLibJli(resolvedHome)
         val expandedArgs = JvmArgfileExpander.expand(jvmArgs, serverDir)
 
         val argv = buildList {
@@ -220,15 +250,20 @@ internal object FclLaunchSpecBuilder {
         }
 
         val ldLibraryPath = buildList {
-            add(jvmLib.absolutePath)
-            File(jvmLib, "server").takeIf { it.isDirectory }?.let { add(it.absolutePath) }
+            jvmLibDir?.let { add(it.absolutePath) }
+            if (jvmLib.isDirectory) add(jvmLib.absolutePath)
             File(jvmLib, "jli").takeIf { it.isDirectory }?.let { add(it.absolutePath) }
-            extraLibraryDirs.filter { it.isDirectory }.forEach { add(it.absolutePath) }
+            File(jvmLib, "aarch64").takeIf { it.isDirectory }?.let { add(it.absolutePath) }
+            File(resolvedHome, "jre/lib/aarch64").takeIf { it.isDirectory }?.let { add(it.absolutePath) }
+            extraLibraryDirs
+                .map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
+                .filter { it.isDirectory }
+                .forEach { add(it.absolutePath) }
             add("/system/lib64")
         }.distinct().joinToString(":")
 
         val env = LinkedHashMap(baseEnv)
-        env["JAVA_HOME"] = jvmHome.absolutePath
+        env["JAVA_HOME"] = resolvedHome.absolutePath
         env["LD_LIBRARY_PATH"] = ldLibraryPath
         if (libJli != null) {
             env["EC_LIBJLI"] = libJli.absolutePath

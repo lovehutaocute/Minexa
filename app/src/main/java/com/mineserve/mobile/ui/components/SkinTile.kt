@@ -2,7 +2,6 @@ package com.mineserve.mobile.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.composed
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -56,14 +55,15 @@ private fun currentTiles(): Map<String, SkinTile> {
  * @param fallback 没有贴图时的填充色（就是改造前那句 `background(...)` 的颜色）
  * @param tint 贴图声明了 `tint: true` 时才生效：只取形状，填这个色
  */
+@Composable
 fun Modifier.skinSurface(
     slot: String,
     fallback: Color,
     shape: Shape,
     tint: Color? = null
-): Modifier = composed {
+): Modifier {
     val tile = currentTiles()[slot]
-    if (tile == null) {
+    return if (tile == null) {
         background(fallback, shape)
     } else {
         clip(shape).drawBehind { drawSkinTile(tile, tint) }
@@ -76,13 +76,14 @@ fun Modifier.skinSurface(
  * 用在「底色已经在别处画好」的地方（Hero 卡自带渐变底、启动条自带插画逻辑），
  * 此时贴图是叠上去的一层皮肤。返回 `Modifier` 本身表示没有贴图，调用方不用分支。
  */
+@Composable
 fun Modifier.skinTileOverlay(
     slot: String,
     shape: Shape,
     tint: Color? = null
-): Modifier = composed {
+): Modifier {
     val tile = currentTiles()[slot]
-    if (tile == null) Modifier else clip(shape).drawBehind { drawSkinTile(tile, tint) }
+    return if (tile == null) this else clip(shape).drawBehind { drawSkinTile(tile, tint) }
 }
 
 /** 当前主题有没有给这个槽位配贴图（用于「有图就不画默认装饰」这类判断）。 */
@@ -107,6 +108,27 @@ fun DrawScope.drawSkinTile(tile: SkinTile, tint: Color?) {
     val filter = if (tile.tint && tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
 
     if (!tile.isNinePatch) {
+        if (tile.scale == "cover" && bmp.width > 0 && bmp.height > 0) {
+            val targetAspect = dw.toFloat() / dh.toFloat()
+            val srcAspect = bmp.width.toFloat() / bmp.height.toFloat()
+            val (srcX, srcY, srcW, srcH) = if (srcAspect > targetAspect) {
+                val sw = (bmp.height * targetAspect).roundToInt().coerceIn(1, bmp.width)
+                intArrayOf((bmp.width - sw) / 2, 0, sw, bmp.height)
+            } else {
+                val sh = (bmp.width / targetAspect).roundToInt().coerceIn(1, bmp.height)
+                intArrayOf(0, (bmp.height - sh) / 2, bmp.width, sh)
+            }
+            drawImage(
+                image = bmp,
+                srcOffset = IntOffset(srcX, srcY),
+                srcSize = IntSize(srcW, srcH),
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(dw, dh),
+                colorFilter = filter,
+                filterQuality = FilterQuality.Medium
+            )
+            return
+        }
         drawImage(
             image = bmp,
             dstOffset = IntOffset.Zero,

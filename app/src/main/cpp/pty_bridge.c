@@ -68,6 +68,7 @@ Java_com_mineserve_mobile_runtime_PtyNative_createSubprocess(
         LOGE("posix_openpt failed: %s", strerror(errno));
         return -1;
     }
+    fcntl(master_fd, F_SETFD, FD_CLOEXEC);
     if (grantpt(master_fd) != 0 || unlockpt(master_fd) != 0) {
         LOGE("grantpt/unlockpt failed: %s", strerror(errno));
         close(master_fd);

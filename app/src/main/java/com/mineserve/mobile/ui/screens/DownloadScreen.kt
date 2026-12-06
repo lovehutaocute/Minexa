@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +65,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +101,7 @@ import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoDark
 import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Line
+import com.mineserve.mobile.ui.theme.LocalSkin
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.MintBright
@@ -152,16 +156,16 @@ private enum class CoreGroup(val labelRes: Int, val accent: Color) {
  * 9~10sp 的徽章与警告读起来发虚，这里按主题取加深/提亮的同色相值（≥4.5:1）。
  */
 @Composable
-private fun okInk(): Color = if (isSystemInDarkTheme()) Color(0xFF8CF0C4) else Color(0xFF1D7F5C)
+private fun okInk(): Color = if (LocalSkin.current.isDark) Color(0xFF8CF0C4) else Color(0xFF1D7F5C)
 
 @Composable
-private fun warnInk(): Color = if (isSystemInDarkTheme()) Color(0xFFFFB4A8) else Color(0xFFB23A31)
+private fun warnInk(): Color = if (LocalSkin.current.isDark) Color(0xFFFFB4A8) else Color(0xFFB23A31)
 
 @Composable
-private fun okTint(): Color = if (isSystemInDarkTheme()) Color(0xFF17382C) else Color(0xFFE7F8F0)
+private fun okTint(): Color = if (LocalSkin.current.isDark) Color(0xFF17382C) else Color(0xFFE7F8F0)
 
 @Composable
-private fun warnTint(): Color = if (isSystemInDarkTheme()) Color(0xFF3D2424) else Color(0xFFFDEEEC)
+private fun warnTint(): Color = if (LocalSkin.current.isDark) Color(0xFF3D2424) else Color(0xFFFDEEEC)
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -383,6 +387,7 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
                         OutlinedTextField(
                             value = importName,
                             onValueChange = { importName = it },
+                            enabled = !importingServer,
                             label = { Text(stringResource(R.string.dlx_server_name)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.Row))
@@ -573,6 +578,8 @@ private fun CorePicker(selected: ServerCore, onPick: (ServerCore) -> Unit) {
     val current = tabName?.let { name -> CoreGroup.entries.firstOrNull { it.name == name } }
         ?: CoreGroup.of(selected)
     val scroll = rememberScrollState()
+    val showLeftFade by remember(scroll) { derivedStateOf { scroll.canScrollBackward } }
+    val showRightFade by remember(scroll) { derivedStateOf { scroll.canScrollForward } }
 
     Column {
         // 分段条是横向滚动的，但一屏里最多露出 4 个家族，右侧被切掉的第 5 个看起来
@@ -601,7 +608,7 @@ private fun CorePicker(selected: ServerCore, onPick: (ServerCore) -> Unit) {
                 // 末尾留白：滑到底时仍有「这边还有内容」的余量感
                 Spacer(Modifier.width(26.dp))
             }
-            if (scroll.canScrollBackward) {
+            if (showLeftFade) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -614,7 +621,7 @@ private fun CorePicker(selected: ServerCore, onPick: (ServerCore) -> Unit) {
                         )
                 )
             }
-            if (scroll.canScrollForward) {
+            if (showRightFade) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -1127,6 +1134,8 @@ private fun DownloadProgressContent(
 @Composable
 private fun DownloadConsolePreview(vm: McViewModel) {
     val consoleLines by vm.consolePreviewLines.collectAsState()
+    val translateEnabled by vm.logTranslationEnabled.collectAsState()
+    val isChineseLocale = java.util.Locale.getDefault().language == "zh"
     if (consoleLines.isEmpty()) return
     Spacer(Modifier.height(6.dp))
     Column(
@@ -1137,8 +1146,13 @@ private fun DownloadConsolePreview(vm: McViewModel) {
             .padding(horizontal = 7.dp, vertical = 5.dp)
     ) {
         consoleLines.takeLast(4).forEach { line ->
+            val display = if (translateEnabled && isChineseLocale) {
+                com.mineserve.mobile.ui.TerminalLogTranslator.translateSingleLine(line)
+            } else {
+                line
+            }
             Text(
-                line,
+                display,
                 color = Muted,
                 fontSize = 8.5.sp,
                 lineHeight = 12.sp,
@@ -1156,17 +1170,112 @@ private fun DownloadConsolePreview(vm: McViewModel) {
  */
 @Composable
 private fun ImportProgressBlock(vm: McViewModel) {
-    val importProgress by vm.importProgress.collectAsState()
-    val percent = ((importProgress ?: 0f) * 100).toInt()
+    val state by vm.importProgressState.collectAsState()
+    val current = state
+    val progress = current?.progress
+    val percent = ((progress ?: 0f) * 100).toInt().coerceIn(0, 100)
 
     Spacer(Modifier.height(10.dp))
-    SpecProgress(percent)
-    Spacer(Modifier.height(4.dp))
-    Text(
-        stringResource(R.string.dlx_importing, percent),
-        color = Muted,
-        fontSize = 11.sp
-    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (current != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(IndigoSoft)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    "${current.stage.stepIndex}/${current.stage.totalSteps}",
+                    color = Indigo,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            current?.stageTitle?.ifBlank { null } ?: stringResource(R.string.dlx_importing, percent),
+            color = Indigo,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            if (progress != null) "$percent%" else "…",
+            color = Indigo,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+    Spacer(Modifier.height(5.dp))
+    if (progress != null) {
+        SpecProgress(percent)
+    } else {
+        androidx.compose.material3.LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(6.dp)),
+            color = Indigo,
+            trackColor = FieldGray
+        )
+    }
+    val detail = current?.detail.orEmpty()
+    val counter = current?.counterText.orEmpty()
+    if (detail.isNotBlank() || counter.isNotBlank()) {
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                detail,
+                color = Muted,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (counter.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    counter,
+                    color = Muted,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+    val logs = current?.logs.orEmpty()
+    if (logs.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(FieldGray)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            logs.takeLast(5).forEach { line ->
+                Text(
+                    line,
+                    color = Muted,
+                    fontSize = 8.5.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1446,7 +1555,6 @@ private fun VersionSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = McSpacing.Page)
@@ -1495,16 +1603,29 @@ private fun VersionSheet(
                 Spacer(Modifier.height(6.dp))
             }
 
-            versions.chunked(3).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { ver ->
-                        VersionChip(
-                            version = ver,
-                            selected = ver == selected,
-                            modifier = Modifier.weight(1f)
-                        ) { pick(ver) }
+            if (versions.isNotEmpty()) {
+                val versionRows = remember(versions) { versions.chunked(3) }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(
+                        items = versionRows,
+                        key = { idx, row -> "${idx}_${row.firstOrNull().orEmpty()}" }
+                    ) { _, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { ver ->
+                                VersionChip(
+                                    version = ver,
+                                    selected = ver == selected,
+                                    modifier = Modifier.weight(1f)
+                                ) { pick(ver) }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
                     }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
                 Spacer(Modifier.height(6.dp))
             }
@@ -1667,12 +1788,13 @@ private fun SpecProgress(percent: Int) {
             .clip(RoundedCornerShape(6.dp))
             .background(FieldGray)
     ) {
+        val skinExt = LocalSkin.current.ext
         Box(
             modifier = Modifier
                 .fillMaxWidth(percent.coerceIn(0, 100) / 100f)
                 .height(5.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Brush.linearGradient(colors = listOf(Indigo, Color(0xFF6E7FD6))))
+                .background(Brush.linearGradient(colors = listOf(Indigo, skinExt.pillEnd)))
         )
     }
 }

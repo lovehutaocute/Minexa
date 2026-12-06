@@ -97,6 +97,28 @@ object CrashReportAnalyzer {
     @Volatile
     private var loaded: Boolean = false
 
+    @Volatile
+    private var appContext: Context? = null
+
+    private val initLock = Any()
+
+    /**
+     * 绑定应用上下文供按需懒初始化兜底（纯内存赋值，无 IO，可在主线程安全调用）。
+     */
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    private fun ensureInitialized() {
+        if (loaded) return
+        val ctx = appContext ?: return
+        synchronized(initLock) {
+            if (!loaded) {
+                initialize(ctx)
+            }
+        }
+    }
+
     /**
      * 规则加载过程中的告警出口。
      *
@@ -138,16 +160,20 @@ object CrashReportAnalyzer {
      * 超出体积的文件直接跳过，不会把启动路径拖住。
      */
     fun initialize(context: Context) {
-        val builtin = try {
-            context.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } catch (e: Exception) {
-            warn("读取内置崩溃规则失败: ${e.message}")
-            null
+        val app = context.applicationContext
+        appContext = app
+        synchronized(initLock) {
+            val builtin = try {
+                app.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } catch (e: Exception) {
+                warn("读取内置崩溃规则失败: ${e.message}")
+                null
+            }
+            // 在线知识库规则包（L3）+ 用户自定义规则：两者都是「追加/覆盖」，顺序决定覆盖优先级。
+            val knowledge = readRuleDir(knowledgeRulesDir(app), "在线规则包")
+            val custom = readRuleDir(customRulesDir(app), "自定义规则")
+            loadFromJson(builtin, *knowledge.toTypedArray(), *custom.toTypedArray())
         }
-        // 在线知识库规则包（L3）+ 用户自定义规则：两者都是「追加/覆盖」，顺序决定覆盖优先级。
-        val knowledge = readRuleDir(knowledgeRulesDir(context), "在线规则包")
-        val custom = readRuleDir(customRulesDir(context), "自定义规则")
-        loadFromJson(builtin, *knowledge.toTypedArray(), *custom.toTypedArray())
     }
 
     /** 读取规则目录并逐个限额；任何 IO/体积异常都降级为「跳过该文件」，不影响内置规则。 */
@@ -302,6 +328,7 @@ object CrashReportAnalyzer {
     }
 
     fun analyze(text: String): Analysis {
+        ensureInitialized()
         val first = exception.find(text)?.value?.trim()
         val causes = causedBy.findAll(text).map { it.groupValues[1].trim() }.distinct().take(6).toList()
         val code = exitCode.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -335,6 +362,7 @@ object CrashReportAnalyzer {
      * [analyze] 的结果与它同源，保证「弹窗摘要」与「结构化报告」不会各说各话。
      */
     fun matchAll(text: String, exitCodeOverride: Int? = null): List<RuleHit> {
+        ensureInitialized()
         val code = exitCodeOverride ?: exitCode.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val hits = mutableListOf<RuleHit>()
         for (rule in rules) {

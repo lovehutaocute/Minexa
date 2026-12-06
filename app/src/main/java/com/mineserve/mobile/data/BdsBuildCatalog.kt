@@ -147,6 +147,7 @@ object BdsBuildCatalog {
 
     private fun fetch(): List<BdsBuild> {
         val conn = URL(API).openConnection() as HttpURLConnection
+        Tls13Compat.configure(conn)
         try {
             conn.connectTimeout = 12_000
             conn.readTimeout = 12_000

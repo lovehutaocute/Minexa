@@ -17,8 +17,10 @@ import java.io.File
  */
 class MeFrpBackend(
     runtime: FrpcRuntime,
-    processManager: FrpcProcessManager
-) : FrpcBackend(runtime, processManager, TunnelType.MeFrp) {
+    processManager: FrpcProcessManager,
+    slotId: String = FrpcProcessManager.DEFAULT_SLOT,
+    logTag: String? = null
+) : FrpcBackend(runtime, processManager, TunnelType.MeFrp, slotId, logTag) {
 
     /**
      * 最近一次拉到的成品配置文本。
@@ -47,7 +49,8 @@ class MeFrpBackend(
         val configText = MeFrpApi.proxyConfig(token, tunnelId)
         lastConfigText = configText
 
-        val file = File(tunnelDir, "frpc-mefrp.toml")
+        val fileName = slotFileSuffix?.let { "frpc-mefrp-$it.toml" } ?: "frpc-mefrp.toml"
+        val file = File(tunnelDir, fileName)
         file.writeText(configText)
 
         // 公网地址优先取平台 API 的 remoteAddress。

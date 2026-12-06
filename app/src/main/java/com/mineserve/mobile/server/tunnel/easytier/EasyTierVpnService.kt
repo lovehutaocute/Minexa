@@ -90,6 +90,11 @@ class EasyTierVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
 
+    /** 让 VPN 前台通知遵循应用内语言切换（Service 的 base Context 不走 Application 覆盖）。 */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(com.mineserve.mobile.data.LocaleManager.wrap(base))
+    }
+
     private fun startVpnForeground() {
         val notif = buildNotification()
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -109,6 +114,14 @@ class EasyTierVpnService : VpnService() {
             // 停止指令可能是 `startForegroundService` 送来的（后台也能起），
             // 那就必须在 5s 内 startForeground，否则系统判 RemoteServiceException
             // 直接把进程崩掉 —— 崩掉时 TUN 和实例都来不及清理，正是"关不干净"。
+            startVpnForeground()
+            shutdown()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (intent == null) {
+            Log.w(TAG, "收到空 intent，主动退出避免残留服务")
             startVpnForeground()
             shutdown()
             stopSelf()
@@ -187,18 +200,24 @@ class EasyTierVpnService : VpnService() {
         state = State.Running
         lastError = null
         Log.i(TAG, "EasyTier 就绪：$ipv4/$prefix，TUN fd=${pfd.fd}")
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun buildTun(ipv4: String, prefix: Int): ParcelFileDescriptor? {
+        val safePrefix = prefix.coerceIn(0, 32)
         val builder = Builder()
             .setSession("Minexa EasyTier")
-            .addAddress(ipv4, prefix)
+            .addAddress(ipv4, safePrefix)
             .addDnsServer("223.5.5.5")
             .addDnsServer("114.114.114.114")
             // 只把虚拟网段路由进 TUN：本机走 LAN/移动数据都不受影响，
             // 也就不会把 App 自己的流量绕进去（那是另一类回环）。
-            .addRoute(networkOf(ipv4), prefix)
+            .addRoute(networkOf(ipv4, safePrefix), safePrefix)
+
+        // Android 10+ 显式标记非计费网络，避免开启 EasyTier 后系统把 Wi-Fi 误判为计费流量
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
 
         // 关键：排除自己，否则 EasyTier 的出站 UDP 会被 TUN 捕获成回环
         runCatching { builder.addDisallowedApplication(packageName) }
@@ -206,12 +225,15 @@ class EasyTierVpnService : VpnService() {
         return builder.establish()
     }
 
-    /** `10.144.144.7/24` → `10.144.144.0`（addRoute 要网络地址，不是主机地址）。 */
-    private fun networkOf(ipv4: String): String {
+    /** 按 CIDR 前缀长度计算网络地址（例如 `10.144.144.7/24` → `10.144.144.0`、`10.144.144.7/16` → `10.144.0.0`）。 */
+    private fun networkOf(ipv4: String, prefix: Int): String {
         val parts = ipv4.split(".")
         if (parts.size != 4) return ipv4
-        val octets = parts.map { it.toIntOrNull() ?: 0 }
-        return "${octets[0]}.${octets[1]}.${octets[2]}.0"
+        val octets = parts.map { (it.toIntOrNull() ?: 0).coerceIn(0, 255) }
+        val ipInt = (octets[0] shl 24) or (octets[1] shl 16) or (octets[2] shl 8) or octets[3]
+        val mask = if (prefix <= 0) 0 else (-1 shl (32 - prefix.coerceAtMost(32)))
+        val net = ipInt and mask
+        return "${(net ushr 24) and 0xFF}.${(net ushr 16) and 0xFF}.${(net ushr 8) and 0xFF}.${net and 0xFF}"
     }
 
     private fun fail(reason: String) {
@@ -219,6 +241,7 @@ class EasyTierVpnService : VpnService() {
         lastError = reason
         state = State.Failed(reason)
         shutdown()
+        stopSelf()
     }
 
     private fun shutdown() {
@@ -229,7 +252,19 @@ class EasyTierVpnService : VpnService() {
         vpnInterface = null
         runCatching { EasyTierJNI.stopAllInstances() }
         if (state !is State.Failed) state = State.Stopped
-        runCatching { stopForeground(true) }
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+    }
+
+    override fun onTimeout(startId: Int) {
+        Log.w(TAG, "收到系统 FGS onTimeout(startId=$startId)，主动停止 EasyTier VPN 服务")
+        shutdown()
+        stopSelf(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "收到系统 FGS onTimeout(startId=$startId, fgsType=$fgsType)，主动停止 EasyTier VPN 服务")
+        shutdown()
+        stopSelf(startId)
     }
 
     override fun onRevoke() {

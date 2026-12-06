@@ -230,7 +230,12 @@ fun KeepAliveScreen(vm: McViewModel, onBack: () -> Unit) {
                     checked = config.keepStatusOverlay,
                     onChange = { enabled ->
                         if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))) }
+                            val opened = runCatching {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                            }.isSuccess
+                            if (!opened) {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+                            }
                         }
                         vm.setKeepStatusOverlay(enabled)
                         if (enabled) vm.startKeepAliveService()

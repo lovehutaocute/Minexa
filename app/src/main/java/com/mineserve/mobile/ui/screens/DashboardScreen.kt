@@ -22,12 +22,14 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Construction
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Warning
@@ -40,6 +42,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -62,6 +65,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
@@ -75,7 +79,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -83,7 +86,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
@@ -116,9 +123,11 @@ import com.mineserve.mobile.data.PhpVersion
 import com.mineserve.mobile.data.ProotDistro
 import com.mineserve.mobile.data.RuntimeKind
 import com.mineserve.mobile.data.ServerCore
+import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.data.StorageLocation
 import com.mineserve.mobile.data.ServerState
 import com.mineserve.mobile.data.isProotGuestRuntime
+import com.mineserve.mobile.ui.AnimatedCardVisibility
 import com.mineserve.mobile.ui.DebouncedTextField
 import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.HeaderBlock
@@ -126,11 +135,9 @@ import com.mineserve.mobile.ui.HeroBlock
 import com.mineserve.mobile.ui.McCard
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
-import com.mineserve.mobile.ui.ProgressTrack
 import com.mineserve.mobile.ui.SmoothProgressBar
 import com.mineserve.mobile.ui.QqGroupDialog
-import com.mineserve.mobile.ui.StepRow
-import com.mineserve.mobile.ui.installStepLabel
+import com.mineserve.mobile.ui.startupPhaseLabel
 import com.mineserve.mobile.ui.preview.PreviewPane
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
@@ -148,6 +155,7 @@ import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
+import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
 import com.mineserve.mobile.ui.theme.pressScale
 import com.mineserve.mobile.ui.theme.rememberTickHaptic
@@ -178,11 +186,12 @@ private fun openUrl(context: android.content.Context, url: String) {
  * 概览页：完全对齐参考界面 hero + 安装步骤 + 核心选择 + 启停按钮
  * 插件与端口字段拆到对应 Tab，但概览页提供入口按钮（参考界面把插件/端口也放在首页）
  */
+@Suppress("UNUSED_PARAMETER")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     vm: McViewModel,
-    onShowDownloadHelp: () -> Unit,
+    onShowDownloadHelp: () -> Unit = {},
     onShowDiagnostics: () -> Unit,
     onEnvManager: (Int) -> Unit,
     onOpenPlayers: () -> Unit = {}
@@ -195,7 +204,20 @@ fun DashboardScreen(
     // QQ 群弹窗（顶部企鹅图标触发）
     var showQqDialog by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val manualDesc = stringResource(R.string.manual_entry_desc)
+
+    // 进入概览页及从系统设置/外部文件管理器切回前台时刷新一次配置，
+    // 避免其它设备补授「所有文件访问」权限或外部修改 server.properties 后卡片仍不显示。
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.loadServerProperties()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // 收集 errorFlow 和 messageFlow，显示 Snackbar
     LaunchedEffect(Unit) {
@@ -223,7 +245,7 @@ fun DashboardScreen(
                 .padding(paddingValues)
                 .imePadding()
         ) {
-            item {
+            item(key = "header") {
                 HeaderBlock(
                     eyebrow = stringResource(R.string.eyebrow_dashboard),
                     title = stringResource(R.string.s340),
@@ -262,11 +284,7 @@ fun DashboardScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             // 视觉突出的「依赖与环境管理」长圆形胶囊入口（靛蓝渐变 + 图标，高对比）
-                            // 这一整块都可换肤：底色 = ext.pillStart → pillEnd 渐变（无主题包时
-                            // 等价于原来的纯 Indigo 填充）；主题包显式给了 ext.gold 时再加一圈
-                            // 金线描边（芙宁娜皮肤的那种描边），否则给一圈极浅高光细边提升精致感。
                             val pill = LocalSkin.current.ext
-                            // v2：`assets.pillButton` 有图就用图，渐变与描边都不再画。
                             val pillTile = hasSkinTile(SkinTileSlots.PILL_BUTTON)
                             val pillShape = McShape.Circle
                             Button(
@@ -325,7 +343,7 @@ fun DashboardScreen(
                 )
             }
 
-            item {
+            item(key = "hero") {
                 DashboardHeroBlock(
                     vm = vm,
                     onRefresh = { vm.refreshServerStatus() },
@@ -333,25 +351,23 @@ fun DashboardScreen(
                 )
             }
 
-            item {
-                // Java 运行环境未安装时的初始入口（安装成功后自动隐藏）
+            item(key = "startup_progress") {
+                // 独立的启动进度卡片：从 Hero 状态卡片中拆分，不再强行拉扯 Hero 布局
+                DashboardStartupProgressCard(vm = vm)
+            }
+
+            item(key = "security_notice") {
+                // 独立的安全与准入提示卡片：正版验证 / 白名单提醒单独成卡，结构协调美观
+                DashboardSecurityNoticeCard(vm = vm, onOpenPlayers = onOpenPlayers)
+            }
+
+            item(key = "java_install") {
+                // Java 运行环境未安装时的初始入口（安装成功后平滑收起隐藏）
                 DashboardJavaInstallCard(vm = vm)
             }
 
-            // 一卡一 item：恢复 LazyColumn 虚拟化。状态刷新只 invalidate 单卡布局，
-            // 首屏组合分摊、视口外卡片延迟组合，避免滚动帧与整树重布局冲突（高压环境掉帧根因之一）。
-            // 原「服务端资源」卡片已删除（其内存信息并入 Hero 卡片，诊断入口移到启动卡片）；
-            // 直接移除该 item，下方卡片由 LazyColumn 自动上移，不留空白。
-            item {
-                // 运行环境卡片：「初始化 Termux」与「一键安装依赖」合并为一张，
-                // 按阶段只显示当前该做的一步；环境 + 依赖 + 引擎全齐后整卡隐藏。
-                DashboardSetupCard(
-                    vm = vm,
-                    onShowHelp = onShowDownloadHelp
-                )
-            }
-
-            item {
+            // 主界面「运行环境卡片」已按需求移除，相关入口统一保留在右上角「依赖与环境管理」。
+            item(key = "core_selection") {
                 // 「启动服务端」卡片：核心选择 + 运行环境摘要 + 底部启停按钮（含启动设置抽屉入口）
                 DashboardCoreSelectionCard(
                     vm = vm,
@@ -362,11 +378,11 @@ fun DashboardScreen(
                 )
             }
 
-            item {
+            item(key = "address") {
                 DashboardAddressCard(vm = vm)
             }
 
-            item {
+            item(key = "plugins") {
                 DashboardPluginsCard(vm = vm)
             }
         }
@@ -394,10 +410,11 @@ fun DashboardScreen(
 private fun DashboardJavaInstallCard(vm: McViewModel) {
     val isBootstrapped by vm.isBootstrapped.collectAsState()
     val installed by vm.installedJava.collectAsState()
-    val config by vm.config.collectAsState()
+    val selected by remember(vm) {
+        vm.config.map { it.selectedJavaRuntime }.distinctUntilChanged()
+    }.collectAsState(initial = vm.config.value.selectedJavaRuntime)
     val isInstalling by vm.isInstalling.collectAsState()
     val operation by vm.javaOperation.collectAsState()
-    val selected = config.selectedJavaRuntime
 
     // 进入页面与环境就绪时刷新已装 Java 列表，保证卡片随安装结果实时隐藏。
     // 不按 isBootstrapped 设门槛：FCL 来源的 JRE 不依赖 Termux 前缀。
@@ -406,36 +423,41 @@ private fun DashboardJavaInstallCard(vm: McViewModel) {
     // FCL 来源是 Android 原生二进制，环境没初始化也能下载安装；
     // Termux 来源必须先有环境（apt 装在里面）。
     val canInstall = selected.vendor == JavaVendor.Fcl || isBootstrapped
-    if (!canInstall || selected in installed) return
+    val visible = canInstall && selected !in installed
     val op = operation
 
-    McCard(title = stringResource(R.string.dash_java_title), compact = true) {
-        Text(
-            stringResource(R.string.env_java_need, selected.displayName),
-            color = Coral,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        if (selected.vendor == JavaVendor.Fcl) {
-            Spacer(Modifier.height(4.dp))
-            Text(stringResource(R.string.java_group_fcl_note), color = Muted, fontSize = 10.sp)
-        }
-        Spacer(Modifier.height(8.dp))
-        if (op != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Indigo)
-                Spacer(Modifier.width(8.dp))
-                Text(op, color = Indigo, fontSize = 12.sp)
+    AnimatedCardVisibility(visible = visible) {
+        McCard(title = stringResource(R.string.dash_java_title), compact = true, animateSize = false) {
+            Text(
+                stringResource(R.string.env_java_need, javaRuntimeLabel(selected)),
+                color = Coral,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (selected.vendor == JavaVendor.Fcl) {
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.java_group_fcl_note), color = Muted, fontSize = 10.sp)
             }
             Spacer(Modifier.height(8.dp))
-        }
-        Button(
-            onClick = { vm.installJava(selected) },
-            enabled = !isInstalling,
-            colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-            shape = McShape.Control,
-            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)) {
-            Text(stringResource(R.string.env_java_install_btn), color = Color.White, fontWeight = FontWeight.SemiBold)
+            AnimatedCardVisibility(visible = op != null) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Indigo)
+                        Spacer(Modifier.width(8.dp))
+                        Text(op.orEmpty(), color = Indigo, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            Button(
+                onClick = { vm.installJava(selected) },
+                enabled = !isInstalling,
+                colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+                shape = McShape.Control,
+                modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
+            ) {
+                Text(stringResource(R.string.env_java_install_btn), color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -461,26 +483,26 @@ private fun DashboardCoreSelectionCard(
         vm.config
             .map { cfg -> cfg.installedCores.filter { it.location == StorageLocation.Internal } }
             .distinctUntilChanged()
-    }.collectAsState(initial = emptyList())
+    }.collectAsState(initial = remember(vm) { vm.config.value.installedCores.filter { it.location == StorageLocation.Internal } })
     val activeCoreName by remember(vm) {
         vm.config.map { it.activeCoreName }.distinctUntilChanged()
-    }.collectAsState(initial = null)
+    }.collectAsState(initial = remember(vm) { vm.config.value.activeCoreName })
     val runtimeKind by remember(vm) {
         vm.config.map { it.runtimeKind }.distinctUntilChanged()
-    }.collectAsState(initial = RuntimeKind.Java)
+    }.collectAsState(initial = remember(vm) { vm.config.value.runtimeKind })
     val selectedJavaRuntime by remember(vm) {
         vm.config.map { it.selectedJavaRuntime }.distinctUntilChanged()
-    }.collectAsState(initial = JavaRuntime.Default)
+    }.collectAsState(initial = remember(vm) { vm.config.value.selectedJavaRuntime })
     val selectedJavaVersion by remember(vm) {
         vm.config.map { it.selectedJavaVersion }.distinctUntilChanged()
-    }.collectAsState(initial = JavaVersion.Java17)
+    }.collectAsState(initial = remember(vm) { vm.config.value.selectedJavaVersion })
     val selectedPhpVersion by remember(vm) {
         vm.config.map { it.selectedPhpVersion }.distinctUntilChanged()
-    }.collectAsState(initial = PhpVersion.Default)
+    }.collectAsState(initial = remember(vm) { vm.config.value.selectedPhpVersion })
     val installedPhp by vm.installedPhp.collectAsState()
     val isRunning by remember(vm) {
         vm.serverState.map { it.isRunning }.distinctUntilChanged()
-    }.collectAsState(initial = false)
+    }.collectAsState(initial = remember(vm) { vm.serverState.value.isRunning })
     val stopInFlight by vm.stopInFlight.collectAsState()
     val forceStopInFlight by vm.forceStopInFlight.collectAsState()
     var showCoreDropdown by remember { mutableStateOf(false) }
@@ -733,18 +755,26 @@ private fun DashboardCoreSelectionCard(
             )
         }
 
-        if (activeCore?.core == ServerCore.PowerNukkitX &&
-            (selectedJavaVersion == JavaVersion.Java8 || selectedJavaVersion == JavaVersion.Java17)) {
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.dash_pnx_java_note), color = Coral, fontSize = 11.sp)
+        AnimatedCardVisibility(
+            visible = activeCore?.core == ServerCore.PowerNukkitX &&
+                (selectedJavaVersion == JavaVersion.Java8 || selectedJavaVersion == JavaVersion.Java17)
+        ) {
+            Column {
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.dash_pnx_java_note), color = Coral, fontSize = 11.sp)
+            }
         }
-        if (runtimeKind == RuntimeKind.Php && !phpInstalled) {
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.dash_php_not_installed_note), color = Coral, fontSize = 11.sp)
+        AnimatedCardVisibility(visible = runtimeKind == RuntimeKind.Php && !phpInstalled) {
+            Column {
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.dash_php_not_installed_note), color = Coral, fontSize = 11.sp)
+            }
         }
-        if (!isRunning) {
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.s385), color = Muted, fontSize = 10.sp)
+        AnimatedCardVisibility(visible = !isRunning) {
+            Column {
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.s385), color = Muted, fontSize = 10.sp)
+            }
         }
 
         // ── 底部启停长条：未运行 = 一整条「启动」；运行中 = 水滴分裂成「强制停止 | 停止」──
@@ -762,218 +792,256 @@ private fun DashboardCoreSelectionCard(
 }
 
 /**
- * 运行环境卡片（原「初始化运行环境」与「一键安装依赖」两张卡合并）。
- *
- * 这两件事本来就是同一条流水线的前后两段：先下载解压 Termux rootfs，再 apt 装
- * JDK/字体/proot。拆成两张卡时，首屏会同时出现两个「进度条 + 按钮」，用户不知道
- * 该先点哪个；合并后按阶段只显示当前该做的一步。
- *
- * 四个阶段：
- * - 未开始：应用启动**不再自动下载**，这里给「开始初始化」按钮，由用户决定何时下载；
- * - 初始化中：进度条 + 速度 + 控制台尾部；
- * - 初始化失败：错误原因 + 重试（控制台尾部保留，方便看是哪一步断的）；
- * - 环境就绪：切成依赖步骤列表 + 开始安装（含独立于 apt 的隧道引擎下载）。
- *
- * 右上角闪电图标是镜像测速弹窗入口，**与环境安装状态无关**，任何阶段都在。
+ * 独立启动进度卡片：仅在服务端启动阶段出现，与 Hero 状态卡片解耦，避免拉伸 Hero 高度。
  */
 @Composable
-private fun DashboardSetupCard(
-    vm: McViewModel,
-    onShowHelp: () -> Unit
-) {
-    val isBootstrapped by vm.isBootstrapped.collectAsState()
-    val bootstrapError by vm.bootstrapError.collectAsState()
-    val bootstrapSpeed by vm.bootstrapSpeed.collectAsState()
-    val currentMirrorIndex by vm.currentMirrorIndex.collectAsState()
-    val isInstalling by vm.isInstalling.collectAsState()
-    val installSpeed by vm.installSpeed.collectAsState()
-    val dependencySteps by remember(vm) {
+private fun DashboardStartupProgressCard(vm: McViewModel) {
+    val state by remember(vm) {
         vm.serverState
-            .map { state -> state.installSteps.filter { it.step != com.mineserve.mobile.data.InstallStep.Jdk } }
+            .map { Triple(it.isRunning, it.runningSinceMs, it.startupPhase) }
             .distinctUntilChanged()
-    }.collectAsState(initial = emptyList())
-    val progress by remember(vm) {
-        vm.serverState.map { it.currentProgress }.distinctUntilChanged()
-    }.collectAsState(initial = 0)
-    val depsInstalled = dependencySteps.isNotEmpty() && dependencySteps.all {
-        it.status == com.mineserve.mobile.data.StepStatus.Done
-    }
-    // frpc 引擎也纳入首启检测。
-    //
-    // 它不在 InstallStep 里（不经 Termux apt，而是联网下载独立引擎），但同样是
-    // frp 系隧道能启动的前提。首启时不提示，用户配好隧道点启动才会撞上
-    // 「引擎未安装」，那时他已经离开了这个页面。
-    val engine by vm.frpcEngine.collectAsState()
-    val download by vm.frpcDownload.collectAsState()
-    LaunchedEffect(Unit) { vm.refreshFrpcEngine() }
-
-    // 「正在初始化」的判据只能是「进度或镜像索引被推动过」：启动不再自动下载，
-    // 所以「进度 0 + 无当前镜像 + 无错误」= 还没开始，不能当成正在下载。
-    // [startRequested] 兜住点击到第一个镜像索引写入之间的空档，否则进度条会闪回「开始初始化」。
-    var startRequested by remember { mutableStateOf(false) }
-    val bootstrapping = !isBootstrapped && bootstrapError == null &&
-        (startRequested || currentMirrorIndex >= 0 || progress > 0)
-
-    var showSpeedTest by remember { mutableStateOf(false) }
-
-    // 环境 + 依赖 + 隧道引擎三者齐备后整卡隐藏（与合并前两张卡各自隐藏的时机一致）。
-    if (isBootstrapped && depsInstalled && engine.installed) return
-
-    McCard(
-        title = stringResource(if (isBootstrapped) R.string.s357 else R.string.s351),
-        compact = true,
-        trailing = {
-            IconButton(
-                onClick = { showSpeedTest = true },
-                modifier = Modifier.size(McIcon.Touch)
-            ) {
-                Icon(
-                    Icons.Outlined.Bolt,
-                    contentDescription = stringResource(R.string.mirror_speed_title),
-                    tint = Indigo,
-                    modifier = Modifier.size(McIcon.Action)
-                )
-            }
+    }.collectAsState(
+        initial = remember(vm) {
+            val s = vm.serverState.value
+            Triple(s.isRunning, s.runningSinceMs, s.startupPhase)
         }
-    ) {
-        if (!isBootstrapped) {
-            when {
-                bootstrapError != null -> {
-                    Text(stringResource(R.string.s354), color = Coral, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(bootstrapError!!, color = Muted, fontSize = 11.sp)
-                    Spacer(Modifier.height(8.dp))
-                    DashboardConsolePreview(vm = vm, maxLines = 3)
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { startRequested = true; vm.retryBootstrap() },
-                        colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                        shape = McShape.Control,
-                        modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
-                    ) { Text(stringResource(R.string.s355), color = Color.White, fontWeight = FontWeight.SemiBold) }
-                }
-                bootstrapping -> {
-                    DownloadHintHeader(
-                        isBusy = true,
-                        busyText = stringResource(R.string.s352, progress),
-                        idleText = stringResource(R.string.s353),
-                        speedBps = bootstrapSpeed,
-                        onShowHelp = onShowHelp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.s356), color = Muted, fontSize = 12.sp)
-                    Spacer(Modifier.height(8.dp))
-                    SmoothProgressBar(
-                        progress = progress / 100f,
-                        modifier = Modifier.fillMaxWidth(),
-                        color = Indigo,
-                        trackColor = IndigoSoft
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text("$progress%", color = Muted, fontSize = 10.sp)
-                    Spacer(Modifier.height(8.dp))
-                    DashboardConsolePreview(vm = vm, maxLines = 5)
-                }
-                else -> {
-                    DownloadHintHeader(
-                        isBusy = false,
-                        busyText = "",
-                        idleText = stringResource(R.string.s353),
-                        onShowHelp = onShowHelp
-                    )
-                    Spacer(Modifier.height(8.dp))
+    )
+    val skipStartupProgress by remember(vm) {
+        vm.config.map { it.skipStartupProgress }.distinctUntilChanged()
+    }.collectAsState(initial = remember(vm) { vm.config.value.skipStartupProgress })
+
+    val (isRunning, runningSinceMs, phase) = state
+    val isStarting = isRunning && runningSinceMs == 0L && !skipStartupProgress
+
+    AnimatedCardVisibility(visible = isStarting) {
+        val percent = (phase.progress * 100).toInt().coerceIn(0, 100)
+        val stageOrder = listOf(
+            StartupPhase.PreparingEnvironment,
+            StartupPhase.StartingJava,
+            StartupPhase.DownloadingDependencies,
+            StartupPhase.LoadingCore,
+            StartupPhase.StartingNetwork,
+            StartupPhase.CreatingWorld
+        )
+        val activeIndex = stageOrder.indexOf(phase)
+        McCard(
+            title = stringResource(R.string.dash_startup_progress_title),
+            compact = true,
+            animateSize = false,
+            trailing = {
+                Box(
+                    modifier = Modifier
+                        .clip(McShape.Circle)
+                        .background(IndigoSoft)
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                ) {
                     Text(
-                        stringResource(R.string.setup_start_hint),
-                        color = Muted,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
+                        text = stringResource(R.string.dash_startup_badge, percent, startupPhaseLabel(phase)),
+                        color = Indigo,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { startRequested = true; vm.retryBootstrap() },
-                        colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                        shape = McShape.Control,
-                        modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
-                    ) { Text(stringResource(R.string.setup_start_init), color = Color.White, fontWeight = FontWeight.SemiBold) }
                 }
             }
-        } else {
-            DownloadHintHeader(
-                isBusy = isInstalling,
-                busyText = stringResource(R.string.s359),
-                idleText = stringResource(R.string.s360),
-                speedBps = installSpeed,
-                onShowHelp = onShowHelp
-            )
-            Spacer(Modifier.height(8.dp))
-            dependencySteps.forEachIndexed { idx, step ->
-                val tag = when (step.status) {
-                    com.mineserve.mobile.data.StepStatus.Done -> stringResource(R.string.s361)
-                    com.mineserve.mobile.data.StepStatus.Active -> stringResource(R.string.s362)
-                    com.mineserve.mobile.data.StepStatus.Wait -> stringResource(R.string.s363)
-                }
-                StepRow(name = "${idx + 1}. ${installStepLabel(step.step)}", status = step.status, tag = tag)
-            }
-            // 引擎排在依赖之后，同样用 StepRow 保持视觉一致。
-            StepRow(
-                name = "${dependencySteps.size + 1}. ${stringResource(R.string.frpc_engine_title)}",
-                status = if (engine.installed) com.mineserve.mobile.data.StepStatus.Done
-                else com.mineserve.mobile.data.StepStatus.Wait,
-                tag = stringResource(
-                    if (engine.installed) R.string.s361 else R.string.s363
-                )
+        ) {
+            SmoothProgressBar(
+                progress = phase.progress,
+                modifier = Modifier.fillMaxWidth(),
+                color = Indigo,
+                trackColor = IndigoSoft
             )
             Spacer(Modifier.height(10.dp))
-            ProgressTrack(percent = progress)
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = { vm.installDependencies() },
-                enabled = !isInstalling && isBootstrapped,
-                colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                shape = McShape.Control,
-                modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)) {
-                if (isInstalling) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                    Spacer(Modifier.size(8.dp))
-                }
-                Text(
-                    when {
-                        isInstalling -> stringResource(R.string.s365)
-                        else -> stringResource(R.string.s366)
-                    },
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            // 引擎独立于 apt 依赖，单独一个按钮：它走联网下载，与上面那条
-            // Termux 安装流程不是一回事，混在一个按钮里无法表达"只缺引擎"。
-            if (!engine.installed) {
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { vm.downloadFrpcEngine() },
-                    enabled = download !is McViewModel.DownloadState.Downloading && vm.frpcOnlineAvailable,
-                    shape = McShape.Control,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val downloading = download is McViewModel.DownloadState.Downloading
-                    if (downloading) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.size(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                stageOrder.forEachIndexed { idx, stepPhase ->
+                    val done = activeIndex > idx || phase == StartupPhase.Ready
+                    val active = activeIndex == idx
+                    val bg = when {
+                        done -> MintSoft
+                        active -> IndigoSoft
+                        else -> FieldGray
                     }
-                    Text(
-                        (download as? McViewModel.DownloadState.Downloading)
-                            ?.fraction?.takeIf { it >= 0f }
-                            ?.let { "${stringResource(R.string.frpc_engine_downloading)} ${(it * 100).toInt()}%" }
-                            ?: stringResource(R.string.frpc_engine_download),
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    val fg = when {
+                        done -> Mint
+                        active -> Indigo
+                        else -> Muted
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(McShape.Small)
+                            .background(bg)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (done) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) Indigo else Muted.copy(alpha = 0.45f))
+                            )
+                        }
+                        Text(
+                            text = startupPhaseLabel(stepPhase),
+                            color = fg,
+                            fontSize = 10.sp,
+                            fontWeight = if (active || done) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
     }
+}
 
-    if (showSpeedTest) {
-        com.mineserve.mobile.ui.components.MirrorSpeedTestDialog(vm = vm, onDismiss = { showSpeedTest = false })
+/** 「安全与准入」卡片的显隐判定结果，提取为纯函数便于单测覆盖各核心键名差异。 */
+internal data class SecurityNoticeState(
+    val onlineModeEnabled: Boolean,
+    val whitelistEnabled: Boolean
+) {
+    val visible: Boolean get() = onlineModeEnabled || whitelistEnabled
+}
+
+internal fun resolveSecurityNoticeState(
+    serverProperties: Map<String, String>,
+    activeCore: ServerCore?
+): SecurityNoticeState {
+    val onlineModeEnabled = serverProperties["online-mode"]
+        ?.trim()
+        ?.equals("true", ignoreCase = true) == true
+    val whitelistKey = if (activeCore == ServerCore.Bds) "allow-list" else "white-list"
+    val whitelistEnabled = serverProperties[whitelistKey]
+        ?.trim()
+        ?.equals("true", ignoreCase = true) == true
+    return SecurityNoticeState(
+        onlineModeEnabled = onlineModeEnabled,
+        whitelistEnabled = whitelistEnabled
+    )
+}
+
+/**
+ * 独立安全与准入卡片：将正版验证与白名单提醒从 Hero 状态卡片中拆分出来，
+ * 两者按需显隐，避免在 Hero 内强行换行拉扯高度。
+ */
+@Composable
+private fun DashboardSecurityNoticeCard(
+    vm: McViewModel,
+    onOpenPlayers: () -> Unit
+) {
+    val serverProperties by vm.serverProperties.collectAsState()
+    val activeCoreType by remember(vm) {
+        vm.config
+            .map { cfg -> cfg.installedCores.firstOrNull { it.name == cfg.activeCoreName }?.core }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = remember(vm) {
+            val cfg = vm.config.value
+            cfg.installedCores.firstOrNull { it.name == cfg.activeCoreName }?.core
+        }
+    )
+    val notice = remember(serverProperties, activeCoreType) {
+        resolveSecurityNoticeState(serverProperties, activeCoreType)
+    }
+
+    AnimatedCardVisibility(visible = notice.visible) {
+        McCard(
+            title = stringResource(R.string.dash_security_notice_title),
+            compact = true,
+            animateSize = false
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnimatedCardVisibility(visible = notice.onlineModeEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(McShape.Row)
+                            .background(CoralSoft)
+                            .border(1.dp, Coral.copy(alpha = 0.25f), McShape.Row)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = Coral,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.hero_online_mode_warning),
+                            color = Coral,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                AnimatedCardVisibility(visible = notice.whitelistEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pressScale(pressedScale = 0.985f)
+                            .clip(McShape.Row)
+                            .background(IndigoSoft)
+                            .border(1.dp, Indigo.copy(alpha = 0.22f), McShape.Row)
+                            .clickable(onClick = onOpenPlayers)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.People,
+                            contentDescription = null,
+                            tint = Indigo,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.hero_whitelist_on),
+                            color = Indigo,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(McShape.Small)
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.hero_online_tap),
+                                color = Indigo,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = Indigo,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -987,10 +1055,13 @@ private fun DashboardHeroBlock(
         vm.config
             .map { cfg -> cfg.installedCores.filter { it.location == StorageLocation.Internal } }
             .distinctUntilChanged()
-    }.collectAsState(initial = emptyList())
-    val activeCoreName by remember(vm) { vm.config.map { it.activeCoreName }.distinctUntilChanged() }.collectAsState(initial = null)
-    val selectedCore by remember(vm) { vm.config.map { it.selectedCore }.distinctUntilChanged() }.collectAsState(initial = ServerCore.Paper)
-    val mcVersion by remember(vm) { vm.config.map { it.mcVersion }.distinctUntilChanged() }.collectAsState(initial = "")
+    }.collectAsState(initial = remember(vm) { vm.config.value.installedCores.filter { it.location == StorageLocation.Internal } })
+    val activeCoreName by remember(vm) { vm.config.map { it.activeCoreName }.distinctUntilChanged() }
+        .collectAsState(initial = remember(vm) { vm.config.value.activeCoreName })
+    val selectedCore by remember(vm) { vm.config.map { it.selectedCore }.distinctUntilChanged() }
+        .collectAsState(initial = remember(vm) { vm.config.value.selectedCore })
+    val mcVersion by remember(vm) { vm.config.map { it.mcVersion }.distinctUntilChanged() }
+        .collectAsState(initial = remember(vm) { vm.config.value.mcVersion })
     val activeCore = installedCores.find { it.name == activeCoreName }
     val coreLabel = activeCore?.let { "${it.name} (${it.core.displayName} ${it.version})" }
         ?: "${selectedCore.displayName} ${mcVersion}"
@@ -1008,32 +1079,34 @@ private fun DashboardHeroBlock(
                 )
             }
             .distinctUntilChanged()
-    }.collectAsState(initial = ServerState())
+    }.collectAsState(
+        initial = remember(vm) {
+            val state = vm.serverState.value
+            ServerState(
+                isRunning = state.isRunning,
+                tps = state.tps,
+                onlinePlayers = state.onlinePlayers,
+                maxPlayers = state.maxPlayers,
+                usedMemoryMb = state.usedMemoryMb,
+                runningSinceMs = state.runningSinceMs,
+                startupPhase = state.startupPhase
+            )
+        }
+    )
     val resources by vm.serverResources.collectAsState()
     val isRefreshingStatus by vm.isRefreshingStatus.collectAsState()
     val lastRefreshAtMs by vm.lastStatusRefreshAtMs.collectAsState()
     val skipStartupProgress by remember(vm) {
         vm.config.map { it.skipStartupProgress }.distinctUntilChanged()
-    }.collectAsState(initial = false)
+    }.collectAsState(initial = remember(vm) { vm.config.value.skipStartupProgress })
     val maxHeapMb by remember(vm) {
         vm.config.map { it.maxHeapMb }.distinctUntilChanged()
-    }.collectAsState(initial = 1024)
-    val serverProperties by vm.serverProperties.collectAsState()
-    val onlineModeEnabled = serverProperties["online-mode"]
-        ?.trim()
-        ?.equals("true", ignoreCase = true) == true
-    // 白名单与正版验证同源：都读服务端配置文件（PNX 的 settings.allowList 已在读取层映射成 white-list）。
-    // 概览页不订阅「玩家」页那份 _whitelistEnabled——它只在进玩家页刷新时才更新。
-    val whitelistEnabled = serverProperties["white-list"]
-        ?.trim()
-        ?.equals("true", ignoreCase = true) == true
+    }.collectAsState(initial = remember(vm) { vm.config.value.maxHeapMb })
     HeroBlock(
         state = heroState,
         coreLabel = coreLabel,
         cpuPercent = resources.deviceCpuPercent,
         maxHeapMb = maxHeapMb,
-        onlineModeEnabled = onlineModeEnabled,
-        whitelistEnabled = whitelistEnabled,
         isRefreshing = isRefreshingStatus,
         lastRefreshAtMs = lastRefreshAtMs,
         skipStartupProgress = skipStartupProgress,
@@ -1047,7 +1120,10 @@ private fun DashboardAddressCard(vm: McViewModel) {
     // 端口取真源（服务端配置文件里的 server-port），与「服务器配置」页和诊断同源。
     val localPort by vm.serverPort.collectAsState()
     val lanIp by vm.lanIp.collectAsState()
+    val config by vm.config.collectAsState()
     val frpState by vm.frpState.collectAsState()
+    val frpProfileStates by vm.frpProfileStates.collectAsState()
+    val playitState by vm.playitState.collectAsState()
     val stunState by vm.stunState.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { vm.refreshLanIp() }
@@ -1098,13 +1174,30 @@ private fun DashboardAddressCard(vm: McViewModel) {
                 Icon(Icons.Outlined.ContentCopy, stringResource(R.string.s388), tint = Indigo, modifier = Modifier.size(McIcon.Action))
             }
         }
-        // 两条通道各自的公网地址。
-        //
-        // 只显示聚合值是不够的：FRP 与 STUN 现在可以同时在跑，聚合值只能表达其中一条，
-        // 另一条的地址就永远看不到。所以这里按通道各来一行，谁在跑显示谁。
+        // 各并发通道公网地址：多 FRP、Playit.gg、STUN 谁在跑显示谁。
+        val runningFrpProfiles = config.frpProfiles.mapNotNull { profile ->
+            val st = frpProfileStates[profile.id]
+            val url = st?.publicUrl?.takeIf { st.status == TunnelStatus.Running }.orEmpty()
+            if (url.isNotBlank()) profile.name to url else null
+        }
+        if (runningFrpProfiles.isNotEmpty()) {
+            runningFrpProfiles.forEach { (name, url) ->
+                DashboardTunnelAddressRow(
+                    label = "${stringResource(R.string.net_dash_frp_address)} · $name",
+                    url = url,
+                    onCopy = { vm.copyPublicUrl(context, it) }
+                )
+            }
+        } else {
+            DashboardTunnelAddressRow(
+                label = stringResource(R.string.net_dash_frp_address),
+                url = frpState.publicUrl.takeIf { frpState.status == TunnelStatus.Running }.orEmpty(),
+                onCopy = { vm.copyPublicUrl(context, it) }
+            )
+        }
         DashboardTunnelAddressRow(
-            label = stringResource(R.string.net_dash_frp_address),
-            url = frpState.publicUrl.takeIf { frpState.status == TunnelStatus.Running }.orEmpty(),
+            label = stringResource(R.string.net_dash_playit_address),
+            url = playitState.publicUrl.takeIf { playitState.status == TunnelStatus.Running }.orEmpty(),
             onCopy = { vm.copyPublicUrl(context, it) }
         )
         DashboardTunnelAddressRow(
@@ -1198,93 +1291,6 @@ private fun DashboardPluginsCard(vm: McViewModel) {
                 Text(stringResource(R.string.s392, installedPlugins.size), fontSize = 11.sp)
             }
         }
-    }
-}
-
-@Composable
-private fun DashboardConsolePreview(vm: McViewModel, maxLines: Int) {
-    val consoleLines by vm.consolePreviewLines.collectAsState()
-    val visibleLines = consoleLines.takeLast(maxLines)
-    Column(
-        modifier = Modifier.clearAndSetSemantics {
-            contentDescription = visibleLines.joinToString(", ")
-        }
-    ) {
-        visibleLines.forEach { line ->
-            Text(
-                line,
-                color = Muted.copy(alpha = 0.7f),
-                fontSize = 10.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun DownloadHintHeader(
-    isBusy: Boolean,
-    busyText: String,
-    idleText: String,
-    speedBps: Long = 0L,
-    onShowHelp: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // 左侧：状态图标 + 文字 + 速度
-        if (isBusy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
-                color = Indigo,
-                strokeWidth = 2.dp
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(14.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Indigo.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("↓", color = Indigo, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Spacer(Modifier.size(8.dp))
-        Text(
-            if (isBusy) busyText else idleText,
-            color = if (isBusy) Indigo else Muted,
-            fontSize = 11.sp,
-            fontWeight = if (isBusy) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
-        // 速度显示（仅忙碌且有速度时显示）
-        if (isBusy && speedBps > 0) {
-            Text(
-                formatSpeedShort(speedBps),
-                color = Indigo,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.size(8.dp))
-        }
-        // 右侧：下载慢?查看解决方式
-        Text(
-            stringResource(R.string.s403),
-            color = Indigo,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clickable { onShowHelp() }
-        )
-    }
-}
-
-/** 格式化速度为简短字符串（如 2.3 MB/s, 456 KB/s） */
-private fun formatSpeedShort(bytesPerSec: Long): String {
-    return when {
-        bytesPerSec >= 1_048_576 -> String.format("%.1f MB/s", bytesPerSec / 1_048_576.0)
-        bytesPerSec >= 1024 -> String.format("%.0f KB/s", bytesPerSec / 1024.0)
-        else -> "$bytesPerSec B/s"
     }
 }
 
