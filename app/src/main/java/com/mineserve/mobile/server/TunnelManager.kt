@@ -93,6 +93,9 @@ class TunnelManager internal constructor(
     @Volatile
     private var frpBackend: TunnelBackend? = null
 
+    /** 非 FRP 通道当前已启动的后端实例（未启动过则为 null，避免首次启动前误调 stop）。 */
+    private val activeBackends = ConcurrentHashMap<TunnelLane, TunnelBackend>()
+
     /** 多 FRP 并发隧道：每个 `FrpProfile.id` 对应独立的后端实例与状态流监听任务。 */
     private val frpProfileBackends = ConcurrentHashMap<String, TunnelBackend>()
     private val frpProfileJobs = ConcurrentHashMap<String, Job>()
@@ -347,7 +350,7 @@ class TunnelManager internal constructor(
             return Result.failure(IllegalArgumentException(msg))
         }
 
-        if (lane == TunnelLane.Frp) frpBackend = backend
+        if (lane == TunnelLane.Frp) frpBackend = backend else activeBackends[lane] = backend
         publish(lane, backend.state.value)
 
         val result = backend.start(config)
@@ -369,15 +372,15 @@ class TunnelManager internal constructor(
                 recomputeFrpAggregateState()
                 return
             }
+        } else {
+            activeBackends.remove(lane)
         }
         publish(lane, backend.state.value)
     }
 
     private fun currentBackend(lane: TunnelLane): TunnelBackend? = when (lane) {
         TunnelLane.Frp -> frpBackend
-        TunnelLane.Playit -> backends[TunnelType.Playit]
-        TunnelLane.Stun -> backends[TunnelType.Stun]
-        TunnelLane.EasyTier -> backends[TunnelType.EasyTier]
+        TunnelLane.Playit, TunnelLane.Stun, TunnelLane.EasyTier -> activeBackends[lane]
     }
 
     private fun publish(lane: TunnelLane, state: TunnelState) {
@@ -405,6 +408,7 @@ class TunnelManager internal constructor(
         frpProfileJobs.values.forEach { it.cancel() }
         frpProfileJobs.clear()
         frpProfileBackends.clear()
+        activeBackends.clear()
         frpBackend = null
         scope.cancel()
     }

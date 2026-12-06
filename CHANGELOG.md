@@ -1,24 +1,40 @@
 # 更新日志
 
-## [未发布] —— 原生运行时架构大改 & Android 16 (targetSdk 36) 适配
+## 1.5.9（versionCode 70）
 
-- **目标平台升级至 Android 16（`targetSdk 36` / `compileSdk 36`）与 16 KB 页对齐**：
-  - 所有 NDK 原生产物全局启用 `-Wl,-z,max-page-size=16384`，`useLegacyPackaging = true` 将可执行体解压至 `nativeLibraryDir`，全面满足 W^X 执行权限限制。
-  - `McForegroundService` 与 `EasyTierVpnService` 改用 `foregroundServiceType="specialUse"` 并实现 `onTimeout()` 优雅退出。
-- **移除 Termux bootstrap 压缩包与 21 个预编译 `.so` 冗余库**：
-  - `BootstrapInstaller` 改为本地初始化 `native-runtime/`，并新增一次性遗留数据迁移（`.native_runtime_migrated_v2`），自动保留并迁移旧版 Termux 目录中的 JDK、共享库（`0444`）、证书与字体。
-  - 新增纯 Kotlin APT 客户端 `TermuxAptClient` 与 `.deb` 解包器 `DebArchiveExtractor`，直接解析 RFC822 `Packages`、补齐 `libc++`/`libandroid-support`/`zlib` 必需运行时并剔除 X11/音频冗余依赖。
-  - 新增 `TermuxBootstrapInstaller`，将终端页所需的完整 Termux 环境彻底拆分为独立可选模块（`filesDir/termux/`）。
-- **NDK 原生自编译运行链路**：
-  - 新增 `liblaunch.so`（`jvm_launcher.c`，统一承载宿主 JDK 与 FCL JRE 的 `dlopen(libjli.so)`）、`libshell.so`（`mksh`）、`libproot.so` + `libproot-loader.so`（静态链接 `talloc`）、`libphploader.so`（`phploader.c` 用户态静态 ELF 加载器，含 FUSE `flock()` 转 `fcntl()` 兼容与 `MINEXA_PHP_BIN`）、`libminexapty.so`（`pty_bridge.c` 伪终端与进程组信号桥接）。
-- **统一进程启动与交互式 PTY 终端**：
-  - 新增 `ServerProcessRunner`、`PtyProcess`、`JvmArgfileExpander`（展开 `@argfile`）与 `ProotCommandBuilder`。
-  - 终端页升级为 VT100/ANSI 真伪终端（`TerminalBuffer` 1000 行滚动缓冲、`TerminalKeyMap` 粘滞 `CTRL`/`ALT`），支持 Raw PTY / 命令行双模式切换，以及 Native（`mksh`）/ 独立 Termux / PRoot 三类容器会话。
-- **低功耗待机自动唤醒与区块优化**：
-  - 新增 `StandbyPingManager` / `StandbyPingListener`：停服且开启待机唤醒后释放 WakeLock/WifiLock，在配置端口监听 Java TCP SLP / 基岩 UDP RakNet，玩家探测或连接时自动拉起服务端。
-  - 世界页新增纯 Kotlin Anvil `.mca` **区块优化器（`ChunkOptimizer`）**，支持 `InhabitedTime` 阈值预设、Dry-Run 预览、清理前备份与原子压缩写回。
-- **设置页重组与赞助支持页**：
-  - 设置页收拢为「通用 / 下载与更新 / 关于与支持」三组，并新增「支持与赞助」页（`DonateScreen` / `DonateRepository`，对接 `cloudflare-donate/` 与 GitHub 双源配置）。
+① **Android 16（`targetSdk 36`）适配与 16 KB 页对齐**
+- 升级 AGP 8.10.1、`compileSdk 36` 与 `targetSdk 36`，所有 NDK 原生产物启用 `-Wl,-z,max-page-size=16384`，`useLegacyPackaging = true` 解压至 `nativeLibraryDir` 满足 W^X 限制。
+- `McForegroundService` 与 `EasyTierVpnService` 改用 `foregroundServiceType="specialUse"` 并实现 `onTimeout()` 优雅退出。
+- 新增 `Tls13Compat`（Android 8/9 按需加载 Conscrypt 2.10.0），修复低版本系统访问仅支持 TLS 1.3 站点的握手失败问题。
+
+② **原生运行时架构重构与进程统一管理**
+- 移除 Termux bootstrap 压缩包与 21 个预编译 `.so` 冗余库，`BootstrapInstaller` 改为初始化 `native-runtime/` 并自动迁移旧版 Termux 目录中的 JDK、共享库、证书与字体。
+- 新增纯 Kotlin APT 客户端 `TermuxAptClient` 与 `.deb` 解包器 `DebArchiveExtractor`，并将完整 Termux 环境拆分为独立可选模块 `TermuxBootstrapInstaller`。
+- NDK 原生自编译运行链路：新增 `liblaunch.so`（`jvm_launcher.c`，统一宿主 JDK 与 FCL JRE 启动）、`libshell.so`（`mksh`）、`libproot.so` + `libproot-loader.so`、`libphploader.so`（含 FUSE `flock()` 转 `fcntl()` 兼容与 `MINEXA_PHP_BIN`）、`libminexapty.so`（伪终端与进程组信号桥接）。
+- 新增 `ServerProcessRunner`、`PtyProcess`、`JvmArgfileExpander` 与 `ProotCommandBuilder`；`Box64` 与 `x86libs` 资产改用 `.xz` 压缩打包。
+
+③ **主题与外观系统升级（内置「芙宁娜 · 枫丹云阁」主题）**
+- 内置 `furina-cloud.mctheme`（「芙宁娜 · 枫丹云阁」，替换原 `firefly-pearl` 与 `mist-neutral`），支持顶部状态卡立绘出框溢出渲染、状态文字自适应防撑宽与自定义底栏图标。
+- 新增外观定制页 `AppearanceScreen`：支持自定义背景壁纸、壁纸取色（`WallpaperColorExtractor` / `AppearanceColorEngine`）与实时毛玻璃模糊调节（`Glass.kt`），修复局部透明贴图、冷启动图片预热与暗纹遮挡问题。
+
+④ **低功耗待机唤醒、区块优化与伪终端升级**
+- 新增 `StandbyPingManager` / `StandbyPingListener`：停服且开启待机唤醒后释放 WakeLock/WifiLock，在配置端口监听 Java TCP SLP / 基岩 UDP RakNet，玩家探测或连接时自动拉起服务端。
+- 世界管理新增纯 Kotlin Anvil `.mca` 区块优化器 `ChunkOptimizer`，支持 `InhabitedTime` 阈值预览、清理前备份与原子压缩写回。
+- 终端页升级为 VT100/ANSI 真伪终端（`TerminalBuffer` 1000 行滚动缓冲、`TerminalKeyMap` 粘滞 `CTRL`/`ALT`），支持 Raw PTY / 命令行双模式与 Native / Termux / PRoot 三类会话。
+
+⑤ **核心下载、联机隧道与自动化增强**
+- 新增高并发整合包下载引擎 `ModpackDownloader`（有界并发、HTTP Keep-Alive 复用、单遍流式 SHA-1/SHA-512 校验与 `429 Retry-After` 退避重试），新增 `CoreVersionCatalog` 与 `ServerLaunchFiles`。
+- 联机隧道新增 Playit.gg 后端（`PlayitBackend` / `libplayit.so`，替代原 `BoreBackend`），并优化 FRP/EasyTier 配置与运行管理。
+- 自动化任务新增执行历史存储 `AutomationHistoryStore`、事件协同 `AutomationEventCoordinator`、独立 Worker（`AutomationTaskWorker` / `ScheduleActionWorker`）与任务编辑弹窗。
+
+⑥ **设置重组、赞助支持页与打包瘦身**
+- 设置页收拢为「通用 / 下载与更新 / 关于与支持」三组，新增「支持与赞助」页（`DonateScreen` / `DonateConfig` / `docs/donate-config.json` 与 `cloudflare-donate/`）。
+- 启用 `localeFilters` 裁剪冗余语言表、启动图标迁移为 WebP 并新增 `launch_screen.xml` 启动闪屏。
+
+### 兼容性
+
+- 需要 Android 8.0（API 26）及以上，仅提供 `arm64-v8a`
+- 签名密钥不变，可直接覆盖安装；服务器、世界与设置不受影响
 
 ## 1.5.8（versionCode 69）
 
