@@ -252,10 +252,6 @@ class TermuxRuntime(context: Context) {
     private val legacyJava8Profile: ProotContainerProfile =
         ProotContainerProfile(LegacyJava8Distro, JavaVersion.Java8)
 
-    /** 按 (发行版, Java 版本) 取得容器画像；组合不可安装时返回 null。 */
-    fun prootProfileFor(distro: ProotDistro, version: JavaVersion): ProotContainerProfile? =
-        distro.profileFor(version)
-
     /**
      * 启动时用的当前发行版选择。
      *
@@ -340,10 +336,6 @@ class TermuxRuntime(context: Context) {
             .any { it.isFile }
         return hasJava && hasJvmLibrary
     }
-
-    /** 已就绪的容器画像集合（供依赖管理页与诊断共用）。 */
-    fun installedProotContainers(): Set<ProotContainerProfile> =
-        ProotContainerProfile.all.filter { isContainerJavaReady(it) }.toSet()
 
     /** MC 服务器进程（null 表示未启动） */
     @Volatile
@@ -1050,11 +1042,6 @@ class TermuxRuntime(context: Context) {
         val end = session.effectiveEnd(runCatching { session.logFile.length() }.getOrDefault(0L))
         return SessionLogReader.read(session.logFile, session.startOffset, end, maxBytes)?.text.orEmpty()
     }
-
-    suspend fun readCurrentSessionLog(maxBytes: Long = SessionLogReader.DEFAULT_MAX_BYTES): String =
-        withContext(Dispatchers.IO) {
-            currentSession?.let { readSessionLog(it, maxBytes) }.orEmpty()
-        }
 
     /**
      * 多核心基础目录 —— **新版统一存储目录**（`/storage/emulated/0/Minexa/Minecraftserver/`）。
@@ -1787,15 +1774,6 @@ class TermuxRuntime(context: Context) {
             nativeConf.isFile -> nativeConf
             legacyConf.isFile -> legacyConf
             else -> nativeConf
-        }
-    }
-
-    private fun applyExecutablePermissions(dir: File) {
-        if (!dir.exists()) return
-        runCatching {
-            dir.walkTopDown().forEach { f ->
-                if (f.isFile) runCatching { Os.chmod(f.absolutePath, 0b111_101_101) }
-            }
         }
     }
 
@@ -2740,10 +2718,6 @@ class TermuxRuntime(context: Context) {
             "else echo '[ca] 容器 JDK cacerts 重建失败，installer 可能无法完成 HTTPS'; fi; "
     }
 
-    /** 兼容历史调用点：focal 容器里的 Java 8 installer。 */
-    fun runJava8Installer(jarPath: String, serverDir: File, timeoutMs: Long = 900_000): Int =
-        runProotInstaller(jarPath, serverDir, timeoutMs, legacyJava8Profile)
-
     /**
      * 用 FCL（Pojav JRE）的宿主 java 跑一次性安装命令（Forge/NeoForge/Quilt installer）。
      *
@@ -2933,10 +2907,6 @@ class TermuxRuntime(context: Context) {
         profile: ProotContainerProfile = legacyJava8Profile
     ): Int = execProotBound(serverDir, command, timeoutMs, profile)
 
-    /** 兼容历史调用点。 */
-    fun runJava8Command(serverDir: File, command: String, timeoutMs: Long = 900_000): Int =
-        runProotCommand(serverDir, command, timeoutMs)
-
     private fun execProotBound(
         serverDir: File,
         command: String,
@@ -3005,32 +2975,6 @@ class TermuxRuntime(context: Context) {
         return code == 0
     }
 
-    /**
-     * 决定性测试：把系统原生二进制复制到 app 数据目录再 exec。
-     *  - 复制副本可执行 → app_data 执行未被设备禁止，问题在 bootstrap ELF（页大小/加载器）；
-     *  - 复制副本同样 EACCES → 设备禁止执行 app 数据目录原生程序（SELinux/策略层面，需换机制或 targetSdk）。
-     */
-    fun probeSystemCopyExec(): String {
-        val src = File("/system/bin/toybox")
-        if (!src.isFile) return "系统二进制 /system/bin/toybox 不存在"
-        val copy = File(installer.rootDir, "tmp/system-toybox-copy")
-        return try {
-            copy.parentFile?.mkdirs()
-            src.copyTo(copy, overwrite = true)
-            copy.setExecutable(true, false)
-            val pb = ProcessBuilder(copy.absolutePath, "--help").redirectErrorStream(true).start()
-            val out = pb.inputStream.bufferedReader().use { it.readText() }.take(120)
-            val done = pb.waitFor(3, TimeUnit.SECONDS)
-            if (!done) pb.destroyForcibly()
-            val tag = if (done && pb.exitValue() == 0) "可执行" else "启动异常(exit=${if (done) pb.exitValue() else "timeout"})"
-            "系统二进制副本 $tag | $out"
-        } catch (e: Exception) {
-            "系统二进制副本 exec 失败: ${e.javaClass.simpleName}: ${e.message}"
-        } finally {
-            runCatching { copy.delete() }
-        }
-    }
-
     /** 设备内存页大小（16KB 页设备无法执行 4KB 页对齐的旧 ELF） */
     fun pageSize(): String {
         val sysPage = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrNull()
@@ -3045,22 +2989,6 @@ class TermuxRuntime(context: Context) {
                 pb.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { "未知" }
             }
         } catch (_: Exception) { "未知" }
-    }
-
-    /**
-     * 直接 exec 探测，捕获精确的 IOException 信息（含 errno），用于区分
-     * Permission denied(13) / No such file(2) / Exec format(8) 等不同拒绝原因。
-     */
-    fun probeExecErrno(path: String): String {
-        return try {
-            val pb = ProcessBuilder(path, "--version").redirectErrorStream(true).start()
-            val out = pb.inputStream.bufferedReader().use { it.readText() }.take(200)
-            val code = pb.waitFor(3, TimeUnit.SECONDS)
-            if (!code) pb.destroyForcibly()
-            "exec 成功 (exit=${if (code) pb.exitValue() else "timeout"}) ${out.trim()}"
-        } catch (e: Exception) {
-            "exec 失败: ${e.javaClass.simpleName}: ${e.message}"
-        }
     }
 
     /**
@@ -3341,18 +3269,6 @@ class TermuxRuntime(context: Context) {
                 (File(jvmDir, "bin/java").isFile && File(jvmDir, "lib/libjava.so").isFile)
         }
     }
-
-    /**
-     * 宿主 Termux JDK 的根证书库（cacerts）是否**真的能用**。
-     *
-     * 判据不是「文件存在且非空」——真实崩溃日志里 cacerts 存在、非空、还解析得出上百张证书，
-     * 但 JDK 报 `trustAnchors parameter must be non-empty`（它是 PEM 软链，JDK 读不到锚点）。
-     * 所以这里走 [TrustStoreRepairer.inspect]：格式必须是 keystore，且证书数达标。
-     *
-     * Java 8 跑在 PRoot 容器里，证书随容器内 ca-certificates 提供，不在这里判。
-     */
-    fun cacertsReady(version: JavaVersion): Boolean =
-        version == JavaVersion.Java8 || cacertsHealth(version)?.usable == true
 
     /**
      * 启动时校验已安装的 JDK：不完整（如杀后台/覆盖安装后 libjli.so 缺失）时，
@@ -6269,12 +6185,6 @@ class TermuxRuntime(context: Context) {
         val end = stat.lastIndexOf(')')
         return if (end < 0) null else stat.substring(end + 1).trim().split(Regex("\\s+"))
     }
-
-    /** MC 进程当前 PID（已缓存或现场解析），供 VM/UI 显示采样状态。 */
-    fun currentMcPid(): Int? = runCatching {
-        val stat = processStat(mcProcess) ?: return@runCatching null
-        stat.getOrNull(0)?.toIntOrNull()
-    }.getOrNull()
 
     private data class ProcEntry(val pid: Int, val parentPid: Int, val comm: String, val cmdline: String)
 
