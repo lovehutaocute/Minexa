@@ -34,9 +34,10 @@ enum class ServerCore(val displayName: String) {
      * 原生可执行文件（`bedrock_server`），不跑 JVM 也不跑 PHP，因此
      * 启动参数、文件布局、日志与停机语义全部独立处理（见 `BdsSupport`）。
      *
-     * 平台限制如实标注：官方只发布 Linux x86_64 构建，本 APK 只打包 arm64-v8a，
-     * 因此可以下载、导入、浏览与改配置，但**不能在本机启动** —— 启动时会给出
-     * 明确原因与替代方案，而不是伪装成可用。
+     * 平台说明：官方仅发布 Linux x86_64 构建，本 APK 仅打包 arm64-v8a；
+     * 在 arm64 设备上需先初始化专属 glibc 容器（Jammy）+ `box64` 转译后在本机启动，
+     * x86_64 设备可直接原生运行，32 位 ABI（arm32 / x86）会拒绝启动并提示原因
+     * （详见 `BdsSupport` 与 `BdsEnvironmentManager`）。
      */
     Bds("BDS"),
     Unknown("未知");

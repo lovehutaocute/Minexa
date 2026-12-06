@@ -167,9 +167,9 @@ object ServerStorage {
     /**
      * 公共存储根**实际可写**吗。
      *
-     * 只做真实落盘探测，不看权限状态位 —— 这一点很重要：本应用 targetSdk=28，
-     * 在 Android 11+ 上系统仍按旧存储模型放行大量路径，此时
-     * `Environment.isExternalStorageManager()` 会返回 false，但目录其实写得进去。
+     * 只做真实落盘探测，不看权限状态位 —— 部分设备在未完整匹配权限位检测时
+     * （例如厂商 ROM 差异或 `requestLegacyExternalStorage` 在 Android 10 上的表现），
+     * `Environment.isExternalStorageManager()` 可能返回 false，但目录其实写得进去。
      * 若以权限位为唯一判据，就会在「本来能用」的设备上拒绝下载，
      * 还把用户引到一个根本不会列出的「所有文件访问」开关前面。
      *

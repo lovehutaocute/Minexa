@@ -28,12 +28,9 @@ import java.io.File
  * 把需要的 .so 放进 `app/src/main/jniLibs/arm64-v8a/`，随 APK 分发，运行时从
  * [nativeLibraryDir] 复制到 Termux 的库目录。
  *
- * 之所以能这么做：本 App `targetSdk = 28`，小于 Android 10（API 29）引入的
- * `extractNativeLibs=false` 默认行为，系统会把 `jniLibs` 里的 .so **解压成真实文件**，
- * 因此 [nativeLibraryDir] 下是可读、可 `cp`、可走 ELF 搜索路径的普通文件。
- *
- * > AndroidManifest 已显式声明 `android:extractNativeLibs="true"`，所以将来提升
- * > targetSdk 也不会让这个机制失效。
+ * 之所以能这么做：虽然本 App 已升级到 `targetSdk = 36`，但 `app/build.gradle.kts`
+ * 显式声明了 `jniLibs.useLegacyPackaging = true`，系统仍会把 `jniLibs` 里的 `.so`
+ * **解压成真实文件**到 [nativeLibraryDir]，成为可读、可 `cp`、可走 ELF 搜索路径的普通文件。
  */
 object NativeLibraryBundler {
 

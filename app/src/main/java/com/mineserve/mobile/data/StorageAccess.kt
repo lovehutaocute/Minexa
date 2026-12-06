@@ -24,8 +24,8 @@ import kotlinx.coroutines.flow.asStateFlow
  *  - Android 10 及以下：`WRITE_EXTERNAL_STORAGE` 运行时权限；
  *  - Android 11+：`MANAGE_EXTERNAL_STORAGE`（"所有文件访问"），走**设置页**授权，
  *    没有可用的运行时对话框，因此必须能检测「用户从设置页返回后是否真的给了」；
- *  - targetSdk=28 意味着在 Android 11+ 上系统仍按旧存储模型放行部分路径，
- *    但固定外部路径的写入依然要「所有文件访问」，不能靠 targetSdk 蒙混。
+ *  - 本应用当前 `targetSdk = 36`，Android 11+ 固定外部路径写入必须依赖「所有文件访问」
+ *    （仅在 Android 10 上声明了 `requestLegacyExternalStorage="true"` 作为过渡）。
  */
 object StorageAccess {
 
@@ -69,8 +69,8 @@ object StorageAccess {
     /**
      * 是否**真的能用**公共存储：权限位为真，或实际落盘探测通过。
      *
-     * 为什么还要探测：targetSdk=28 在 Android 11+ 上仍走旧存储模型，很多设备
-     * 不给「所有文件访问」也能直接写 `/storage/emulated/0`。只看权限位会把这类
+     * 为什么还要探测：不同设备/ROM 对外部存储访问控制实现有差异，部分设备
+     * 即使在 `Environment.isExternalStorageManager()` 未显式放行时也能写入。只看权限位会把这类
      * 设备误判成未授权，进而挡住下载/导入，还把用户引到不存在的开关前。
      */
     fun isUsable(context: Context): Boolean =

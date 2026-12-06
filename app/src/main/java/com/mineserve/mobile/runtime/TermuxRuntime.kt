@@ -55,14 +55,11 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 
 /**
- * Termux 运行时（去 tmux 化，参考 MC-Minder 思路直接管理进程）：
- *  - bootstrap()：下载 + 解压 Termux bootstrap rootfs，安装 JDK/wget
- *  - startMc()：用 ProcessBuilder 直接启动 java 进程，stdout 推送到 consoleFlow
- *  - stopMc()：向 stdin 发送 stop 命令，超时后 destroy
- *  - sendCommand()：向 MC 进程 stdin 写入命令
- *  - isMcRunning()：检查 Process.isAlive
- *
- * 不再依赖 tmux，避免 tmux 未安装时整个应用不可用的问题。
+ * 原生运行时与多容器进程管理器（无 tmux，直接通过 ProcessBuilder/PTY 管理进程）：
+ *  - bootstrap()：初始化原生运行时目录骨架（`native-runtime/`、`home/`）与旧版数据迁移
+ *  - startMc() / startPhp() / startBds()：按宿主原生或 PRoot 容器链路启动服务端并推送日志
+ *  - stopMc() / stopMcGraceful() / forceStopMc()：向 stdin 发送 stop，支持优雅等待与强制结束
+ *  - sendCommand() / isMcRunning()：写入标准输入并跟踪托管进程状态
  */
 class TermuxRuntime(context: Context) {
 
@@ -209,17 +206,14 @@ class TermuxRuntime(context: Context) {
     }
 
     /**
-     * 随 APK 打包的 Termux 共享库在设备上的可读路径（nativeLibraryDir）。
+     * 随 APK 打包的原生产物与共享库在设备上的可读路径（nativeLibraryDir）。
      *
-     * 缺库会导致 Termux 侧二进制在动态链接阶段直接失败：
-     *   F linker: CANNOT LINK EXECUTABLE ".../apt-get": library "libandroid-glob.so" not found
-     * 一旦 apt-get 起不来，apt/dpkg/proot/Java 8 全部连锁失效。
+     * 虽然应用已升级到 `targetSdk = 36`，但 Gradle 配置了 `jniLibs.useLegacyPackaging = true`，
+     * 系统仍会将 `jniLibs` 下的 `.so`（含 `libmksh.so`、`libproot.so`、`liblaunch.so` 等伪装
+     * ELF 可执行文件与共享库）解压到 `nativeLibraryDir` 独立文件，可被 SELinux `apk_data_file`
+     * 执行域直接 `execve` / `dlopen`。
      *
-     * targetSdk = 28 < 29，系统会把 jniLibs 下的 .so 解压到 nativeLibraryDir，
-     * 因此这里拿到的是真实可读文件路径（可直接 cp / 走 ELF 搜索路径），
-     * 而不是 targetSdk ≥ 29 时那种仅供 dlopen 的不可读映射。
-     *
-     * 见 NativeLibraryBundler：目录不存在或文件缺失时为 null，调用方需容忍。
+     * 见 [NativeLibraryBundler]：目录不存在或文件缺失时为 null，调用方需容忍。
      */
     private val bundledLibDir: String? by lazy {
         NativeLibraryBundler.nativeLibraryDir(context)
@@ -3105,17 +3099,7 @@ class TermuxRuntime(context: Context) {
     fun lastExecTail(): String = executor.lastTail
 
 
-    /**
-     * apt-get 执行前强制自愈 + 校验（幂等，毫秒级）。
-     *
-     * 背景：安装 Java 等依赖时偶发 `/system/bin/sh: .../bin/apt-get: Permission denied`（退出码 126）。
-     * 多为 bin/apt-get 链接目标丢失 exec 位、链接失效，或 shebang 解释器（apt 为 perl 脚本）
-     * 缺失/无 exec 位；旧版本环境还可能是 shebang 仍指向 /data/data/com.termux 被系统拒绝。
-     *
-     * 修复：强制重跑 归位+exec位+shebang 改写 → 校验并重建 bin/apt-get 链接 →
-     * 校验解释器存在且可执行 → 仍失败时输出 diagnoseCommand("apt-get") 便于定位。
-     */
-    /** 宿主包管理已切换为纯 Kotlin [TermuxAptClient]，始终就绪。 */
+    /** 兼容空桩：宿主包管理已切换为纯 Kotlin [TermuxAptClient]，始终返回 true。 */
     fun ensureAptWorking(): Boolean = true
 
     /**
@@ -3216,20 +3200,7 @@ class TermuxRuntime(context: Context) {
 
     fun sendTermuxInput(input: String): Boolean = executor.sendInteractiveInput(input)
 
-    /**
-     * 修复 rootfs 命令可执行权限（幂等，毫秒级）。
-     *
-     * 背景：Termux bootstrap zip 解压时（extractZipToDir）只对 bin/、libexec/ 前缀及
-     * 少量文件名设置 exec 位，usr/bin/ 下的真实脚本/二进制（pkg、apt 等）初始无 exec 位；
-     * 依赖 bin/ 符号链接 chmod 跟随的链路在部分环境下失效，导致执行时报
-     * "Permission denied"（退出码 126）。
-     *
-     * 修复：遍历 usr/bin、bin、libexec、lib/apt/methods 下所有文件直接 setExecutable。
-     * 对 bin/ 下的符号链接，java.io.File.setExecutable 跟随链接修改目标文件权限。
-     * 每次应用启动调用（幂等，已装环境也生效），不依赖重新初始化。
-     *
-     * @return 本次修复的文件数
-     */
+    /** 兼容空桩：原生组件位于 nativeLibraryDir，不再需要给 rootfs 批量补 exec 权限。 */
     fun ensureRootfsExecutable(): Int = 0
 
     /** 原生运行环境就地校验与刷新：确保目录、原生字体配置及 Shell 环境脚本就位。 */
@@ -3246,14 +3217,9 @@ class TermuxRuntime(context: Context) {
         return fixed
     }
 
-    /** 兼容接口：原生组件位于 nativeLibraryDir，无需修补命令包装。 */
+    /** 兼容空桩：原生组件位于 nativeLibraryDir，无需修补命令包装。 */
     fun repairInstalledCommands(): Int = 0
 
-    /**
-     * 升级已装环境的 dpkg 包装脚本到新版（幂等）。
-     * 新版 wrapper 在解压后：归位 compat 链接 + 补 bin 链接 + --configure 时改写新装脚本路径。
-     * 旧版（无 compat 归位逻辑）→ 用 ensureDpkgWrapper() 重写。
-     */
     /**
      * 启动服务端前的幂等环境修复，只处理缺失或损坏的运行时文件。
      */
@@ -4230,12 +4196,9 @@ class TermuxRuntime(context: Context) {
         executor.execRaw(tag, *command, env = env)
 
     /**
-     * 完整初始化流程：
-     * 1. 下载 + 解压 Termux bootstrap rootfs
-     * 2. apt-get install openjdk-25 wget curl（不再安装 tmux）
-     * 3. 修复 openjdk 符号链接（dpkg-wrapper 跳过 configure 导致 post-install 未执行）
+     * 初始化原生运行环境骨架并刷新原生 Shell 环境脚本（含旧版 Termux JDK 无损迁移）。
      *
-     * 优化：环境已就绪时跳过依赖安装，避免后台重进应用时重复下载/安装。
+     * 优化：环境已就绪时跳过，避免后台重进应用时重复初始化。
      */
     suspend fun bootstrap(onProgress: (BootstrapInstaller.InstallPhase, Int) -> Unit): Boolean {
         val ok = installer.ensureInstalled(onProgress)

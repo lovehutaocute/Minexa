@@ -60,8 +60,8 @@ enum class AppLanguage(
  * 应用内语言选择器。
  *
  * 不用 `AppCompatDelegate.setApplicationLocales`：本项目没有引入 AppCompat，
- * Activity 是 `ComponentActivity`，而且 targetSdk 停留在 28（Android 13 的
- * per-app language 只在 API 33+ 生效），所以走「自己改写 Context 的 Configuration」
+ * Activity 是 `ComponentActivity`（Android 13 的 per-app language 只在 API 33+ 生效），
+ * 所以为了兼容 Android 8–12 及以上所有系统，统一走「自己改写 Context 的 Configuration」
  * 这条最稳的路径 —— 在 `attachBaseContext` 里套一层带 locale 的 Context，
  * 之后 [Context.getString]、Compose 的 `stringResource`、`Locale.getDefault()`
  * 取到的就都是所选语言。

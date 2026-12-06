@@ -242,10 +242,10 @@ internal fun coreArchiveSmokeCheck(file: File, isPhar: Boolean): String? {
 }
 
 /**
- * MC 服务控制器（生产化）：
- *  - 一键安装依赖（JDK/tmux/wget 等）
- *  - 4 种服务端核心下载（Paper/Fabric/Forge/Vanilla），动态解析最新版本
- *  - 启停控制
+ * MC 服务端控制器：
+ *  - 依赖与字体运行时检查/补齐
+ *  - Java / 基岩版多核心下载、安装器执行与校验（Paper/Fabric/Forge/NeoForge/BDS 等）
+ *  - 服务端启停控制、优雅关停与崩溃退避自动重启
  */
 class McServerController(
     private val termux: TermuxRuntime,

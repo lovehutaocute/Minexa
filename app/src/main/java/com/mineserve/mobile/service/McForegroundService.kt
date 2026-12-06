@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
  * 2. foregroundServiceType=specialUse (Android 13+) 已在 manifest 声明
  * 3. WakeLock + WifiLock 防止 CPU/网络休眠
  * 4. onTaskRemoved：用户划掉任务时尝试通过非精确闹钟重启（Android 12+ 不允许精确闹钟）
- * 5. onCreate 中检测 tmux session 是否存在 → 判断是否有"上次存活"的 MC 进程
+ * 5. onCreate 中恢复保活状态并校验托管进程是否仍在运行
  */
 class McForegroundService : Service() {
 
