@@ -30,10 +30,8 @@ import com.mineserve.mobile.ui.TerminalContainer
 import com.mineserve.mobile.ui.terminal.TerminalBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -43,13 +41,8 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import java.security.cert.X509Certificate
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
@@ -67,13 +60,6 @@ class TermuxRuntime(context: Context) {
     internal val installer = BootstrapInstaller(context)
     internal val termuxInstaller = TermuxBootstrapInstaller(context)
 
-    /** 独立原生运行时根目录（脱离 Termux bootstrap，供纯 Kotlin APT 解包的 JDK/依赖库/字体配置使用）。 */
-    internal val nativeRuntimeDir: File = File(appContext.filesDir, "native-runtime")
-
-    /** 当前生效的 APT 镜像源（与配置同步，不依赖 Termux sources.list 是否存在）。 */
-    @Volatile
-    private var preferredAptMirror: AptMirror = AptMirror.Tuna
-
     /**
      * FCL 来源的 JDK（FoldCraftLauncher 血统的原生 JRE）安装器。
      *
@@ -82,20 +68,26 @@ class TermuxRuntime(context: Context) {
      */
     internal val fclJre = FclJreInstaller(context)
 
-    private fun bundledExec(name: String): File? =
-        bundledLibDir?.takeIf { it.isNotBlank() }
-            ?.let { File(it, name) }
-            ?.takeIf { it.isFile && it.canExecute() }
+    private val paths = RuntimePaths(context, installer, fclJre)
 
-    private fun nativeProotBinary(): File? = bundledExec(NativeLibraryBundler.PROOT_LIB)
-    private fun nativeProotLoader(): File? =
-        bundledLibDir?.takeIf { it.isNotBlank() }
-            ?.let { File(it, NativeLibraryBundler.PROOT_LOADER_LIB) }
-            ?.takeIf { it.isFile }
-    private fun nativePhpLoader(): File? = bundledExec(NativeLibraryBundler.PHP_LOADER_LIB)
-    private fun nativeShellBinary(): File? = bundledExec(NativeLibraryBundler.SHELL_LIB)
+    /** 独立原生运行时根目录（脱离 Termux bootstrap，供纯 Kotlin APT 解包的 JDK/依赖库/字体配置使用）。 */
+    internal val nativeRuntimeDir: File get() = paths.nativeRuntimeDir
 
-    fun hasNativeShell(): Boolean = nativeShellBinary() != null
+    /** 当前生效的 APT 镜像源（与配置同步，不依赖 Termux sources.list 是否存在）。 */
+    @Volatile
+    private var preferredAptMirror: AptMirror = AptMirror.Tuna
+
+    private val executor = CommandExecutor(installer) { paths.bundledLibDir }
+    private val logger = RuntimeSessionLogger(paths, executor)
+    private val launchCommandBuilder = JvmLaunchCommandBuilder(paths, logger)
+
+    private fun bundledExec(name: String): File? = paths.bundledExec(name)
+    private fun nativeProotBinary(): File? = paths.nativeProotBinary()
+    private fun nativeProotLoader(): File? = paths.nativeProotLoader()
+    private fun nativePhpLoader(): File? = paths.nativePhpLoader()
+    private fun nativeShellBinary(): File? = paths.nativeShellBinary()
+
+    fun hasNativeShell(): Boolean = paths.hasNativeShell()
 
     suspend fun installAptPackagesNative(
         packages: List<String>,
@@ -122,121 +114,9 @@ class TermuxRuntime(context: Context) {
         preferredJavaVersion: JavaVersion? = null,
         preferredJavaVendor: JavaVendor? = null,
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk
-    ): File {
-        val etcDir = File(nativeRuntimeDir, "etc").apply { mkdirs() }
-        val rc = File(etcDir, "minexa.mkshrc")
-        val homeDir = File(appContext.filesDir, "home").apply { mkdirs() }
-        val tmpDir = File(appContext.cacheDir, "tmp").apply { mkdirs() }
-        val fontConf = nativeFontConfigFile()
-        val nativeLib = bundledLibDir.orEmpty()
+    ): File = paths.ensureShellRcFile(preferredJavaVersion, preferredJavaVendor, jvmFlavor)
 
-        fun resolveHostJavaHome(ver: JavaVersion, vendor: JavaVendor?): Pair<File, JavaVendor>? = when (vendor) {
-            JavaVendor.Fcl -> fclJre.takeIf { it.isInstalled(ver) }
-                ?.javaBinary(ver)?.parentFile?.parentFile?.let { it to JavaVendor.Fcl }
-            JavaVendor.Termux -> jdkHome(ver)?.takeIf { FclLaunchSpecBuilder.findLibJli(it) != null }
-                ?.let { it to JavaVendor.Termux }
-            JavaVendor.Proot -> null
-            null -> jdkHome(ver)?.takeIf { FclLaunchSpecBuilder.findLibJli(it) != null }?.let { it to JavaVendor.Termux }
-                ?: fclJre.takeIf { it.isInstalled(ver) }?.javaBinary(ver)?.parentFile?.parentFile?.let { it to JavaVendor.Fcl }
-        }
-
-        val resolvedJava: Pair<File, JavaVendor>? = preferredJavaVersion
-            ?.takeIf { it != JavaVersion.Java8 }
-            ?.let { v -> resolveHostJavaHome(v, preferredJavaVendor) ?: resolveHostJavaHome(v, null) }
-            ?: listOf(JavaVersion.Java25, JavaVersion.Java21, JavaVersion.Java17, JavaVersion.Java11)
-                .firstNotNullOfOrNull { v -> resolveHostJavaHome(v, preferredJavaVendor) ?: resolveHostJavaHome(v, null) }
-
-        val javaHomeDir = resolvedJava?.first?.let { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
-        val resolvedVendor = resolvedJava?.second
-        val baseRuntimeLibs = nativeRuntimeLibDirs()
-            .map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
-            .joinToString(":") { it.absolutePath }
-        val injectIpv6Fix = resolvedVendor != JavaVendor.Fcl && jvmFlavor == JvmFlavor.PatchedJdk
-        val phpBin = phpBinaryFor(PhpVersion.Default)
-        val phpIni = File(phpBin.parentFile, "php.ini")
-
-        val script = buildString {
-            appendLine("# Minexa native shell rc (targetSdk 36 / libmksh.so)")
-            appendLine("export PREFIX='${nativeRuntimeDir.absolutePath}'")
-            appendLine("export HOME='${homeDir.absolutePath}'")
-            appendLine("export TMPDIR='${tmpDir.absolutePath}'")
-            appendLine("export MINEXA_NATIVE_LIB='$nativeLib'")
-            appendLine("export FONTCONFIG_PATH='${fontConf.parentFile?.absolutePath ?: ""}'")
-            appendLine("export FONTCONFIG_FILE='${fontConf.absolutePath}'")
-            systemTimeZoneId()?.let { tz -> appendLine("export TZ='$tz'") }
-            appendLine("export PATH='${nativeRuntimeDir.absolutePath}/bin:/system/bin:/system/xbin'")
-            appendLine("export PS1='\u001b[32mminexa\u001b[0m:\u001b[34m\$PWD\u001b[0m\\$ '")
-            if (javaHomeDir != null && nativeLib.isNotEmpty()) {
-                appendLine("export JAVA_HOME='${javaHomeDir.absolutePath}'")
-                val ipv6Preload = if (injectIpv6Fix) ipv6FixLibPath()?.let { "LD_PRELOAD='$it' " }.orEmpty() else ""
-                appendLine(
-                    "java() { " +
-                        "local _jh=\"\${JAVA_HOME:-${javaHomeDir.absolutePath}}\"; " +
-                        "local _jli=''; " +
-                        "for _cand in \"\$_jh/lib/jli/libjli.so\" \"\$_jh/lib/aarch64/jli/libjli.so\" \"\$_jh/lib/libjli.so\" \"\$_jh/jre/lib/aarch64/jli/libjli.so\"; do " +
-                        "[ -f \"\$_cand\" ] && _jli=\"\$_cand\" && break; done; " +
-                        "local _lp=\"\$_jh/lib/server:\$_jh/lib:\$_jh/lib/jli" +
-                        (if (baseRuntimeLibs.isNotEmpty()) ":$baseRuntimeLibs" else "") +
-                        ":/system/lib64\"; " +
-                        "${ipv6Preload}JAVA_HOME=\"\$_jh\" EC_LIBJLI=\"\$_jli\" LD_LIBRARY_PATH=\"\$_lp\" " +
-                        "'$nativeLib/${NativeLibraryBundler.LAUNCHER_LIB}' -Djdk.lang.Process.launchMechanism=FORK \"\$@\"; }"
-                )
-            }
-            if (nativeLib.isNotEmpty()) {
-                appendLine(
-                    "proot() { PROOT_LOADER='$nativeLib/${NativeLibraryBundler.PROOT_LOADER_LIB}' " +
-                        "PROOT_TMP_DIR='${tmpDir.absolutePath}' " +
-                        "'$nativeLib/${NativeLibraryBundler.PROOT_LIB}' \"\$@\"; }"
-                )
-                if (phpBin.isFile) {
-                    appendLine(
-                        "php() { PHPRC='${phpIni.absolutePath}' " +
-                            "'$nativeLib/${NativeLibraryBundler.PHP_LOADER_LIB}' '${phpBin.absolutePath}' \"\$@\"; }"
-                    )
-                }
-            }
-            appendLine(
-                "apt() { echo \"[Minexa] 宿主原生环境已移除 apt/dpkg，请在「依赖与环境管理」界面安装 Java、字体或 PHP；如需 Ubuntu apt 请进入 PRoot 容器执行。\"; return 1; }"
-            )
-            appendLine("pkg() { apt \"\$@\"; }")
-            appendLine("alias apt-get='apt'")
-        }
-        runCatching { rc.writeText(script) }
-        return rc
-    }
-
-    /**
-     * 随 APK 打包的原生产物与共享库在设备上的可读路径（nativeLibraryDir）。
-     *
-     * 虽然应用已升级到 `targetSdk = 36`，但 Gradle 配置了 `jniLibs.useLegacyPackaging = true`，
-     * 系统仍会将 `jniLibs` 下的 `.so`（含 `libmksh.so`、`libproot.so`、`liblaunch.so` 等伪装
-     * ELF 可执行文件与共享库）解压到 `nativeLibraryDir` 独立文件，可被 SELinux `apk_data_file`
-     * 执行域直接 `execve` / `dlopen`。
-     *
-     * 见 [NativeLibraryBundler]：目录不存在或文件缺失时为 null，调用方需容忍。
-     */
-    private val bundledLibDir: String? by lazy {
-        NativeLibraryBundler.nativeLibraryDir(context)
-    }
-
-    private val executor = CommandExecutor(installer) { bundledLibDir }
-
-    /** 关闭堆指针标签的注入库文件名（随 APK 打包在 jniLibs 下）。 */
-    private val HEAP_TAG_FIX_LIB = NativeLibraryBundler.HEAP_TAG_FIX_LIB
-
-    /** 应用侧日志落盘队列上限：异常刷屏时丢弃多余条目，避免内存膨胀。 */
-    private val APP_LOG_QUEUE_LIMIT = 4096
-
-    /**
-     * 单次安装现场最多保留的行数。
-     *
-     * installer 正常输出几百行；异常栈刷屏时可能上万。保留尾部即可覆盖真正的失败原因，
-     * 4000 行 ≈ 400KB，一次性写盘不会造成卡顿。
-     */
-    private val INSTALL_CAPTURE_MAX_LINES = 4000
-
-    /** 库缺失只提示一次，避免每次启动命令都刷日志。 */
-    private val heapTagFixWarned = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val bundledLibDir: String? get() = paths.bundledLibDir
 
     /**
      * 「Termux 来源 + Java 8」这条历史组合对应的容器画像。
@@ -344,8 +224,6 @@ class TermuxRuntime(context: Context) {
     /** Java PID identified for this launch; never rescan into an installer or older server. */
     @Volatile private var mcServerPid: Int? = null
     @Volatile private var mcServerDir: File? = null
-    @Volatile private var lastMcLogFile: File? = null
-    @Volatile private var lastMcLogStartOffset: Long = 0L
     private val mcProcessLock = Any()
 
     /**
@@ -398,9 +276,8 @@ class TermuxRuntime(context: Context) {
     val consoleFlow: SharedFlow<String> get() = executor.consoleFlow
 
     /** Minecraft 控制台的交互式 VT100 屏幕缓冲（供新版终端页渲染彩色与光标）。 */
-    val mcTerminalBuffer = TerminalBuffer(initialCols = 80, initialRows = 24)
-    private val _mcTerminalVersion = MutableStateFlow(0L)
-    val mcTerminalVersion: StateFlow<Long> = _mcTerminalVersion.asStateFlow()
+    val mcTerminalBuffer: TerminalBuffer get() = logger.mcTerminalBuffer
+    val mcTerminalVersion: StateFlow<Long> get() = logger.mcTerminalVersion
     @Volatile private var mcTerminalCols = 80
     @Volatile private var mcTerminalRows = 24
 
@@ -431,12 +308,12 @@ class TermuxRuntime(context: Context) {
         mcTerminalRows = r
         mcTerminalBuffer.resize(c, r)
         (mcProcess as? PtyProcess)?.resize(c, r)
-        _mcTerminalVersion.value = mcTerminalBuffer.version
+        logger.notifyTerminalUpdated()
     }
 
     fun clearMcTerminal() {
         mcTerminalBuffer.clear()
-        _mcTerminalVersion.value = mcTerminalBuffer.version
+        logger.notifyTerminalUpdated()
     }
 
     fun isTermuxEnvReady(): Boolean = termuxInstaller.isReady()
@@ -623,204 +500,38 @@ class TermuxRuntime(context: Context) {
      * 现在所有 [emitLog] 同时追加到这里，即便服务端零输出，
      * 也能看到 Minexa 自己走到了哪一步、启动命令长什么样。
      */
-    private val appLogFile: File
-        get() = File(installer.rootDir, "home/logs/mineserve.log")
+    private var lastLaunchEnvSummary: String?
+        get() = logger.lastLaunchEnvSummary
+        set(value) { logger.lastLaunchEnvSummary = value }
 
-    /**
-     * 日志落盘队列。
-     *
-     * [emitLog] 可能被高频调用（stdout 逐行、安装进度），**不能同步做 IO**，
-     * 否则会拖慢启动。这里用无界队列 + 单线程消费：
-     *   - `trySend` 是非阻塞的，调用方零等待
-     *   - 只有 WARN/ERROR 级或有明确诊断价值的行才入队，过滤掉噪声
-     *   - 队列上限保护：超过 [APP_LOG_QUEUE_LIMIT] 时丢弃，避免异常刷屏把内存撑爆
-     */
-    private val appLogQueue = java.util.concurrent.LinkedBlockingQueue<String>(APP_LOG_QUEUE_LIMIT)
-    @Volatile private var appLogWriterStarted = false
-    private val appLogLock = Any()
-
-    /** 需要落盘的日志特征（其余高频噪声不入队，避免日志膨胀） */
-    private val APP_LOG_KEEP_MARKERS = listOf(
-        "[startMc]", "[bootstrap]", "[java]", "[crash]", "[restart]", "[core]",
-        "[repair]", "[jvm]", "[proot]", "错误", "失败", "警告", "异常"
-    )
-
-    /**
-     * `mineserve.log` 的滚动上限：超过就留一代 `.1`（只保留一代）。
-     *
-     * 这个文件只增不减（[clearAppLog] 是手动触发的），而崩溃报告恰恰是在内存最紧张的
-     * 时刻去读它。长期使用后可以到几十 MB，滚动把上限钉死在 4MB。
-     */
-    private val APP_LOG_MAX_BYTES = 4L * 1024 * 1024
-
-    /** 常驻的追加写入器：避免每行一次 open/write/close */
-    private var appLogWriter: java.io.Writer? = null
-    private var appLogBytes = 0L
-
-    // ── 崩溃现场补充证据（启动环境 / native abort） ─────────────────
-
-    /**
-     * 最近一次 `startMc` 的启动环境摘要（来源、实现、实际 `LD_PRELOAD`、heaptagfix 状态）。
-     *
-     * 为什么单独留一份：`LD_PRELOAD` 是否真的注入了 `libheaptagfix.so`，直接决定
-     * 「带标签堆 + JVM → SIGABRT(134)」这类崩溃的归因。以前这个事实只出现在
-     * `startMc command` 那条 `Log.i` 里（只在 logcat），用户反馈回来的报告里没有，
-     * 于是每份「exit=134」报告都只能给低置信度结论。
-     */
-    @Volatile
-    private var lastLaunchEnvSummary: String? = null
-
-    /**
-     * 最近一次异常退出时从 logcat 抓到的 native abort 诊断（Abort message / backtrace）。
-     *
-     * 只对 [NATIVE_ABORT_EXIT_CODES] 采集；**每次启动前清空**，避免把上一次崩溃的
-     * abort 信息错误地贴到这一次报告上。
-     */
-    @Volatile
-    private var lastNativeAbortDiagnostics: String? = null
+    private var lastNativeAbortDiagnostics: String?
+        get() = logger.lastNativeAbortDiagnostics
+        set(value) { logger.lastNativeAbortDiagnostics = value }
 
     /** 最近一次启动的环境摘要；未启动过时为 null。 */
-    fun lastLaunchEnvironment(): String? = lastLaunchEnvSummary
+    fun lastLaunchEnvironment(): String? = logger.lastLaunchEnvironment()
 
     /** 最近一次异常退出的 native abort 诊断；没有采集到时为 null。 */
-    fun lastNativeAbort(): String? = lastNativeAbortDiagnostics
-
-    private fun openAppLogWriter(): java.io.Writer? = runCatching {
-        val file = appLogFile
-        file.parentFile?.mkdirs()
-        rotateAppLogIfNeeded(file)
-        appLogBytes = file.length()
-        // 追加模式必须走 FileOutputStream(file, append=true)：File.bufferedWriter() 没有 append 参数
-        java.io.FileOutputStream(file, true).bufferedWriter(Charsets.UTF_8)
-    }.getOrNull()
-
-    private fun rotateAppLogIfNeeded(file: File) {
-        if (file.length() <= APP_LOG_MAX_BYTES) return
-        val prev = File(file.parentFile, file.name + ".1")
-        runCatching { prev.delete() }
-        // 改名失败（句柄被占/FUSE 抖动）就继续往原文件追加，不影响功能
-        runCatching { file.renameTo(prev) }
-    }
-
-    private fun persistAppLog(line: String) {
-        captureInstallLine(line)
-        // 只留诊断价值高的行；其余（例如进度百分比）不入队
-        if (APP_LOG_KEEP_MARKERS.none { line.contains(it) }) return
-        startAppLogWriterIfNeeded()
-        // offer 不阻塞：队列满时直接丢弃，绝不反压调用方
-        appLogQueue.offer(line)
-    }
-
-    // ── 安装/下载失败现场（仅内存，失败时才落盘） ─────────────────────
-    //
-    // 为什么单独留一个缓冲：`mineserve.log` 按关键字过滤，installer 的诊断行
-    // （`[install]` 段落、HTTPS 异常栈、依赖库逐个失败）大多不在过滤表里；
-    // 用户反馈「装不上」时又只有控制台可翻，翻不全也导不出来。
-    // 这里把整段时间窗内的**全部**行留一份，失败时一次性写成独立文件。
-
-    private val installCaptureLock = Any()
-    private var installCaptureDepth = 0
-    private var installCaptureLines: ArrayDeque<String>? = null
+    fun lastNativeAbort(): String? = logger.lastNativeAbort()
 
     /** 开启一段安装日志捕获；可嵌套，只有最外层负责清空与导出。 */
-    fun beginInstallCapture() {
-        synchronized(installCaptureLock) {
-            if (installCaptureDepth++ == 0) installCaptureLines = ArrayDeque()
-        }
-    }
+    fun beginInstallCapture() = logger.beginInstallCapture()
 
     /**
      * 结束捕获并取出本段全部日志。
      *
      * 只有最外层调用会拿到内容（内层返回空列表），避免嵌套调用把同一段日志导出两次。
      */
-    fun endInstallCapture(): List<String> = synchronized(installCaptureLock) {
-        if (installCaptureDepth == 0) return emptyList()
-        installCaptureDepth--
-        if (installCaptureDepth > 0) return emptyList()
-        val out = installCaptureLines?.toList().orEmpty()
-        installCaptureLines = null
-        out
-    }
-
-    private fun captureInstallLine(line: String) {
-        synchronized(installCaptureLock) {
-            val buffer = installCaptureLines ?: return
-            // 上限保护：异常刷屏时不能把内存吃光；保留尾部（真正的原因在最后）
-            if (buffer.size >= INSTALL_CAPTURE_MAX_LINES) buffer.removeFirst()
-            buffer.addLast(line)
-        }
-    }
-
-    private fun startAppLogWriterIfNeeded() {
-        if (appLogWriterStarted) return
-        synchronized(appLogLock) {
-            if (appLogWriterStarted) return
-            appLogWriterStarted = true
-            Thread({
-                while (true) {
-                    val line = try {
-                        // 带超时的取，便于在无日志时也能定期 flush
-                        appLogQueue.poll(1, TimeUnit.SECONDS)
-                    } catch (e: InterruptedException) {
-                        return@Thread
-                    }
-                    try {
-                        if (line != null) {
-                            val writer = appLogWriter ?: openAppLogWriter()?.also { appLogWriter = it }
-                            if (writer != null) {
-                                writer.write(line)
-                                writer.write("\n")
-                                // 单条即 flush：崩溃场景下缓冲区里的内容很容易随进程消失
-                                writer.flush()
-                                appLogBytes += line.length + 1L
-                                if (appLogBytes > APP_LOG_MAX_BYTES) {
-                                    // 到达上限就滚一代；关掉后下次取用时重新打开
-                                    runCatching { writer.close() }
-                                    appLogWriter = null
-                                }
-                            }
-                        }
-                    } catch (e: Exception) {
-                        // 写失败（存储满/句柄失效）就丢弃当前写入器，下次重开
-                        runCatching { appLogWriter?.close() }
-                        appLogWriter = null
-                        Log.w(TAG, "写入 mineserve.log 失败: ${e.message}")
-                    }
-                }
-            }, "mineserve-app-log").apply { isDaemon = true }.start()
-        }
-    }
+    fun endInstallCapture(): List<String> = logger.endInstallCapture()
 
     /**
      * 读取应用侧日志的尾部若干行，供崩溃报告补充「Minexa 视角」的上下文。
      * 文件不存在或为空时返回空列表（调用方据此区分「没有」和「空」）。
      */
-    fun readAppLogTail(maxLines: Int = 400): List<String> {
-        val file = appLogFile
-        if (!file.isFile) return emptyList()
-        // 只回读尾部一段而不是整个文件：崩溃报告是在内存最紧张的时刻调用它，
-        // 而文件可能有几 MB。256KB 足够覆盖 400 行诊断日志。
-        return runCatching {
-            val window = 256L * 1024
-            java.io.RandomAccessFile(file, "r").use { raf ->
-                val size = raf.length()
-                val from = (size - window).coerceAtLeast(0L)
-                val buf = ByteArray((size - from).toInt())
-                raf.seek(from)
-                raf.readFully(buf)
-                val text = String(buf, Charsets.UTF_8)
-                val lines = text.split('\n')
-                // 从文件中间开始读时首行可能是半截，丢掉
-                (if (from > 0L) lines.drop(1) else lines).takeLast(maxLines)
-            }
-        }.getOrDefault(emptyList())
-    }
+    fun readAppLogTail(maxLines: Int = 400): List<String> = logger.readAppLogTail(maxLines)
 
     /** 清空应用侧日志（避免无限增长）。 */
-    fun clearAppLog() {
-        runCatching { appLogFile.takeIf { it.isFile }?.writeText("") }
-    }
+    fun clearAppLog() = logger.clearAppLog()
 
     /** 设置日志回调，bootstrap 过程的日志会通过此回调输出 */
     fun setBootstrapLogCallback(cb: (String) -> Unit) {
@@ -828,19 +539,7 @@ class TermuxRuntime(context: Context) {
     }
 
     /** 向 consoleFlow 推送一条日志，并异步落盘到 mineserve.log */
-    fun emitLog(line: String) {
-        executor.emit(line)
-        mcTerminalBuffer.feedText(line + "\r\n")
-        _mcTerminalVersion.value = mcTerminalBuffer.version
-        // 落盘是「尽力而为」：任何异常都不能影响主流程
-        runCatching { persistAppLog(line) }
-        // 同时写进「本次启动」的会话捕获文件。只在 consoleFlow / mineserve.log 里留痕是不够的：
-        // 崩溃报告的「全部日志」只读会话切片，而切片文件原本只由子进程 stdout 写入，
-        // 于是 `[startMc] java 路径` `[ca] 并集信任库…` 这些**最关键的归因行全部缺席** ——
-        // 2026-11-29 的四份证书库崩溃报告都是这个样子（54 行全是 java 输出，
-        // 看不到信任库到底注入没有，只能反复猜）。
-        appendToSessionLog(line)
-    }
+    fun emitLog(line: String) = logger.emitLog(line)
 
     fun isReady(): Boolean = installer.isReady()
 
@@ -856,27 +555,12 @@ class TermuxRuntime(context: Context) {
      * 路径不再固定为 `<home>/servers/{dirName}/`：服务器可能位于新版统一存储目录
      * 或旧版私有目录，定位统一交给 [ServerStorage]（见其文档）。
      */
-    fun serverJarFileFor(dirName: String): File =
-        File(serverDirFor(dirName), "server.jar").apply { parentFile?.mkdirs() }
+    fun serverJarFileFor(dirName: String): File = paths.serverJarFileFor(dirName)
 
-    /**
-     * 多核心支持：按文件夹名获取对应核心的工作目录。
-     *
-     * `dirName` 不含位置信息，这里根据 [ServerStorage] 的解析结果落到正确根目录。
-     *
-     * **纯解析，绝不创建目录**。历史实现带着 `.apply { mkdirs() }`，于是任何一次
-     * 「读」都变成了「写」：读日志、读 properties、刷新桌面组件、解析当前核心……
-     * 只要某处传进一个已不存在的 dirName，磁盘上就会凭空多出一个空文件夹。
-     * 这正是「有时启动应用会多出一个空文件夹」的来源：启动链路里到处都在解析目录名。
-     *
-     * 需要创建目录的地方（下载 / 导入 / 还原 / 首次启动）显式调用 [ensureServerDir]。
-     */
-    fun serverDirFor(dirName: String): File =
-        ServerStorage.dirFor(appContext, dirName)
+    fun serverDirFor(dirName: String): File = paths.serverDirFor(dirName)
 
     /** 显式创建并返回服务器目录（下载 / 导入 / 还原等「要往里写文件」的路径专用）。 */
-    fun ensureServerDir(dirName: String): File =
-        ServerStorage.dirFor(appContext, dirName).apply { if (!isDirectory) mkdirs() }
+    fun ensureServerDir(dirName: String): File = paths.ensureServerDir(dirName)
 
     /**
      * 读取当前服务端日志文件的最近内容，供终端页快速恢复历史输出。
@@ -917,21 +601,7 @@ class TermuxRuntime(context: Context) {
         body.takeLast(maxLines).filter { it.isNotEmpty() }
     }
 
-    /**
-     * 当前可用于读取服务端输出的文件：优先服务端自己维护的 latest.log
-     * （Paper/Spigot/Forge 由 log4j 写，内容权威），没有时回退到应用侧捕获的控制台输出。
-     *
-     * 调用方（含 MCP 的 get_console_logs / wait_for_log）**必须走这里**再去 tail：
-     * 以前它们硬编码 logs/latest.log，而 PocketMine 根本不生成这个文件 ——
-     * 于是这两个工具在 PocketMine 上恒返回空/永远超时（1.2.7 里是有数据的，属行为回归）。
-     *
-     * @return null 表示还没有任何输出可读
-     */
-    fun mcLogFileFor(dirName: String): File? {
-        val serverDir = serverDirFor(dirName)
-        File(serverDir, "logs/latest.log").takeIf { it.isFile && it.length() > 0L }?.let { return it }
-        return File(serverDir, MC_CONSOLE_LOG_NAME).takeIf { it.isFile && it.length() > 0L }
-    }
+    fun mcLogFileFor(dirName: String): File? = paths.mcLogFileFor(dirName)
 
     /**
      * 读取最近一次服务端运行从启动到退出产生的完整日志。
@@ -941,115 +611,30 @@ class TermuxRuntime(context: Context) {
      * 但同样只从记录的起点读，不会从头扫文件。
      */
     suspend fun readLastMcRunLog(maxBytes: Long = 4L * 1024L * 1024L): String = withContext(Dispatchers.IO) {
-        currentSession?.let { session ->
+        logger.currentLaunchSession()?.let { session ->
             val frozen = session.frozenEndOffset
             val end = frozen ?: session.logFile.length()
             return@withContext SessionLogReader.read(session.logFile, session.startOffset, end, maxBytes)
                 ?.text.orEmpty()
         }
-        val file = lastMcLogFile ?: return@withContext ""
+        val file = logger.lastMcLogFile ?: return@withContext ""
         if (!file.isFile) return@withContext ""
-        SessionLogReader.read(file, lastMcLogStartOffset, file.length(), maxBytes)?.text.orEmpty()
+        SessionLogReader.read(file, logger.lastMcLogStartOffset, file.length(), maxBytes)?.text.orEmpty()
     }
 
-    /**
-     * 准备**应用侧**的控制台捕获文件，并记住本次运行的起始偏移。
-     *
-     * 为什么不再直接写服务端的 `logs/latest.log`：那个文件是 Paper/Spigot/Forge 由 log4j
-     * 自己维护的，应用再往里 append 一遍同样的 stdout，会让**每一行出现两次**、日志体积翻倍，
-     * 还会让 [readRecentMcLog] 的 overlap 去重失效（终端页看到重复行）。
-     * 现在两个文件各写各的：服务端写它的，应用写 [MC_CONSOLE_LOG_NAME]。
-     *
-     * `lastMcLog*` 指向这份捕获文件，所以 [readLastMcRunLog] 拿到的仍是
-     * 「本次运行从启动到退出」的完整输出，语义没变。
-     */
-    private fun prepareMcLogFile(serverDir: File): File {
-        val file = File(serverDir, MC_CONSOLE_LOG_NAME)
-        file.parentFile?.mkdirs()
-        file.createNewFile()
-        lastMcLogFile = file
-        lastMcLogStartOffset = file.length()
-        // 开启新的日志会话：偏移即「本次启动」的硬边界。
-        // 崩溃弹窗、崩溃报告、MCP 查询全部只读这个区间，历史启动内容一律排除。
-        currentSession = LaunchSession(
-            id = "${System.currentTimeMillis()}-${serverDir.name}",
-            dirName = serverDir.name,
-            logFile = file,
-            startOffset = lastMcLogStartOffset,
-            startedAt = System.currentTimeMillis()
-        )
-        return file
-    }
+    private fun prepareMcLogFile(serverDir: File): File = logger.prepareMcLogFile(serverDir)
+    private val sessionLogLock: Any get() = logger.sessionLogLock
 
-    /**
-     * 当前日志会话。
-     *
-     * 只在 [prepareMcLogFile]（每次真正 spawn 服务端前）创建；进程退出后保留，
-     * 供崩溃弹窗与报告读取冻结切片。
-     */
-    @Volatile
-    private var currentSession: LaunchSession? = null
-
-    /**
-     * 会话捕获文件的写入锁。
-     *
-     * 同一个文件有两个写入方：子进程 stdout 的 reader 线程（[startMcImpl] 里的 BufferedWriter）
-     * 与 App 侧 [appendToSessionLog]。不加锁时两股写入会互相插进对方的一行中间，
-     * 崩溃报告里就出现「半截行」——恰恰是最需要看清的那几行被撕碎。
-     */
-    private val sessionLogLock = Any()
-
-    /**
-     * 把一条**应用侧**诊断行追加到本次启动的会话捕获文件。
-     *
-     * 为什么必须这么做（不是「顺便记一下」）：崩溃报告、崩溃弹窗、MCP 的日志查询
-     * 全都只读 [LaunchSession] 的切片，而这份切片过去只含服务端子进程的 stdout。
-     * 于是「App 判断了什么、决定注入了什么」在证据里完全不存在 ——
-     * 证书库这类崩溃会变成一串无法证伪的猜测（4 次同类崩溃 resolution 全是 unknown）。
-     *
-     * 只写「未冻结」的会话：进程退出后会 [freezeLaunchSession] 冻结终点，
-     * 之后自动重启、MCP 调用等产生的日志绝不能混进上一份崩溃快照。
-     */
-    private fun appendToSessionLog(line: String) {
-        val session = currentSession ?: return
-        if (session.isFrozen) return
-        runCatching {
-            synchronized(sessionLogLock) {
-                java.io.FileOutputStream(session.logFile, true).use { out ->
-                    out.write((line + "\n").toByteArray(Charsets.UTF_8))
-                }
-            }
-        }
-    }
-
-    fun currentLaunchSession(): LaunchSession? = currentSession
+    fun currentLaunchSession(): LaunchSession? = logger.currentLaunchSession()
 
     /** 冻结当前会话终点（进程退出时调用；幂等）。返回被冻结的会话。 */
-    fun freezeLaunchSession(): LaunchSession? {
-        val session = currentSession ?: return null
-        val length = runCatching { session.logFile.length() }.getOrDefault(session.startOffset)
-        session.freeze(length)
-        return session
-    }
+    fun freezeLaunchSession(): LaunchSession? = logger.freezeLaunchSession()
 
-    /**
-     * 读取会话日志切片。**这是唯一允许的日志读取入口**（崩溃弹窗/报告/MCP 共用）。
-     *
-     * @param maxBytes 超出时保留尾部；崩溃现场永远在尾部。
-     * @return 切片文本；捕获文件不可用时返回空串（调用方决定是否回退 latest.log）
-     */
-    fun readSessionLog(session: LaunchSession, maxBytes: Long = SessionLogReader.DEFAULT_MAX_BYTES): String {
-        val end = session.effectiveEnd(runCatching { session.logFile.length() }.getOrDefault(0L))
-        return SessionLogReader.read(session.logFile, session.startOffset, end, maxBytes)?.text.orEmpty()
-    }
+    fun readSessionLog(session: LaunchSession, maxBytes: Long = SessionLogReader.DEFAULT_MAX_BYTES): String =
+        logger.readSessionLog(session, maxBytes)
 
-    /**
-     * 多核心基础目录 —— **新版统一存储目录**（`/storage/emulated/0/Minexa/Minecraftserver/`）。
-     *
-     * 新下载/导入的服务器一律落在这里；旧版私有目录只通过
-     * [ServerStorage.legacyRoot] 读取，不再作为写入目标。
-     */
-    val serversDir: File get() = ServerStorage.serversDir(appContext)
+    /** 多核心基础目录 —— 新版统一存储目录（`/storage/emulated/0/Minexa/Minecraftserver/`）。 */
+    val serversDir: File get() = paths.serversDir
 
     /**
      * 确保 java 命令可用（wrapper 脚本方案）。
@@ -1396,11 +981,10 @@ class TermuxRuntime(context: Context) {
     // 版本，故只有一个目录；结构上预留多版本，无需改动调用方。
 
     /** 指定 PHP 版本的运行时目录：home/{runtimeDirName} */
-    fun phpRuntimeDirFor(version: PhpVersion): File =
-        File(installer.rootDir, "home/${version.runtimeDirName}")
+    fun phpRuntimeDirFor(version: PhpVersion): File = paths.phpRuntimeDirFor(version)
 
     /** 指定 PHP 版本的可执行文件 */
-    fun phpBinaryFor(version: PhpVersion): File = File(phpRuntimeDirFor(version), "php")
+    fun phpBinaryFor(version: PhpVersion): File = paths.phpBinaryFor(version)
 
     /** 指定 PHP 版本是否已就绪 */
     fun isPhpInstalled(version: PhpVersion = PhpVersion.Default): Boolean =
@@ -1759,23 +1343,9 @@ class TermuxRuntime(context: Context) {
      * 或自行按 vendor 分支。这里保留 `require` 是为了挡住误用，
      * 因为这种误用不会崩，只会静默给出错误答案。
      */
-    private fun nativeRuntimeLibDirs(): List<File> = listOf(
-        File(nativeRuntimeDir, "lib"),
-        File(nativeRuntimeDir, "usr/lib"),
-        File(installer.rootDir, "lib"),
-        File(installer.rootDir, "data/data/com.termux/files/usr/lib"),
-        File(installer.rootDir, "usr/lib")
-    ).filter { it.isDirectory }
+    private fun nativeRuntimeLibDirs(): List<File> = paths.nativeRuntimeLibDirs()
 
-    private fun nativeFontConfigFile(): File {
-        val nativeConf = File(nativeRuntimeDir, "etc/fonts/fonts.conf")
-        val legacyConf = File(installer.rootDir, "etc/fonts/fonts.conf")
-        return when {
-            nativeConf.isFile -> nativeConf
-            legacyConf.isFile -> legacyConf
-            else -> nativeConf
-        }
-    }
+    private fun nativeFontConfigFile(): File = paths.nativeFontConfigFile()
 
     fun fontRuntimeReady(version: JavaVersion): Boolean {
         require(!isProotGuestRuntime(JavaVendor.Termux, version)) {
@@ -2889,15 +2459,8 @@ class TermuxRuntime(context: Context) {
         )
     }
 
-    private fun buildHostTermuxJvmEnv(jvmFlavor: JvmFlavor): Map<String, String> = buildMap {
-        val fontConf = nativeFontConfigFile()
-        put("FONTCONFIG_PATH", fontConf.parentFile?.absolutePath ?: File(nativeRuntimeDir, "etc/fonts").absolutePath)
-        put("FONTCONFIG_FILE", fontConf.absolutePath)
-        val preloads = preloadLibs(jvmFlavor, JavaVendor.Termux)
-        if (preloads.isNotEmpty()) {
-            put("LD_PRELOAD", preloads.joinToString(":"))
-        }
-    }
+    private fun buildHostTermuxJvmEnv(jvmFlavor: JvmFlavor): Map<String, String> =
+        launchCommandBuilder.buildHostTermuxJvmEnv(jvmFlavor)
 
     /** 在容器里执行调用方给定的命令（用于 installer 后续步骤与探测）。 */
     fun runProotCommand(
@@ -2954,17 +2517,7 @@ class TermuxRuntime(context: Context) {
         allOk
     }
 
-    private fun javaCandidates(version: JavaVersion): List<String> {
-        val prefix = installer.rootDir.absolutePath
-        if (version == JavaVersion.Java8) {
-            return emptyList()
-        }
-        return listOf(
-            "${nativeRuntimeDir.absolutePath}/lib/jvm/${version.directoryName}",
-            "$prefix/lib/jvm/${version.directoryName}",
-            "$prefix/data/data/com.termux/files/usr/lib/jvm/${version.directoryName}"
-        )
-    }
+    private fun javaCandidates(version: JavaVersion): List<String> = paths.javaCandidates(version)
 
     private fun verifyProot(): Boolean {
         val prootExec = nativeProotBinary()?.absolutePath ?: "proot"
@@ -3736,25 +3289,10 @@ class TermuxRuntime(context: Context) {
     }
 
     /** 当前 Java 版本实际安装的 JDK 根目录（`$PREFIX/lib/jvm/<dir>`）。 */
-    private fun jdkHome(version: JavaVersion): File? =
-        javaCandidates(version).map(::File).firstOrNull { it.isDirectory }
+    private fun jdkHome(version: JavaVersion): File? = paths.jdkHome(version)
 
-    /**
-     * JDK 自带工具（keytool / java）的 `LD_LIBRARY_PATH`。
-     *
-     * 必须显式给：keytool 是 native 启动器，直接执行时找不到同目录的 libjli.so
-     * （Termux 的 JDK 没有 $ORIGIN RPATH），会以 exit=127/1 退出，
-     * 于是「明明库是好的」也被判成不可用，白丢一次修复机会。
-     */
-    private fun jdkLibPath(jvmDir: File): String {
-        val resolved = runCatching { jvmDir.canonicalFile }.getOrElse { jvmDir }
-        return (listOfNotNull(
-            FclLaunchSpecBuilder.findJvmLibDir(resolved)?.absolutePath,
-            File(resolved, "lib").absolutePath,
-            File(resolved, "lib/jli").takeIf { it.isDirectory }?.absolutePath
-        ) + nativeRuntimeLibDirs().map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir).absolutePath } + "/system/lib64")
-            .distinct().joinToString(":")
-    }
+    /** JDK 自带工具（keytool / java）的 `LD_LIBRARY_PATH`。 */
+    private fun jdkLibPath(jvmDir: File): String = paths.jdkLibPath(jvmDir)
 
     private fun runJdkViaLauncher(
         jvmDir: File,
@@ -4311,7 +3849,7 @@ class TermuxRuntime(context: Context) {
             clearIfCurrent = ::clearMcProcessIfCurrent,
             onRawBytes = { bytes, len ->
                 mcTerminalBuffer.feedBytes(bytes, len)
-                _mcTerminalVersion.value = mcTerminalBuffer.version
+                logger.notifyTerminalUpdated()
             },
             onLine = { line -> executor.emit(line) },
             onAbortCheck = if (captureNativeAbort) ::captureNativeAbortIfNeeded else null,
@@ -4474,279 +4012,36 @@ class TermuxRuntime(context: Context) {
         )
     }
 
-    private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
+    private fun shellQuote(value: String): String = paths.shellQuote(value)
 
-    /**
-     * 组装启动 JVM 前要注入的 `LD_PRELOAD` 片段（无可用库时返回空串）。
-     *
-     * 当前有两个预加载库，按**来源**（[vendor]）与 [jvmFlavor] 决定挂哪些：
-     *
-     *  1. `libheaptagfix.so`（[heapTagLibPath]，两套 JDK 都挂）
-     *     Android 11+ 的 bionic 默认给堆分配打指针标签（TBI/MTE），指针高 8 位被
-     *     用作元数据。JVM 内部会改写指针高位做标记，在带标签的堆上会导致：
-     *       - 释放时标签校验失败 → SIGABRT（退出码 134）
-     *       - 分配器无法复用被改写过的内存块 → 常驻内存显著升高
-     *       - 每个分配多出标签元数据，JVM 启动期海量小对象分配累计开销可观
-     *     后两条正是「同一个服务端、同一份 jar，内存却比别人高 100MB 左右」的原因。
-     *     之所以必须用 LD_PRELOAD：`mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, 0)`
-     *     只对调用它的进程生效、且必须在任何 malloc 之前执行，而服务端是独立进程，
-     *     App 自己调用影响不到它。LD_PRELOAD 让 linker 在加载其他库之前先跑
-     *     [libheaptagfix.so] 的构造函数，正好赶在 JVM 所有分配之前。
-     *
-     *  2. `libipv6fix.so`（[ipv6FixLibPath]，仅 **Termux 来源**且 [JvmFlavor.PatchedJdk] 挂）
-     *     把 OpenJDK 判定 IPv6 用的那次 `fopen("/proc/net/if_inet6")` 重定向到非空
-     *     文件（Android 上 App 读不到那个文件，于是 JVM 一律判「无 IPv6」，
-     *     `server-ip=::` 一启动就崩）。库缺失时**不报错、不阻断启动**：只是这次的
-     *     IPv6 判定照旧为 false，用户仍是 IPv4 监听。
-     *
-     *     [JavaVendor.Fcl] **刻意不挂**：那套 JRE 的 `libnet.so` 在编译期
-     *     （Pojav 的 `26_skip_proc_net6_check.diff`）就跳过了同一处 `fopen`，`::`
-     *     本就可用。再挂一层不仅多余，还会让「FCL 来源的 IPv6 到底靠谁生效」变得
-     *     说不清 —— 出了故障要在两套机制之间猜。
-     *
-     * ## 为什么必须合并成一条 export
-     *
-     * `LD_PRELOAD` 是普通环境变量，**后一条 export 覆盖前一条而不是追加**。
-     * 于是「先 heaptagfix、再 ipv6fix」写两遍的结果是只剩后者，前者被静默丢掉 ——
-     * 而且丢掉的那一个没有任何报错，只能靠别人发现「内存怎么又高了」。
-     * 所以这里统一收口：库列表进来、一条 export 出去（[preloadExportFragment]）。
-     */
     private fun preloadEnv(jvmFlavor: JvmFlavor, vendor: JavaVendor): String =
-        preloadExportFragment(preloadLibs(jvmFlavor, vendor))
+        launchCommandBuilder.preloadEnv(jvmFlavor, vendor)
 
-    /**
-     * 本次启动真正要预加载的库列表。
-     *
-     * 单独抽出来是为了让「实际注入了什么」可以被**原样记录**并写进崩溃报告：
-     * 以前只有 `Log.i` 里的完整命令带这个信息，而那句只在 logcat 里，
-     * 用户反馈回来的崩溃报告看不到，于是「heaptagfix 到底生效没有」永远说不清。
-     */
-    private fun preloadLibs(jvmFlavor: JvmFlavor, vendor: JavaVendor): List<String> {
-        val libs = mutableListOf<String>()
-        heapTagLibPath()?.let { libs += it }
-        if (vendor == JavaVendor.Termux && jvmFlavor == JvmFlavor.PatchedJdk) {
-            ipv6FixLibPath()?.let { libs += it }
-        }
-        return libs
-    }
+    private fun preloadLibs(jvmFlavor: JvmFlavor, vendor: JavaVendor): List<String> =
+        launchCommandBuilder.preloadLibs(jvmFlavor, vendor)
 
-    /** `libheaptagfix.so` 在 nativeLibraryDir 下的绝对路径；缺失时返回 null。 */
-    private fun heapTagLibPath(): String? {
-        val lib = bundledLibDir?.let { File(it, HEAP_TAG_FIX_LIB) }
-        if (lib == null || !lib.isFile) {
-            // 只在首次缺失时提示一次，避免每条启动命令都刷日志
-            if (heapTagFixWarned.compareAndSet(false, true)) {
-                emitLog("[startMc] 提示: $HEAP_TAG_FIX_LIB 不可用，将不关闭堆指针标签（可能多占内存）")
-            }
-            return null
-        }
-        return lib.absolutePath
-    }
+    private fun heapTagLibPath(): String? = launchCommandBuilder.heapTagLibPath()
 
-    /** `libipv6fix.so` 在 nativeLibraryDir 下的绝对路径；未随 APK 打包时返回 null。 */
-    private fun ipv6FixLibPath(): String? =
-        bundledLibDir?.let { File(it, NativeLibraryBundler.IPV6_FIX_LIB) }
-            ?.takeIf { it.isFile }
-            ?.absolutePath
-    /**
-     * 启动命令完整性自检：确认拼出来的 shell 命令里**真的有一个要执行的程序**。
-     *
-     * ## 为什么需要这个
-     * 这些命令是十几段字符串用 `+` 拼起来的，只要**漏掉一个 `+`**，Kotlin 就会把
-     * 后半截当成独立语句（以运算符结尾的行会继续到下一行，编译器不报错），
-     * 且后续字符串因为「无副作用的纯表达式」被优化阶段直接丢弃。
-     *
-     * 真实故障（1.2.8 及更早）：`heapTagPreloadEnv()` 后漏了 `+`，
-     * 导致 `cd '<serverDir>' && exec '<javaPath>' ... -jar server.jar nogui`
-     * **整段消失**。最终命令只剩一串 `export` 赋值：
-     *   - `sh -c` 执行完这些赋值后脚本自然结束 → 退出码 0
-     *   - java 从未运行 → stdout 为空 → latest.log 0 字节、控制台无输出
-     *   - 表现为「点启动秒退、无任何日志」，极难排查
-     *
-     * 编译期无法发现这类错误，所以改为**运行期断言**：判定逻辑见顶层纯函数
-     * [launchCommandProblems]，不满足就直接抛错，并把完整命令打进日志 ——
-     * 宁可启动失败且留下明确原因，也不要静默秒退。
-     *
-     * ## ⚠️ 这条断言只允许对「真的被截断」报警
-     * 1.2.6 曾因为判定过严，把两种**合法**启动方式误判成"命令不完整"，
-     * 用户侧表现为点启动就弹异常、服务端起不来（回退 1.2.5 即正常）：
-     *   1. Forge 1.17+ / NeoForge 用 `@libraries/.../unix_args.txt` 启动（java argfile 语法），
-     *      命令里既没有 `-jar` 也没有 `-cp`，但这是官方启动方式；
-     *   2. 「完全自定义启动命令」模式由用户自己写命令（如 `java -jar server.jar`），
-     *      不会有 `exec `。
-     * 因此前者增加 `@参数文件` 标记放行，后者整组检查关闭。
-     *
-     * @param command 拼好的完整 shell 命令
-     * @param tag 调用方标记，用于日志定位
-     * @param requireExecPrefix 是否要求执行段带 `exec `（自定义命令模式传 false）
-     * @param requireLauncherMarker 是否要求出现启动器特征（自定义命令模式传 false）
-     */
+    private fun ipv6FixLibPath(): String? = paths.ipv6FixLibPath()
+
     private fun assertLaunchCommandComplete(
         command: String,
         tag: String,
         requireExecPrefix: Boolean = true,
         requireLauncherMarker: Boolean = true
-    ) {
-        val problems = launchCommandProblems(command, requireExecPrefix, requireLauncherMarker)
-        if (problems.isEmpty()) return
+    ) = launchCommandBuilder.assertLaunchCommandComplete(
+        command,
+        tag,
+        requireExecPrefix,
+        requireLauncherMarker
+    )
 
-        val detail = problems.joinToString("；")
-        // 完整命令一并落盘，便于直接对比「应该是什么」和「拼出来是什么」
-        emitLog("[startMc] 启动命令不完整（$tag）：$detail")
-        emitLog("[startMc] 实际命令: $command")
-        Log.e(TAG, "launch command incomplete ($tag): $detail\ncommand=$command")
-        throw RuntimeException("启动命令不完整（$tag）：$detail。请反馈此问题，日志中已记录完整命令。")
-    }
+    private fun baseJvmProperties(maxHeapMb: Int): String =
+        launchCommandBuilder.baseJvmProperties(maxHeapMb)
 
-    /**
-     * 组装所有 Java 服务器共用的 JVM 属性。
-     *
-     * 其中包含一组「对 Android/bionic 更友好」的 OSHI/JNA 属性，用于缓解 OSHI 系模组
-     * 因 `libc.so.6` 缺失而崩服的问题。该组属性原由「模组兼容模式」开关控制，现改为
-     * **无条件注入**：Android 本就没有 udev/systemd，关掉这些探测只有好处，无需用户判断。
-     */
-    private fun baseJvmProperties(maxHeapMb: Int): String = buildString {
-        append("-Djava.awt.headless=true ")
-        // Android 没有 /etc/localtime，且未设 TZ 时 JVM 默认时区会回退成 UTC，
-        // 导致服务端日志时间戳比本地时间慢 8 小时（东八区）。
-        // 显式注入系统时区，JVM 与服务器派生的子命令都能拿到正确时区。
-        systemTimeZoneId()?.let { append("-Duser.timezone=$it ") }
-        append("-Dio.netty.transport.noNative=true ")
-        append("-Dio.netty.transport.epoll.enabled=false ")
-        append("-Dio.netty.transport.kqueue.enabled=false ")
-        /*
-         * 关键修复：把 JLine 的 JNA provider 从候选列表里摘掉。
-         *
-         * 崩溃实测栈（Forge 服务端日志）：
-         *   Launcher.<clinit>
-         *     → LogManager.getLogger
-         *       → LoggerContext.start → PatternParser.createConverter   ← 还在解析 log4j 日志格式串
-         *         → ForgeHighlight.newInstance
-         *           → TerminalConsoleAppender.initializeTerminal        ← Forge/NeoForge 自带的控制台组件
-         *             → TerminalBuilder.doBuild → checkProvider
-         *               → JnaTerminalProvider.<init>
-         *                 → LinuxNativePty.<clinit>
-         *                   → com.sun.jna.Native.<clinit>               ← 这里炸
-         *
-         * 也就是说：崩溃发生在「日志系统配置格式」阶段，模组一个都还没加载。
-         * 因此删模组、换 Java 版本都无效。
-         *
-         * JLine 的 TerminalBuilder.checkProvider() 会按系统属性
-         * `org.jline.terminal.providers` 过滤可用 provider（逗号分隔的 provider 名称）。
-         * 把 `jna` 排除后就不会实例化 JnaTerminalProvider，也就不会触碰
-         * com.sun.jna.Native —— 从根上绕开这个必然失败的初始化。
-         *
-         * 保留 exec / jni / ffi：
-         *   - exec 是纯外部命令实现（stty），Android 上没有 stty 时会自行降级；
-         *   - jni / ffi 在缺库时 JLine 内部按 provider 名加载失败也只是跳过，
-         *     不会抛到调用方（与 JNA 的 <clinit> 硬失败不同）。
-         * 我们的服务端一律以 nogui 运行，终端探测失败是安全的。
-         */
-        append("-Dorg.jline.terminal.providers=exec,jni,ffi ")
-        append(memoryFootprintArgs(maxHeapMb))
-        /*
-         * 这里的取值来自 OSHI 的 GlobalConfig 常量表，只使用真实存在的键。
-         *
-         * 历史遗留的两个参数已移除，它们都是无效的：
-         *   -Doshi.util.use.jna=false   → OSHI 从未定义过该键，纯死参数
-         *   -Djna.nosys=true            → 禁止 JNA 加载「系统库」。libc 在 Android 上
-         *                                 就是系统库 libc.so，被禁后 JNA 只能退回按
-         *                                 Linux 习惯找 libc.so.6 → 必然失败。
-         *                                 这条很可能是崩溃的助推因素，故一并去掉。
-         */
-        // 不加载 udev：Android 无 systemd/udev，探测只会白白触发原生库加载
-        append("-Doshi.os.linux.allowudev=false ")
-        // 不探测 systemd 会话：Android 没有
-        append("-Doshi.os.linux.allowsystemd=false ")
-        // 不做 NFS 可达性探测：默认开启且会发起 TCP:2049 连接、单次最长阻塞 2 秒
-        append("-Doshi.os.linux.filesystem.checknfs=false ")
-        // 不记录 /proc 读取警告：Android 上大量 /proc 节点受限，告警会刷屏
-        append("-Doshi.os.linux.procfs.logwarning=false ")
-        // 关掉 Memoizer 缓存：避免 OSHI 缓存住首次探测失败的结果后反复重试
-        append("-Doshi.util.memoizer.expiration=0 ")
-        /*
-         * 历史遗留参数已移除（保留说明以免再次被加回来）：
-         *
-         *   -Doshi.util.use.jna=false
-         *       OSHI 从未定义过该键，纯死参数。
-         *
-         *   -Djna.nosys=true
-         *       禁止 JNA 加载「系统库」。libc 在 Android 上就是系统库 libc.so，
-         *       被禁后 JNA 只能退回按 Linux 习惯找 libc.so.6 → 必然失败。
-         *       这条是崩溃的助推因素，已去掉。
-         *
-         *   -Djna.nounpack=true   ← 本次移除
-         *       禁止 JNA 从自己的 jar 里解包 libjnidispatch.so。但 jar 解包是
-         *       JNA 三层加载顺序里唯一「还可能成功」的一层：
-         *         1) jna.boot.library.path 目录
-         *         2) 系统库路径（受 jna.nosys 控制）
-         *         3) 从 jar 解包（受 jna.nounpack 控制）
-         *       关掉它并不会让 JNA 变得可用，只会让失败点后移、报错更难定位。
-         *       实测崩溃栈里的 /data/data/com.venti1112.edgecube/cache/jna*.tmp
-         *       就是第 3 步解包出来的文件——这个文件至少能被 dlopen 尝试打开，
-         *       关掉之后就只剩「找不到库」这种更含糊的报错。
-         */
-    }
+    private fun serverTmpDirFor(serverDir: File): File = paths.serverTmpDirFor(serverDir)
 
-    /**
-     * 服务端运行期的临时目录（`<服务器目录>/.mineserve/tmp`）。
-     *
-     * 临时文件随服务器目录一起清理，不会污染 Termux 的公共 tmp。
-     */
-    private fun serverTmpDirFor(serverDir: File): File =
-        File(serverDir, ".mineserve/tmp")
-
-    /**
-     * 降低常驻内存的 `-XX` 参数。
-     *
-     * 背景：原先一个 `-XX` 参数都没有，全部走 JVM 默认值。而移动端 JVM 的默认值
-     * 是按「服务器/桌面」场景设计的，对手机来说普遍偏大。逐项说明：
-     *
-     * - `+UseSerialGC`：默认 GC 在 Android 上通常是 G1 或 Parallel。G1 会额外维护
-     *   并发标记线程、Remembered Set（卡表）、以及约 10% 堆大小的保留区。手机端
-     *   服务端通常玩家少、堆不大，Serial GC 单线程回收开销极小且无这些额外结构，
-     *   实际表现往往更快也更省内存。
-     *
-     * - `MaxMetaspaceSize`：类元数据区。**必须跟随堆上限一起放宽**——
-     *   Metaspace 是 native 内存、完全不占 `-Xmx`，所以「堆还剩一大半」和
-     *   「Metaspace 已满」可以同时成立。
-     *   ⚠️ 1.2.6 曾把它写死成 256m，大型 Forge 整合包（两百多个 mod，每个 mod
-     *   一个类加载器）在 RegisterEvent 阶段必然撞上限，报
-     *   `OutOfMemoryError: Metaspace`，而 `-Xmx` 明明没用完。用户只会看到
-     *   「内存不足」，按提示去调 `-Xmx` 反而越调越糟。现改为
-     *   `max(768m, -Xmx)`：模组包越大堆越大，比例关系天然成立，且仍有天花板
-     *   避免无限增长拖死整机。
-     *
-     * - `ReservedCodeCacheSize=128m`：JIT 编译后的机器码缓存，默认约 240MB。
-     *   手机端服务端长期运行的热点方法有限，砍到一半通常无感知。
-     *
-     * - `Xss768k`：每线程栈，arm64 默认 1MB。服务端网络/区块/IO 线程数量不少，
-     *   每个省 256KB，几十个线程即可省下十几 MB。
-     *   ⚠️ 不设得更小（如 512k）是因为部分模组递归较深，栈过小会 StackOverflow。
-     *
-     * 除 Metaspace 外其余参数都是「只减不增」的安全项：不改变服务端行为，
-     * 只压缩 JVM 的预留与开销。
-     */
-    private fun memoryFootprintArgs(maxHeapMb: Int): String = buildString {
-        append("-XX:+UseSerialGC ")
-        // Metaspace 上限是「天花板」不是「预留」：调大本身不占内存，
-        // 只在真的加载了那么多类时才有意义。因此下限取 768m 足够小机器开机，
-        // 上限跟随堆上限让大整合包不至于先在类元数据上撞死。
-        val metaspaceMb = maxOf(METASPACE_FLOOR_MB, maxHeapMb)
-        append("-XX:MaxMetaspaceSize=${metaspaceMb}m ")
-        append("-XX:ReservedCodeCacheSize=128m ")
-        append("-Xss768k ")
-    }
-
-    /**
-     * 当前设备时区（IANA 格式，如 `Asia/Shanghai`）；取不到时返回 null。
-     *
-     * Android 没有 /etc/localtime，JVM 无从推断时区，必须由 App 侧显式告知。
-     */
-    private fun systemTimeZoneId(): String? =
-        runCatching { java.util.TimeZone.getDefault().id }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() && it != "GMT" }
+    private fun systemTimeZoneId(): String? = paths.systemTimeZoneId()
 
     /**
      * 直接用 ProcessBuilder 启动 MC 服务（不再依赖 tmux）。
@@ -6307,21 +5602,11 @@ class TermuxRuntime(context: Context) {
         version: JavaVersion? = null,
         vendor: JavaVendor = JavaVendor.Termux
     ): String? {
-        if (vendor == JavaVendor.Fcl) {
-            val ordered = if (version != null) listOf(version) else JavaVendor.Fcl.versions.reversed()
-            return ordered.firstOrNull { fclJre.isInstalled(it) }?.let { fclJre.javaBinary(it).absolutePath }
+        val resolved = paths.resolveJavaPath(version, vendor)
+        if (resolved == null && vendor == JavaVendor.Termux) {
+            emitLog("[startMc] 错误: 未找到 ${version?.displayName ?: "OpenJDK"} 安装目录")
         }
-        if (vendor == JavaVendor.Proot) return null
-        val ordered = if (version != null) listOf(version) else JavaVersion.values().sortedByDescending { it.ordinal }
-        for (v in ordered) {
-            val found = javaCandidates(v).firstOrNull { dir ->
-                val root = File(dir)
-                FclLaunchSpecBuilder.findLibJli(root) != null || File(root, "bin/java").isFile
-            }
-            if (found != null) return "$found/bin/java"
-        }
-        emitLog("[startMc] 错误: 未找到 ${version?.displayName ?: "OpenJDK"} 安装目录")
-        return null
+        return resolved
     }
 
     /**
@@ -6330,76 +5615,8 @@ class TermuxRuntime(context: Context) {
      * 创建后按 [maxSnapshots] 清理最旧的快照（0 表示不清理）。
      * 返回快照文件路径，失败返回 null。
      */
-    fun createSnapshot(maxSnapshots: Int = 0, dirName: String = "default"): String? {
-        val serverDir = serverDirFor(dirName)
-        // MC 1.16+ 维度目录与 world 平级：world / world_nether / world_the_end
-        val worlds = listOf("world", "world_nether", "world_the_end", "worlds")
-            .map { File(serverDir, it) }
-            .filter { it.isDirectory }
-        val snapshotDir = File(installer.rootDir, "home/snapshots").apply { mkdirs() }
-        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(snapshotDir, "world_$ts.zip")
-
-        if (worlds.isEmpty()) {
-            Log.w(TAG, "createSnapshot: world 目录不存在")
-            return null
-        }
-        return try {
-            ZipOutputStream(FileOutputStream(outFile)).use { zos ->
-                // 同步备份主世界、地狱、末地三个维度目录（存在的才打包，zip 保留目录层级）
-                worlds.forEach { root ->
-                    root.walkTopDown().forEach { file ->
-                        val relPath = file.relativeTo(serverDir).path
-                        if (file.isDirectory) {
-                            zos.putNextEntry(ZipEntry("$relPath/"))
-                            zos.closeEntry()
-                        } else {
-                            zos.putNextEntry(ZipEntry(relPath))
-                            FileInputStream(file).use { it.copyTo(zos) }
-                            zos.closeEntry()
-                        }
-                    }
-                }
-            }
-            Log.i(TAG, "快照已创建: ${outFile.absolutePath} (${outFile.length()} 字节)")
-            // 按数量上限清理旧快照
-            if (maxSnapshots > 0) {
-                cleanupOldSnapshots(snapshotDir, maxSnapshots)
-            }
-            outFile.absolutePath
-        } catch (e: Exception) {
-            Log.e(TAG, "createSnapshot failed: ${e.message}", e)
-            // 失败必须删掉半截 zip：它的名字匹配 listSnapshots 的 *.zip 枚举，
-            // 留着会被当成一份合法快照，直到还原时才炸。
-            runCatching { outFile.delete() }
-            null
-        }
-    }
-
-    /**
-     * 清理旧快照：按文件名时间戳倒序排列，保留最新的 [keepCount] 个，删除其余。
-     * 删除失败时记录警告但不影响主流程。
-     */
-    private fun cleanupOldSnapshots(snapshotDir: File, keepCount: Int) {
-        val files = snapshotDir.listFiles { f -> f.isFile && f.name.matches(Regex("world_\\d{8}_\\d{6}\\.zip")) }
-            ?: return
-        if (files.size <= keepCount) return
-        // 按文件名时间戳倒序（最新在前）
-        val sorted = files.sortedByDescending { it.name }
-        val toDelete = sorted.drop(keepCount)
-        var deleted = 0
-        for (f in toDelete) {
-            try {
-                if (f.delete()) deleted++
-                else Log.w(TAG, "cleanupOldSnapshots: 删除失败 ${f.name}")
-            } catch (e: Exception) {
-                Log.w(TAG, "cleanupOldSnapshots: 删除异常 ${f.name}: ${e.message}")
-            }
-        }
-        if (deleted > 0) {
-            Log.i(TAG, "cleanupOldSnapshots: 已清理 $deleted 个旧快照（保留 $keepCount 个）")
-        }
-    }
+    fun createSnapshot(maxSnapshots: Int = 0, dirName: String = "default"): String? =
+        paths.createSnapshot(maxSnapshots, dirName)
 
     companion object {
         private const val TAG = "TermuxRuntime"
@@ -6434,16 +5651,6 @@ class TermuxRuntime(context: Context) {
         private const val ABORT_MAX_LINES = 120
 
         /**
-         * `-XX:MaxMetaspaceSize` 的下限（MB）。
-         *
-         * 实际取值是 `max(768, -Xmx)`。设下限是因为：
-         * 1. 原版/小型插件服只需要几十 MB，768m 只是天花板，不会被实际占用；
-         * 2. 大型 Forge 整合包（200+ mod）实测需要 1GB 级别，256m 必崩。
-         * 见 [memoryFootprintArgs] 的说明。**不要**再降回 256m。
-         */
-        private const val METASPACE_FLOOR_MB = 768
-
-        /**
          * 宿主服务端目录在 PRoot 来宾里的挂载点。
          *
          * 整个方案的关键约定：`--bind=<宿主 serverDir>:/srv/mineserve`
@@ -6455,14 +5662,6 @@ class TermuxRuntime(context: Context) {
          * 任何一处写成别的字面量都会造成「孤儿进程匹配不到」这类静默问题。
          */
         const val GUEST_SERVER_DIR = "/srv/mineserve"
-
-        /**
-         * 应用侧捕获服务端控制台输出的文件（相对 serverDir）。
-         *
-         * 刻意不用 `logs/latest.log`：那个文件归服务端的 log4j 所有，
-         * 应用往里 append 会出现每行两份。
-         */
-        private const val MC_CONSOLE_LOG_NAME = "logs/mineserve-console.log"
 
         /**
          * 用 JDK 自己生成 PKCS12 信任库的单文件源码（JEP 330，`java Foo.java` 直接运行）。
@@ -6561,218 +5760,13 @@ public class VerifyTrustStore {
         /** 无人值守路径（备份 / 前台服务）的兜底等待时长：超时就强杀，见 [stopMc]。 */
         private const val STOP_GRACE_FALLBACK_MS = 5_000L
 
+        /** 容器可用性探针。只判断「能进容器、shell 可执行」，不碰网络与 apt。 */
+        private const val SHELL_PROBE = "test -x /bin/sh && exit 0"
+
+        /** 探针的超时（给慢设备预留 3 分钟）。 */
+        private const val ROOTFS_PROBE_TIMEOUT_MS = 180_000L
+
         /** 强制停止后等待进程真的消失的时间；等不到也照常返回。 */
         private const val STOP_FORCE_WAIT_MS = 3_000L
-    }
-}
-
-/**
- * java argfile 引用标记：`@` 后跟一个不含空白的路径。
- *
- * Forge 1.17+ / NeoForge 的官方启动方式是 `java @libraries/.../unix_args.txt`，
- * 命令里不会出现 `-jar` / `-cp`。识别这个标记是为了不把合法启动判成"命令不完整"。
- */
-private val ARG_FILE_REFERENCE = Regex("""(^|\s)@[^\s'"]+""")
-
-/**
- * 把若干预加载库拼成**一条** `export LD_PRELOAD='a:b'; ` 片段（空列表返回空串）。
- *
- * 为什么必须是一个函数而不是各写各的：`LD_PRELOAD` 是普通环境变量，
- * **后一条 export 覆盖前一条，而不是追加**。所以「先 heaptagfix 再 ipv6fix」
- * 写两遍 export 的结果是只剩最后一个，前一个被静默丢掉 —— 没有任何报错，
- * 只能靠「内存怎么又比别人高」这种间接现象事后发现。
- *
- * 纯函数，便于单元测试（见 `TermuxRuntimePreloadTest`）。
- */
-internal fun preloadExportFragment(libs: List<String>): String {
-    val cleaned = libs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    if (cleaned.isEmpty()) return ""
-    return "export LD_PRELOAD='${cleaned.joinToString(":")}'; "
-}
-
-/**
- * 把宿主 jar 路径换算成容器内路径（`$guestDir/<相对路径>`）。
- *
- * 三个坑都在这里收口（2026-11 issue #4：导入型 Forge 在 PRoot 里点启动秒崩）：
- * 1. **`jarPath` 可能是空串** —— Forge 1.17+/NeoForge 的启动入口是 `unix_args.txt`，
- *    目录里根本没有「入口 jar」，`McServerController` 传进来就是空串。
- * 2. **空串不能进 `relativeTo`** —— `File("").relativeTo(绝对路径)` 抛
- *    `IllegalArgumentException: this and base files have different roots`。
- *    异常发生在拼命令之前，所以 MC 日志一行都没有，崩溃分析只能报「未能明确归因」。
- * 3. **`relativeTo` 本身不可靠** —— 它按「根」比较路径，两侧一个是
- *    `C:\…`（有盘符）、一个是 `\…`（无盘符）就直接抛异常（2026-11 单测实测：
- *    同一个目录、只因为 `File` 构造方式不同就失败）。所以这里**不用** `relativeTo`，
- *    改成把两侧都换成 `/` 后做前缀比较，纯字符串、不会抛。
- *
- * 纯函数，便于单元测试（见 `GuestJarPathTest`）。
- *
- * @return 空串表示「没有 jar」；调用方必须自己决定是报错还是走 `unix_args.txt` 等其他启动参数。
- */
-internal fun guestJarPathInContainer(jarPath: String, serverDir: File, guestDir: String): String {
-    if (jarPath.isBlank()) return ""
-    val jar = jarPath.replace('\\', '/')
-    val base = serverDir.absolutePath.replace('\\', '/').trimEnd('/')
-    val relative = (if (jar.startsWith("$base/")) jar.substring(base.length + 1) else null)
-        // `..` 段一律不认：容器只 bind 了 serverDir，越界路径在 guest 里根本不存在。
-        ?.takeIf { rel -> rel.isNotEmpty() && rel.split('/').none { it == ".." } }
-    // 拿不到相对路径时退化成文件名：容器工作目录就是 serverDir 的 bind，同名文件依然可达。
-    // 文件名自己按 `/` 切（上面已统一分隔符），不用 `File().name` ——
-    // 后者在 Linux/Android 上不把 `\` 当分隔符，带反斜杠的路径会整个当文件名。
-    return "$guestDir/${relative ?: jar.substringAfterLast('/')}"
-}
-
-/**
- * 判断拼好的启动命令是否**完整**（纯函数，便于单元测试）；返回问题列表，空表示通过。
- *
- * 这些命令是十几段字符串用 `+` 拼出来的，漏掉一个 `+` 会让
- * `cd '<serverDir>' && exec '<java>' ... -jar server.jar nogui` **整段消失**，
- * 命令只剩一串 `export` 赋值 → shell 执行完自然退出、java 从未运行 →
- * 表现为「点启动秒退、无任何日志」。见 [TermuxRuntime.assertLaunchCommandComplete]。
- *
- * 判定只针对「被截断」这一种故障，必须放行所有合法启动方式：
- * `-jar` / `-cp` / `@参数文件`（Forge 1.17+、NeoForge）/ 自定义命令（由调用方关掉严格项）。
- *
- * @param command 拼好的完整 shell 命令
- * @param requireExecPrefix 是否要求执行段带 `exec `（自定义命令模式传 false）
- * @param requireLauncherMarker 是否要求出现启动器特征（自定义命令模式传 false）
- */
-internal fun launchCommandProblems(
-    command: String,
-    requireExecPrefix: Boolean = true,
-    requireLauncherMarker: Boolean = true
-): List<String> {
-    val problems = mutableListOf<String>()
-    // 执行段 = 最后一个 `&&` 之后的内容。所有自动拼接的命令都以
-    // `cd '<serverDir>' && <exec 启动程序>` 收尾；这段消失即为截断。
-    val tail = command.substringAfterLast("&&").trim()
-    if (!command.contains("&&") || tail.isEmpty()) {
-        problems += "缺少 'cd … && …' 执行段（拼接时被截断，只剩下环境变量赋值）"
-    } else if (requireExecPrefix && !tail.contains("exec ")) {
-        problems += "缺少 'exec '（执行段没有要启动的程序，shell 会执行完赋值后直接退出）"
-    }
-    if (requireLauncherMarker) {
-        val hasJar = command.contains("-jar ")
-        val hasClasspath = command.contains(" -cp ") || command.contains(" -classpath ")
-        val hasArgFile = ARG_FILE_REFERENCE.containsMatchIn(command)
-        if (!hasJar && !hasClasspath && !hasArgFile) {
-            problems += "缺少 '-jar' / '-cp' / '@参数文件'（看不出要启动哪个服务端）"
-        }
-    }
-    return problems
-}
-
-/**
- * 判断一次容器命令的失败是否由 **proot 自己崩溃** 引起。
- *
- * 判据两条，任一条成立即认为可换参数重试：
- *  - 退出码是「被信号终止」（128+sig）：`proot warning: signal 11 received from
- *    process -1` 之后 proot 自己 SEGV，Java 侧看到的就是 139；OOM 被杀是 137。
- *  - 输出里出现 proot 的崩溃告警——脚本里的 `exit 11/12/13` 会把信号退出码盖掉，
- *    所以不能只信退出码。
- *
- * 超时（124）**不算**：换参数只会更慢。
- */
-internal fun isProotCrashSignal(exitCode: Int, output: String?): Boolean {
-    if (exitCode == 124) return false
-    if (exitCode in PROOT_SIGNAL_EXIT_CODES) return true
-    val text = output ?: return false
-    return PROOT_CRASH_MARKERS.any { text.contains(it) }
-}
-
-/**
- * 被信号终止的退出码，只收「proot 自己崩」这一类：SEGV(11) / BUS(7) / ABRT(6) /
- * ILL(4) / TRAP(5)。
- *
- * **137（SIGKILL）刻意不收**：它几乎总是系统 OOM 或用户强杀，换 proot 参数救不了，
- * 应当提示清理内存/存储，而不是骗用户再等一轮 15 分钟的重试。
- */
-private val PROOT_SIGNAL_EXIT_CODES = setOf(139, 135, 134, 133, 132)
-
-/** proot 崩溃时打在 stderr 上的特征串（会随 redirectErrorStream 合并进输出）。 */
-private val PROOT_CRASH_MARKERS = listOf(
-    "signal 11 received from process",
-    "signal 7 received from process",
-    "signal 6 received from process",
-    "Segmentation fault"
-)
-
-/**
- * 容器可用性探针。只判断「能进容器、shell 可执行」，不碰网络与 apt。
- */
-private const val SHELL_PROBE = "test -x /bin/sh && exit 0"
-
-/**
- * 探针的超时。
- *
- * 原来给 60 秒，在真机上太紧：刚解压出来的 rootfs 有上万个小文件，proot 首次
- * 进入要逐个处理 `--link2symlink` 与 ptrace 初始化，慢设备上超过一分钟很常见。
- * 一旦超时就会把**刚装好的** rootfs 判为不可用，于是重建、再超时、再重建 ——
- * 用户看到的就是「进度条停在部署阶段不动」。给到 3 分钟能覆盖真实设备。
- */
-private const val ROOTFS_PROBE_TIMEOUT_MS = 180_000L
-
-/** 容器内装 JDK 需要的最小可用空间（MB）：openjdk-21-jdk 解包 ~500MB + apt 缓存 + 依赖。 */
-internal const val CONTAINER_INSTALL_MIN_FREE_MB = 1536
-
-/**
- * BDS 运行环境需要的最小可用空间（MB）。
- *
- * box64 解包后约 30MB，`bedrock_server` 的运行副本约 244MB（1.21+ 是静态链接的
- * 单文件），再加压缩包与临时文件。空间不够时复制会在中途失败，
- * 用户只会看到「启动失败」，所以在开始前就拦下来。
- */
-internal const val BDS_RUNTIME_MIN_FREE_MB = 600
-
-/**
- * Termux OpenJDK（11/17/21/25）宿主运行时必需的共享动态库。
- * 任一缺失都会导致 `liblaunch.so` `dlopen(libjli.so)` 或 JVM 启动时报 `not found`。
- */
-internal val REQUIRED_TERMUX_JVM_SHARED_LIBS: List<String> = listOf(
-    "libc++_shared.so",
-    "libz.so.1",
-    "libandroid-shmem.so",
-    "libandroid-spawn.so",
-    "libiconv.so",
-    "libjpeg.so.8",
-    "liblcms2.so"
-)
-
-/**
- * 把容器安装的退出码翻成用户能照做的提示。
- *
- * 为什么不能只显示 `exit=1`：apt 与 proot 的退出码语义完全不同 —— 脚本自己
- * `exit 11/12/13` 表示走到了第几步失败，139/137 是 proot 被信号杀掉。混成一句
- * 「校验失败」时，用户只能反复重试同一个注定失败的动作；分开讲清才能让他
- * 选对下一步（清存储 / 换 Pojav JRE / 修复容器 / 等网络）。
- */
-internal fun prootInstallFailureMessage(displayName: String, exitCode: Int, tail: String?): String {
-    if (isProotCrashSignal(exitCode, tail)) {
-        return "$displayName 安装失败：proot 在容器里崩溃（signal 11，exit=$exitCode），" +
-            "已自动尝试全部兼容模式仍失败。可改用 Pojav JRE 的同一版本，或更换发行版后重试"
-    }
-    // 退出码 13 涵盖的原因太多（索引下载失败 / 解包失败 / 装完仍缺文件），
-    // 先让脚本自己报的那一句说话，实在认不出来才退回按码解释。
-    val text = tail.orEmpty()
-    val detail = when {
-        text.contains("容器内的包状态已损坏") || text.contains("记录为已安装但 java 文件缺失") ->
-            "$displayName 安装失败：容器里这个 JDK 的记录是「已安装」但文件缺失，" +
-                "apt 反复重装都补不回来。请删除该容器后重新安装（服务器数据不受影响）"
-        text.contains("apt-get update 失败") ->
-            "$displayName 安装失败：软件源索引下载失败，请检查网络或稍后重试"
-        text.contains("与期望版本不符") ->
-            "$displayName 安装失败：装上的 java 版本与所选不符，请换一个 Java 版本或修复容器"
-        else -> null
-    }
-    if (detail != null) return detail
-
-    return when (exitCode) {
-        11 -> "$displayName 安装失败：容器内的软件包事务停在半完成状态，无法自动恢复（exit=11）。" +
-            "请到运行环境里执行一次修复/重置后重试"
-        12 -> "$displayName 安装失败：容器内的依赖关系已损坏（exit=12），需要修复运行环境"
-        13 -> "$displayName 安装失败：全部软件源均未能完成安装（exit=13），请检查网络后重试"
-        124 -> "$displayName 安装失败：安装超时（超过 15 分钟），网络较慢时可稍后重试"
-        137 -> "$displayName 安装失败：安装过程被系统终止（exit=137），多是内存/存储不足，清理后重试"
-        126 -> "$displayName 无法启动：容器 rootfs 缺少可执行 shell，请修复运行环境"
-        else -> "$displayName 校验失败（exit=$exitCode）"
     }
 }
