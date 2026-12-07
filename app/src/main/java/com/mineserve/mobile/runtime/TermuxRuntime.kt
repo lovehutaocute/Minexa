@@ -43,7 +43,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.security.cert.X509Certificate
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 
@@ -80,6 +79,48 @@ class TermuxRuntime(context: Context) {
     private val executor = CommandExecutor(installer) { paths.bundledLibDir }
     private val logger = RuntimeSessionLogger(paths, executor)
     private val launchCommandBuilder = JvmLaunchCommandBuilder(paths, logger)
+    private val mcProcessLock = Any()
+    private val trustStoreManager = TrustStoreManager(
+        paths = paths,
+        logger = logger,
+        preferredAptMirrorProvider = { preferredAptMirror },
+        isReady = { isReady() },
+        installedJavaVersions = { installedJavaVersions() },
+        repairLegacyJava8TrustStore = { note, steps ->
+            val profile = legacyJava8Profile
+            if (!isContainerJavaReady(profile)) {
+                TrustStoreRepair(false, "Java 8 容器尚未安装，请先安装 Java 8 运行时。", steps)
+            } else {
+                note("重装 ${profile.displayName} 容器内的 ca-certificates")
+                val code = runUbuntu(
+                    "export DEBIAN_FRONTEND=noninteractive; " +
+                        "apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 && " +
+                        "apt-get install -y --reinstall ca-certificates && " +
+                        "for f in /usr/lib/jvm/*/lib/security/cacerts /opt/java*/lib/security/cacerts; do " +
+                        "test -s \"\$f\" && exit 0; done; exit 1",
+                    300_000,
+                    profile = profile
+                )
+                if (code == 0) {
+                    TrustStoreRepair(true, "Java 8 容器证书库已恢复。", steps)
+                } else {
+                    TrustStoreRepair(false, "容器内证书库修复失败（exit=$code），请检查 apt 源与网络后重试。", steps)
+                }
+            }
+        }
+    )
+    private val diagnostics = RuntimeDiagnosticsSampler(
+        paths = paths,
+        logger = logger,
+        isInstallerReady = { installer.isReady() },
+        isCommandInstalled = { isCommandInstalled(it) },
+        processLock = mcProcessLock,
+        mcProcessProvider = { mcProcess },
+        mcPidProvider = { mcPid },
+        setMcPid = { mcPid = it },
+        mcServerPidProvider = { mcServerPid },
+        setMcServerPid = { mcServerPid = it }
+    )
 
     private fun bundledExec(name: String): File? = paths.bundledExec(name)
     private fun nativeProotBinary(): File? = paths.nativeProotBinary()
@@ -224,7 +265,6 @@ class TermuxRuntime(context: Context) {
     /** Java PID identified for this launch; never rescan into an installer or older server. */
     @Volatile private var mcServerPid: Int? = null
     @Volatile private var mcServerDir: File? = null
-    private val mcProcessLock = Any()
 
     /**
      * 串行化「启动服务端」这件事。
@@ -259,19 +299,6 @@ class TermuxRuntime(context: Context) {
     /** MC 进程的 stdin，用于发送命令 */
     @Volatile
     private var mcStdin: OutputStream? = null
-
-    // 进程级 CPU 采样基线：只在服务器启动/重启后建立，避免把停机时间计入使用率。
-    @Volatile private var cpuBaselinePid: Int? = null
-    @Volatile private var cpuBaselineJiffies: Long = 0L
-    @Volatile private var cpuBaselineAtElapsedMs: Long = 0L
-
-    // 整机 CPU 采样基线（/proc/stat 首行）。与进程级基线无关：
-    // 服务端未运行时也要有读数，所以它不跟随服务端启停重置。
-    @Volatile private var deviceCpuBaseline: DeviceCpuMath.Sample? = null
-
-    // cpufreq 频率比读数的短缓存：同一帧/同一秒内的重复调用直接复用，避免反复遍历 sysfs。
-    @Volatile private var cachedFreqCpuPercent: Int? = null
-    @Volatile private var cachedFreqCpuAtMs: Long = 0L
 
     val consoleFlow: SharedFlow<String> get() = executor.consoleFlow
 
@@ -2529,20 +2556,7 @@ class TermuxRuntime(context: Context) {
     }
 
     /** 设备内存页大小（16KB 页设备无法执行 4KB 页对齐的旧 ELF） */
-    fun pageSize(): String {
-        val sysPage = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrNull()
-        if (sysPage != null && sysPage > 0L) return sysPage.toString()
-        return try {
-            val pb = ProcessBuilder("/system/bin/getconf", "PAGE_SIZE").redirectErrorStream(true).start()
-            val exited = pb.waitFor(2, TimeUnit.SECONDS)
-            if (!exited) {
-                pb.destroyForcibly()
-                "未知"
-            } else {
-                pb.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { "未知" }
-            }
-        } catch (_: Exception) { "未知" }
-    }
+    fun pageSize(): String = diagnostics.pageSize()
 
     /**
      * 绕过脚本自身 exec 位/标签限制，直接用其 shebang 解释器执行（如 perl apt-get）。
@@ -2897,746 +2911,39 @@ class TermuxRuntime(context: Context) {
         return repaired
     }
 
-    /** 指定 Java 版本实际在使用的那份 cacerts 文件（不存在时返回第一个候选路径）。 */
-    private fun cacertsFile(version: JavaVersion): File? {
-        if (version == JavaVersion.Java8) return null
-        val dirs = javaCandidates(version).filter { File(it).isDirectory }
-        if (dirs.isEmpty()) return null
-        return dirs.map { File(it, "lib/security/cacerts") }.firstOrNull { it.exists() }
-            ?: File(dirs.first(), "lib/security/cacerts")
-    }
+    private fun cacertsHealth(version: JavaVersion): TrustStoreHealth? =
+        trustStoreManager.cacertsHealth(version)
 
-    /** cacerts 深度体检；Java 8（容器内）与未安装时返回 null（由调用方按安装状态处理）。 */
-    private fun cacertsHealth(version: JavaVersion): TrustStoreHealth? {
-        val file = cacertsFile(version) ?: return null
-        return TrustStoreRepairer.inspect(file)
-    }
+    private fun repairCacertsLocally(version: JavaVersion): Boolean =
+        trustStoreManager.repairCacertsLocally(version)
 
-    /** 用本机证书包离线补齐 cacerts（不动系统包、不联网）；成功返回 true。 */
-    private fun repairCacertsLocally(version: JavaVersion): Boolean {
-        val file = cacertsFile(version) ?: return false
-        // 必须交给 JDK 生成：App 侧的 KeyStore 写出来的是 BER 不定长 PKCS12，
-        // JDK 读成 0 条且不报错 —— 用它「补齐」等于把坏库换成另一个坏库。
-        val certs = collectRuntimeTrustCerts()
-        if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
-            emitLog("[bootstrap] cacerts 离线补齐：可用证书只有 ${certs.size} 张，不足以重建")
-            return false
-        }
-        return rebuildStoreWithJdk(version, file, certs)
-    }
-
-    /**
-     * 一键修复 Java 根证书库（cacerts）。
-     *
-     * 与 [ensureJvmComplete] 的区别：那个是启动前的「检测到缺失才修」，本方法由用户
-     * 在崩溃弹窗里显式触发，**无论检测结果如何都会执行**，并返回可展示的结果。
-     *
-     * ## 判定与顺序（2026-11 修订，按真实崩溃日志重做）
-     *
-     * 真实日志（Fabric 服务端启动、Java 17、Termux）报的是
-     * `java.security.InvalidAlgorithmParameterException: the trustAnchors parameter must be non-empty`
-     * —— 这是「库能读、但**一个锚点都没有**」，文件本身存在且非空。上一版检查只判存在，
-     * 一过就返回「已恢复」，一个字节都没改；用户看到的就是「点了修复也不行」。
-     *
-     * 现在：
-     * 1. 深度体检（格式 + 证书数）；
-     * 2. 离线补齐并把 PEM 软链**转成 PKCS12**（JDK 只认 JKS/PKCS12）；
-     * 3. 让 JDK 自己的 `keytool` 读一遍（[verifyStoreWithJvm]）——App 能读不算数；
-     * 4. 仍不行才 `apt-get --reinstall`，最后复检；
-     * 5. 复检结论是「本来就好的」时不再谎报成功，而是指向真正原因。
-     */
     suspend fun repairTrustStore(
         version: JavaVersion,
         vendor: JavaVendor = JavaVendor.Termux
-    ): TrustStoreRepair {
-        val steps = mutableListOf<String>()
-        fun note(message: String) {
-            emitLog("[repair] $message")
-            steps += message
-        }
+    ): TrustStoreRepair = trustStoreManager.repairTrustStore(version, vendor)
 
-        if (vendor == JavaVendor.Fcl) {
-            return TrustStoreRepair(
-                ok = false,
-                summary = "Pojav JRE 是整包解压的运行时，证书库不能单独修复；请在「运行环境」重新导入 JRE 包，或改用 Termux JDK。",
-                steps = steps
-            )
-        }
-        if (!isReady()) {
-            return TrustStoreRepair(false, "运行环境还没有初始化完成，请先在「运行环境」里初始化后再修复。", steps)
-        }
+    fun ensureRuntimeTrustStore(version: JavaVersion, forceUnion: Boolean = false): String? =
+        trustStoreManager.ensureRuntimeTrustStore(version, forceUnion)
 
-        if (version == JavaVersion.Java8) {
-            val profile = legacyJava8Profile
-            if (!isContainerJavaReady(profile)) {
-                return TrustStoreRepair(false, "Java 8 容器尚未安装，请先安装 Java 8 运行时。", steps)
-            }
-            note("重装 ${profile.displayName} 容器内的 ca-certificates")
-            val code = runUbuntu(
-                "export DEBIAN_FRONTEND=noninteractive; " +
-                    "apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 && " +
-                    "apt-get install -y --reinstall ca-certificates && " +
-                    "for f in /usr/lib/jvm/*/lib/security/cacerts /opt/java*/lib/security/cacerts; do " +
-                    "test -s \"\$f\" && exit 0; done; exit 1",
-                300_000,
-                profile = profile
-            )
-            return if (code == 0) {
-                TrustStoreRepair(true, "Java 8 容器证书库已恢复。", steps)
-            } else {
-                TrustStoreRepair(false, "容器内证书库修复失败（exit=$code），请检查 apt 源与网络后重试。", steps)
-            }
-        }
+    fun verifyStoreWithJvm(version: JavaVersion, storePath: String): Boolean? =
+        trustStoreManager.verifyStoreWithJvm(version, storePath)
 
-        // 定位 JDK 真正读取的那份 cacerts（与启动前体检共用同一处逻辑）
-        val target = cacertsFile(version)
-            ?: return TrustStoreRepair(false, "${version.displayName} 没有安装，请先在「运行环境」里安装。", steps)
-        note("cacerts 路径 ${target.path}（软链=${runCatching { java.nio.file.Files.isSymbolicLink(target.toPath()) }.getOrDefault(false)}）")
-
-        val before = TrustStoreRepairer.inspect(target)
-        note("当前证书库 ${target.path}：${before.describe()}（格式 ${before.format}）")
-
-        val sources = readLocalCertificatePemSources()
-        val available = TrustStoreRepairer.collectCertificates(sources)
-        note("本机证书包 ${sources.size} 份，可解析 ${available.size} 张证书")
-
-        // ── 第 1 步：先问 JDK 能不能读，再决定怎么补 ──
-        //
-        // 顺序不能反：过去是「先 topUp、再复检」，而 topUp 会用 App 的 KeyStore
-        // （Conscrypt）把整库回写成 **BER 不定长 PKCS12**，JDK 读出来 0 个条目
-        // 且不报错 —— 于是「一键修复」本身就把一份还能用的库修成了 JDK 完全不认的库。
-        // 现在：JDK 读得动才做增量补齐（快、不动整库）；读不动直接交给 JDK 重建。
-        var write = TrustStoreWrite(0, before)
-        var jvmCheck = verifyStoreWithJvm(version, target.path)
-        if (jvmCheck == true) {
-            write = TrustStoreRepairer.topUp(target, sources)
-            if (write.error != null) {
-                note("离线补齐失败：${write.error}")
-            } else {
-                note("离线写入：导入 ${write.imported} 张，现共 ${write.health.certificates} 张（${write.health.format}）")
-            }
-            jvmCheck = verifyStoreWithJvm(version, target.path)
-        }
-
-        // App 进程读得出来 ≠ 子 JVM 读得出来（PKCS12 生成方不同、口令/路径细节都可能差）。
-        var rebuiltUnion = false
-        if (jvmCheck != true) {
-            // ⚠️ 这里**绝不能**再让 App 的 KeyStore 重写这份库。只能交给 JDK 自己生成
-            // （见 [rebuildStoreWithJdk]）。
-            val union = TrustStoreRepairer.certificatesOf(target) + available
-            note("正在用 JDK 自己重建证书库（${union.size} 张证书）…")
-            rebuiltUnion = rebuildStoreWithJdk(version, target, union)
-            note(if (rebuiltUnion) "JDK 重建完成" else "JDK 重建失败")
-            jvmCheck = verifyStoreWithJvm(version, target.path)
-        }
-
-        // ── 第 2 步：仍不可用 → 重装 JDK + ca-certificates（需要网络，可能较慢）──
-        var reinstalled = false
-        if (jvmCheck != true) {
-            note("JVM 仍读不到证书库，尝试通过原生 APT 客户端重装 ${version.packageName}")
-            val cacheDir = File(nativeRuntimeDir, "var/cache/apt").apply { mkdirs() }
-            val result = withContext(Dispatchers.IO) {
-                TermuxAptClient.installPackages(
-                    rootPackages = listOf(version.packageName),
-                    targetDir = nativeRuntimeDir,
-                    cacheDir = cacheDir,
-                    preferredMirror = preferredAptMirror,
-                    includeTur = (version == JavaVersion.Java11),
-                    excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
-                    forceRefreshIndex = true,
-                    onLog = { note(it) }
-                )
-            }
-            if (result.success) {
-                note("重装后证书库：${TrustStoreRepairer.inspect(target).describe()}")
-                jvmCheck = verifyStoreWithJvm(version, target.path)
-                if (jvmCheck == true) {
-                    reinstalled = true
-                } else {
-                    val again = TrustStoreRepairer.topUp(target, sources)
-                    note("重装后再补齐：导入 ${again.imported} 张（${again.error ?: "成功"}）")
-                    write = again
-                    jvmCheck = verifyStoreWithJvm(version, target.path)
-                }
-            } else {
-                note("软件源拉取失败，跳过重装：${result.error}")
-            }
-        }
-
-        val finalHealth = TrustStoreRepairer.inspect(target)
-        val good = if (jvmCheck == null) finalHealth.usable else jvmCheck
-        note("复检：${finalHealth.describe()}；JVM 读库=${jvmCheck?.let { if (it) "通过" else "失败" } ?: "无法复检（keytool 缺失）"}")
-
-        return when {
-            !good -> TrustStoreRepair(
-                ok = false,
-                summary = "证书库修复失败（当前${finalHealth.describe()}）。" +
-                    "本机证书包${if (available.isEmpty()) "也读不到" else "已全部导入"}，" +
-                    "请连网后在「运行环境」里卸载并重新安装 ${version.displayName}。",
-                steps = steps
-            )
-            // 库本来就好、这次什么也没改：不能报「已修复」，否则用户会以为问题被处理过。
-            before.usable && write.imported == 0 && !reinstalled -> TrustStoreRepair(
-                ok = false,
-                summary = "${version.displayName} 的证书库本身是正常的（${finalHealth.certificates} 张证书），" +
-                    "所以下载失败的根因不在证书库：更可能是网络侧拦截（VPN / 代理 / 广告过滤）" +
-                    "或对端证书链不完整。请关掉 VPN/代理或换一个网络后，回核心页重新安装核心；" +
-                    "仍失败就把「全部日志」完整发给开发者。",
-                steps = steps
-            )
-            else -> TrustStoreRepair(
-                ok = true,
-                summary = "${version.displayName} 证书库已就绪（${finalHealth.certificates} 张证书" +
-                    (if (rebuiltUnion) "，已重建为 JDK 可读的并集信任库"
-                    else if (before.format == TrustStoreFormat.PEM) "，已从 PEM 转成 JDK 可读的 keystore"
-                    else if (write.imported > 0) "，本次补入 ${write.imported} 张" else "") +
-                    (if (reinstalled) "，已重装恢复" else "") +
-                    "），回核心页重新安装/更新核心即可。",
-                steps = steps
-            )
-        }
-    }
-
-    /**
-     * 本机所有可用的 PEM 证书包（**全部返回，由调用方合并去重**）。
-     *
-     * 上一版只取第一份非空的：设备上 `etc/tls/cacerts.pem` 被截断（只剩几张）时，
-     * 重建出来的库「能读但没用」，用户按提示修完照旧报 PKCS 错误。
-     * 目录形态（Android 系统 cacerts）逐个文件读；单份读不出就跳过，不影响其余。
-     */
-    private fun readLocalCertificatePemSources(): List<String> {
-        val prefix = installer.rootDir
-        val candidates = listOf(
-            File(prefix, "etc/tls/cacerts.pem"),
-            File(prefix, "etc/ssl/certs/ca-certificates.crt"),
-            File(prefix, "etc/tls/cert.pem"),
-            File(prefix, "etc/ssl/cert.pem"),
-            // Android 14 起系统根证书搬进 APEX；旧路径在部分 ROM 上是空目录。
-            File("/apex/com.android.conscrypt/cacerts"),
-            File("/system/etc/security/cacerts")
-        )
-        val out = mutableListOf<String>()
-        for (src in candidates) {
-            val text = runCatching {
-                when {
-                    src.isFile && src.length() > 0 -> src.readText()
-                    src.isDirectory -> src.listFiles()
-                        ?.filter { it.isFile }
-                        ?.sortedBy { it.name }
-                        ?.joinToString("\n") { it.readText() }
-                    else -> null
-                }
-            }.getOrNull() ?: continue
-            if (text.contains("-----BEGIN CERTIFICATE-----")) out += text
-        }
-        return out
-    }
-
-    /**
-     * 运行期统一信任库（`var/lib/mineserve/ca/java-truststore.p12`）：installer 与
-     * 服务端启动**共用同一份**。
-     *
-     * 为什么不让 JVM 直接用 JDK 那份 cacerts：**那份库正是出问题的地方** ——
-     * 可能缺锚点、可能是指向 PEM 的软链（JDK 读到的锚点数为 0），修它要动系统目录、
-     * 还可能被 apt 覆盖回去。这里改为「并集」另起一份：JDK 现有库 + 本机全部证书包，
-     * 去重后写成 PKCS12，再用 `-Djavax.net.ssl.trustStore` 显式喂进 JVM。
-     *
-     * 2026-11 用户案例：Fabric 服务端**启动时**下载 vanilla server jar 报
-     * `trustAnchors parameter must be non-empty`。上一版只给 installer 加了属性，
-     * 服务端启动这条路径没覆盖，于是「修完还是崩」。
-     *
-     * JDK 自带 cacerts 体检 + 子 JVM 复检**都**通过时直接用原库（不引入额外文件，
-     * 避免给正常环境增加变量）；否则生成并集库并注入。库不够好时返回 null ——
-     * **绝不能传一个读不了的路径**，那会让本来正常的 HTTPS 也一起失败。
-     */
-    fun ensureRuntimeTrustStore(version: JavaVersion, forceUnion: Boolean = false): String? {
-        val jdkCacerts = cacertsFile(version)
-        val jdkHealth = jdkCacerts?.let { TrustStoreRepairer.inspect(it) }
-        // forceUnion = installer 调用点：那里证明不了「这份 cacerts 就是 installer 会用的
-        // 那一份」（见 [installerTrustStoreProps]），所以不做健康短路，一律走并集库。
-        if (!forceUnion && jdkHealth?.usable == true && jdkCacerts != null) {
-            // 体检通过 ≠ 子 JVM 读得到：写库的是 App 进程（Conscrypt 的 PKCS12），
-            // OpenJDK 未必认同一份文件；`-Djavax.net.ssl.trustStore` 指错也是一样静默变空库。
-            // 结论按 mtime 缓存，正常环境每个文件只多 fork 一次 keytool。
-            val mtime = runCatching { jdkCacerts.lastModified() }.getOrDefault(0L)
-            val verified = if (trustStoreVerified[jdkCacerts.path] == mtime) true
-            else verifyStoreWithJvm(version, jdkCacerts.path).also {
-                if (it == true) trustStoreVerified[jdkCacerts.path] = mtime
-            }
-            // 只有**明确复检通过**才短路。`?: true`（复检跑不起来就当通过）是 2026-11-29
-            // 那组崩溃最可能的漏点：keytool 一旦缺失/超时，这里就把一份 JVM 其实读不到的
-            // cacerts 判成「没问题」，于是调用方一行不注、服务端照样 `trustAnchors … non-empty`。
-            // 复检结果未知时改走并集库（超集，风险更低），由 [javaTrustStoreDecision] 再判一次。
-            // ⚠️ 这里**不能**返回 null（null = 让 JVM 用它的默认库）。
-            // 实测：JDK 默认加载 cacerts 时口令是 null，JKS 能读出全部条目，
-            // PKCS12 静默变成 **0 个锚点** —— 于是「体检通过、keytool 也读得到 150 张」
-            // 的库，JVM 照样报 `trustAnchors must be non-empty`。显式注入才可靠。
-            if (verified == true) {
-                // 顺手把 PKCS12 形态统一成 JKS：不走我们注入的 java 进程（终端里手敲的、
-                // apt 里的工具）读默认库时口令是 null，只有 JKS 能读出锚点。
-                if (TrustStoreRepairer.detectStoreType(jdkCacerts) != "JKS" &&
-                    rebuildStoreWithJdk(version, jdkCacerts, collectRuntimeTrustCerts())
-                ) {
-                    trustStoreVerified[jdkCacerts.path] =
-                        runCatching { jdkCacerts.lastModified() }.getOrDefault(0L)
-                }
-                return jdkCacerts.absolutePath
-            }
-            emitLog(
-                "[ca] JDK cacerts 体检通过但子 JVM 复检" +
-                    (if (verified == null) "跑不起来（keytool 不可用）" else "失败") +
-                    "，正在用 JDK 原地重建"
-            )
-            // 原地治好 JDK 自己的 cacerts —— 用户不该为了这个去点「一键修复」。
-            // 只有第一次会走到这里（重建后 keytool 就认得，之后按 mtime 直接短路）。
-            if (rebuildStoreWithJdk(version, jdkCacerts, collectRuntimeTrustCerts())) {
-                trustStoreVerified[jdkCacerts.path] =
-                    runCatching { jdkCacerts.lastModified() }.getOrDefault(0L)
-                return jdkCacerts.absolutePath
-            }
-            emitLog("[ca] JDK cacerts 原地重建失败，改用并集信任库")
-        }
-
-        val file = File(installer.rootDir, "var/lib/mineserve/ca/java-truststore.p12")
-        // 已存在也不能只看 App 侧体检：那份库可能正是 App 自己用 Conscrypt 写的
-        // （BER 不定长），`inspect` 数得出 100+ 张，JDK 却读成 0 条。必须让 JDK 自己验。
-        if (TrustStoreRepairer.inspect(file).usable) {
-            if (verifyStoreWithJvm(version, file.absolutePath) == true) return file.absolutePath
-            emitLog("[ca] 已有并集库 JDK 读不了（App 也读得动 ≠ JDK 读得动），准备用 JDK 重建")
-            val certs = collectRuntimeTrustCerts()
-            if (rebuildStoreWithJdk(version, file, certs)) {
-                healJdkCacerts(version, certs)
-                return file.absolutePath
-            }
-            return null
-        }
-
-        emitLog("[ca] JDK cacerts 体检：${jdkHealth?.describe() ?: "未找到"}，改用并集信任库")
-
-        val certs = collectRuntimeTrustCerts()
-        if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
-            emitLog("[ca] 并集信任库来源不足（${certs.size} 张证书），继续用 JDK 自带 cacerts")
-            return null
-        }
-        // 不再先用 App 的 KeyStore 写一份再让 JDK 验 —— Conscrypt 写出的一定是 BER 不定长，
-        // keytool 必然读成 0 条，等于每次都白写一遍再重建。直接交给 JDK 生成。
-        if (rebuildStoreWithJdk(version, file, certs)) {
-            healJdkCacerts(version, certs)
-            return file.absolutePath
-        }
-        emitLog("[ca] 并集信任库重建失败，继续用 JDK 自带 cacerts")
-        return null
-    }
-
-    /**
-     * 让 JVM 自己读一遍信任库，确认「信任锚不为空」。
-     *
-     * 为什么不能只靠 `TrustStoreRepairer.inspect`：那是在 App 进程里用同一套
-     * KeyStore API 读的，能证明文件格式没坏，但不能证明 **子 JVM** 会用同一个路径/口令
-     * 读到它。2026-11-29 的真机证据：App 读同一份文件数出 100+ 张，keytool 数出 **0 张**
-     * 且 exit=0 —— App 侧体检根本不是「JDK 能用」的判据。
-     */
-    fun verifyStoreWithJvm(version: JavaVersion, storePath: String): Boolean? {
-        val jvmDir = jdkHome(version) ?: return null
-        val storeFile = File(storePath)
-        if (!storeFile.isFile) {
-            emitLog("[ca] 信任库文件不存在: $storePath")
-            return false
-        }
-        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
-        if (launcherBin != null) {
-            val work = File(appContext.cacheDir, "ca-verify").apply { mkdirs() }
-            val verifySrc = File(work, "VerifyTrustStore.java")
-            runCatching { verifySrc.writeText(VERIFY_TRUST_STORE_JAVA) }.getOrNull() ?: return null
-            val res = runJdkViaLauncher(
-                jvmDir = jvmDir,
-                args = listOf(verifySrc.absolutePath, storePath, TrustStoreRepairer.DEFAULT_PASSWORD),
-                timeoutSeconds = 20
-            ) ?: return null
-            if (res.code != 0) {
-                emitLog("[ca] JVM 校验信任库失败（exit=${res.code}）：${res.text.take(200).replace("\n", " ")}")
-                return false
-            }
-            val entries = Regex("""entries=(\d+)""").find(res.text)?.groupValues?.get(1)?.toIntOrNull()
-            if (entries == null) {
-                emitLog("[ca] JVM 校验未返回条目数: ${res.text.take(120)}")
-                return null
-            }
-            val ok = entries >= TrustStoreRepairer.MIN_USABLE_CERTIFICATES
-            emitLog("[ca] JVM 复检 $storePath：$entries 条${if (ok) "，可用" else "，不可用"}")
-            return ok
-        }
-        val keytool = File(jvmDir, "bin/keytool")
-        if (!keytool.exists()) {
-            emitLog("[ca] $keytool 不存在，跳过 JVM 复检")
-            return null
-        }
-        val result = runJdkTool(
-            jvmDir,
-            keytool,
-            listOf("-list", "-keystore", storePath, "-storepass", TrustStoreRepairer.DEFAULT_PASSWORD)
-        ) ?: return null
-        if (result.code != 0) {
-            emitLog("[ca] keytool 读库失败（exit=${result.code}）：${result.text.take(200).replace("\n", " ")}")
-            return false
-        }
-        val entries = Regex("""contains (\d+) entr""").find(result.text)?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex("""证书条目数[:：]\s*(\d+)""").find(result.text)?.groupValues?.get(1)?.toIntOrNull()
-            ?: result.text.lines().count { it.contains(", trustedCertEntry") }
-        val ok = entries >= TrustStoreRepairer.MIN_USABLE_CERTIFICATES
-        emitLog("[ca] keytool 复检 $storePath：$entries 条${if (ok) "，可用" else "，不可用"}")
-        return ok
-    }
-
-    /** 当前 Java 版本实际安装的 JDK 根目录（`$PREFIX/lib/jvm/<dir>`）。 */
     private fun jdkHome(version: JavaVersion): File? = paths.jdkHome(version)
 
-    /** JDK 自带工具（keytool / java）的 `LD_LIBRARY_PATH`。 */
-    private fun jdkLibPath(jvmDir: File): String = paths.jdkLibPath(jvmDir)
-
-    private fun runJdkViaLauncher(
-        jvmDir: File,
-        args: List<String>,
-        timeoutSeconds: Long = 20
-    ): ExecOutput? {
-        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir) ?: return null
-        val workDir = File(appContext.filesDir, "home").apply { mkdirs() }
-        val tmpDir = File(appContext.cacheDir, "jdk-tool-tmp").apply { mkdirs() }
-        val spec = FclLaunchSpecBuilder.build(
-            launcherBinary = launcherBin,
-            jvmHome = jvmDir,
-            nativeLibDir = bundledLibDir!!,
-            serverDir = workDir,
-            tmpDir = tmpDir,
-            jvmArgs = args,
-            baseEnv = System.getenv(),
-            timeZoneId = systemTimeZoneId(),
-            extraLibraryDirs = nativeRuntimeLibDirs(),
-            extraEnv = mapOf("LANG" to "en_US.UTF-8")
-        )
-        return runCatching {
-            val pb = ProcessBuilder(spec.argv)
-                .redirectErrorStream(true)
-                .apply {
-                    directory(workDir)
-                    environment().clear()
-                    environment().putAll(spec.env)
-                }
-                .start()
-            collectProcessOutput(pb, timeoutSeconds)
-        }.getOrNull()
-    }
-
-    private fun collectProcessOutput(pb: Process, timeoutSeconds: Long): ExecOutput {
-        val out = StringBuilder()
-        val reader = Thread {
-            runCatching {
-                pb.inputStream.bufferedReader().use { r -> out.append(r.readText()) }
-            }
-        }.also { it.isDaemon = true; it.start() }
-        val finished = pb.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-        if (!finished) {
-            pb.destroyForcibly()
-            runCatching { pb.waitFor(2, TimeUnit.SECONDS) }
-        }
-        reader.join(2_000)
-        return ExecOutput(if (finished) pb.exitValue() else 124, synchronized(out) { out.toString() })
-    }
-
-    private fun runJdkTool(
-        jvmDir: File,
-        executable: File,
-        args: List<String>,
-        timeoutSeconds: Long = 20
-    ): ExecOutput? {
-        if (executable.name == "java") {
-            runJdkViaLauncher(jvmDir, args, timeoutSeconds)?.let { return it }
-        }
-        return runCatching {
-            val pb = ProcessBuilder(listOf(executable.absolutePath) + args)
-                .redirectErrorStream(true)
-                .apply {
-                    environment()["LD_LIBRARY_PATH"] = jdkLibPath(jvmDir)
-                    environment()["JAVA_HOME"] = jvmDir.absolutePath
-                    environment()["LANG"] = "en_US.UTF-8"
-                    directory(File(appContext.filesDir, "home").apply { mkdirs() })
-                }
-                .start()
-            collectProcessOutput(pb, timeoutSeconds)
-        }.getOrNull()
-    }
-
-    /**
-     * 用 **JDK 自己** 重建信任库：写 PEM 目录 → 让 JDK 跑一段小程序生成 PKCS12 → keytool 复检。
-     *
-     * 为什么必须交给 JDK 来做（本文件里最重要的一条教训）：App 进程用的是 Android 的
-     * Conscrypt/BouncyCastle，它写出的 PKCS12 是 **BER 不定长编码**（文件头 `30 80`）。
-     * OpenJDK 的 DerInputStream 只认定长 DER → 读出来 **0 个条目，而且不报错**
-     * （keytool exit=0，"Your keystore contains 0 entries"）。表现就是：
-     *   - App 体检「100+ 张证书，健康」→ 一键修复什么都不做 / 修完更坏；
-     *   - JVM 里 `trustAnchors parameter must be non-empty` → Fabric 下载首跳就死。
-     * 所以凡是「JDK 之后要读的信任库」，一律由 JDK 生成。
-     */
-    private fun rebuildStoreWithJdk(
-        version: JavaVersion,
-        target: File,
-        certs: List<X509Certificate>
-    ): Boolean {
-        val jvmDir = jdkHome(version) ?: return false
-        if (FclLaunchSpecBuilder.findLibJli(jvmDir) == null && !File(jvmDir, "bin/java").isFile) {
-            emitLog("[ca] $jvmDir 不完整，无法用 JDK 重建信任库")
-            return false
-        }
-        if (certs.size < TrustStoreRepairer.MIN_USABLE_CERTIFICATES) {
-            emitLog("[ca] 可用证书只有 ${certs.size} 张，不足以重建信任库")
-            return false
-        }
-        val work = File(nativeRuntimeDir, "ca/rebuild").apply {
-            runCatching { deleteRecursively() }
-            mkdirs()
-        }
-        val pemDir = File(work, "pem").apply { mkdirs() }
-        var written = 0
-        certs.forEachIndexed { index, cert ->
-            if (TrustStoreRepairer.writePemFile(File(pemDir, "%04d.pem".format(index)), cert)) written++
-        }
-        if (written == 0) {
-            emitLog("[ca] 证书导出 PEM 全部失败，无法重建信任库")
-            return false
-        }
-        val source = File(work, "RebuildTrustStore.java")
-        runCatching { source.writeText(REBUILD_TRUST_STORE_JAVA) }.getOrElse {
-            emitLog("[ca] 写重建脚本失败：${it.message}")
-            return false
-        }
-        val tmp = File(appContext.cacheDir, "ca-tmp").apply { mkdirs() }
-        target.parentFile?.mkdirs()
-        val staged = File(target.parentFile, target.name + ".jdk")
-        runCatching { staged.delete() }
-        emitLog("[ca] 正在用 JDK 重建信任库（$written 张证书），可能要十几秒…")
-        val rebuildArgs = listOf(
-            "-Djava.io.tmpdir=${tmp.absolutePath}",
-            source.absolutePath,
-            pemDir.absolutePath,
-            staged.absolutePath
-        )
-        val result = runJdkViaLauncher(jvmDir, rebuildArgs, timeoutSeconds = 180)
-            ?: runJdkTool(jvmDir, File(jvmDir, "bin/java"), rebuildArgs, timeoutSeconds = 180)
-        if (result == null) {
-            emitLog("[ca] JDK 重建进程起不来")
-            return false
-        }
-        if (result.code != 0) {
-            emitLog("[ca] JDK 重建信任库失败（exit=${result.code}）：${result.text.take(300).replace("\n", " ")}")
-            return false
-        }
-        if (verifyStoreWithJvm(version, staged.absolutePath) != true) {
-            emitLog("[ca] JDK 重建出的库仍过不了 keytool 复检，放弃")
-            runCatching { staged.delete() }
-            return false
-        }
-        val ok = runCatching {
-            if (target.isFile && target.length() > 0L) {
-                target.copyTo(File(target.parentFile, target.name + ".bak"), overwrite = true)
-            }
-            if (!staged.renameTo(target)) {
-                target.delete()
-                staged.copyTo(target, overwrite = true)
-                staged.delete()
-            }
-            true
-        }.getOrDefault(false)
-        if (ok) {
-            emitLog("[ca] 已用 JDK 重建信任库 ${target.absolutePath}（${certs.size} 张证书）")
-        } else {
-            emitLog("[ca] JDK 重建的库写入 $target 失败")
-        }
-        return ok
-    }
-
-    /**
-     * 顺手把 JDK 自己的 `lib/security/cacerts` 也修好。
-     *
-     * 为什么不能只管注入：`$PREFIX/bin/java` 包装器、apt 里的工具、用户自己敲的
-     * `java -jar` 都不走 [startMc] 的注入。那份 cacerts 一旦被 App 写坏（BER），
-     * 这些路径照样 `trustAnchors … non-empty`，用户会以为「修了还是坏的」。
-     */
-    private fun healJdkCacerts(version: JavaVersion, certs: List<X509Certificate>) {
-        val jdk = cacertsFile(version) ?: return
-        if (verifyStoreWithJvm(version, jdk.path) == true) return
-        emitLog("[ca] JDK 自带 cacerts 也读不了，一并用 JDK 重建：${jdk.path}")
-        rebuildStoreWithJdk(version, jdk, certs)
-    }
-
-    /** 运行期并集信任库的证书来源：所有已装 JDK 的 cacerts + 本机全部 PEM 证书包。 */
-    private fun collectRuntimeTrustCerts(): List<X509Certificate> {        val sources = mutableListOf<String>()
-        // 不只导出「本次选的版本」那一份：installer 由 `$PREFIX/bin/java` 包装器启动，
-        // 它最终指向哪套 JDK 不受调用方控制（装了多个版本时包装器可能指向最后一个）。
-        installedJavaVersions().filter { it != JavaVersion.Java8 }.forEach { v ->
-            cacertsFile(v)?.let { jdk -> TrustStoreRepairer.exportPem(jdk)?.let(sources::add) }
-        }
-        sources += readLocalCertificatePemSources()
-        return TrustStoreRepairer.collectCertificates(sources)
-    }
-
-    private data class ExecOutput(val code: Int, val text: String)
-
-    /**
-     * 给子 JVM（installer / 服务端本体 / 任何需要 HTTPS 的 java 进程）注入的信任库属性。
-     * 并集库不可用或复检不过时返回空数组，让 JVM 保持默认行为。
-     */
     fun javaTrustStoreProps(version: JavaVersion): Array<String> =
-        javaTrustStoreDecision(version).args
+        trustStoreManager.javaTrustStoreProps(version)
 
-    /**
-     * 信任库注入的决策结果：要传的 JVM 属性 + 一句「为什么」。
-     *
-     * 为什么连**不注入**也要带原因：这个函数的返回值为空时，调用方过去一行日志都不打，
-     * 于是「按设计没注入」与「注入逻辑压根没跑到」在证据上完全一样 ——
-     * 2026-11-29 连续四份 `trustAnchors parameter must be non-empty` 崩溃报告
-     * 因此全部落成 `resolution=unknown`，只能靠猜。
-     */
     data class TrustStoreDecision(val args: Array<String>, val note: String) {
         val injected: Boolean get() = args.isNotEmpty()
     }
 
-    fun javaTrustStoreDecision(version: JavaVersion): TrustStoreDecision {
-        if (version == JavaVersion.Java8) {
-            return TrustStoreDecision(emptyArray(), "Java 8 用容器内的 cacerts，不需要宿主信任库")
-        }
-        val path = runCatching { ensureRuntimeTrustStore(version) }.getOrNull()
-            ?: return TrustStoreDecision(
-                emptyArray(),
-                "JDK cacerts 体检不通过，且并集库也建不起来（已装 JDK 的 cacerts + 本机 PEM 合计不足 " +
-                    "${TrustStoreRepairer.MIN_USABLE_CERTIFICATES} 张，或写入失败）"
-            )
-        // 每次启动都 fork 一次 keytool 没必要：文件没变就复用上次的复检结论。
-        val mtime = runCatching { File(path).lastModified() }.getOrDefault(0L)
-        val verdict = if (trustStoreVerified[path] == mtime) true else
-            verifyStoreWithJvm(version, path).also { if (it == true) trustStoreVerified[path] = mtime }
-        if (verdict == false) {
-            // keytool 读不动 = JDK 侧看到 0 个锚点（典型：App 用 Conscrypt 写出的 BER PKCS12）。
-            // 传进去只会把「网络/证书问题」变成「路径非法」，但**也不能就此收手** ——
-            // 「一键修复修不了」就是卡在这里没有下一步。交给 JDK 重建一次再判。
-            emitLog("[ca] 并集库 JDK 读不了，正在用 JDK 重建：$path")
-            val rebuilt = rebuildStoreWithJdk(version, File(path), collectRuntimeTrustCerts()) &&
-                verifyStoreWithJvm(version, path) == true
-            if (!rebuilt) {
-                return TrustStoreDecision(
-                    emptyArray(),
-                    "并集库 $path 用 keytool 复检失败，且用 JDK 重建也没成功，拒绝注入"
-                )
-            }
-        }
-        if (verdict == null) {
-            // 复检跑不起来（keytool 缺失、超时、进程启动失败）≠ 库坏了。
-            // 这里用 App 侧体检兜底：并集库是 JDK 自带库的超集，注入它的风险
-            // 远小于「什么都不注入、继续用那份很可能已被判坏的 cacerts」。
-            val health = TrustStoreRepairer.inspect(File(path))
-            if (!health.usable) {
-                return TrustStoreDecision(
-                    emptyArray(),
-                    "并集库无法复检（keytool 不可用），且体检不通过：${health.describe()}"
-                )
-            }
-        }
-        // 类型必须按**实际文件头**给：JKS 与 PKCS12 的解析器不同，
-        // 给错类型 = 读到 0 张锚点（`trustAnchors must be non-empty`）。
-        val storeType = TrustStoreRepairer.detectStoreType(File(path))
-        return TrustStoreDecision(
-            arrayOf(
-                "-Djavax.net.ssl.trustStore=$path",
-                "-Djavax.net.ssl.trustStoreType=$storeType",
-                "-Djavax.net.ssl.trustStorePassword=${TrustStoreRepairer.DEFAULT_PASSWORD}"
-            ),
-            "信任库 $path（$storeType，${TrustStoreRepairer.inspect(File(path)).certificates} 张证书）"
-        )
-    }
+    fun javaTrustStoreDecision(version: JavaVersion): TrustStoreDecision =
+        trustStoreManager.javaTrustStoreDecision(version)
 
-    /** 并集信任库的复检结论缓存：路径 → 通过复检时的 mtime。 */
-    private val trustStoreVerified = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun installerTrustStoreProps(version: JavaVersion): Array<String> =
+        trustStoreManager.installerTrustStoreProps(version)
 
-    /**
-     * **installer 专用**信任库属性：与 [javaTrustStoreProps] 的区别是不做
-     * 「所选版本的 cacerts 体检健康 ⇒ 不注入」这条短路。
-     *
-     * 为什么必须分开：installer 是 `execOnce("java", …)` 起的，实际执行的是
-     * `$PREFIX/bin/java` 包装器，它指向哪套 JDK 由「最后装过哪个版本」决定，
-     * 与用户选的 [version] 不是一回事。只体检 `lib/jvm/<version>/lib/security/cacerts`
-     * 就放行，等于在另一套 JVM 上跑 HTTPS —— 那份库坏了照样
-     * `trustAnchors parameter must be non-empty`，而日志里看不出任何异常
-     * （2026-11 的 NeoForge 1.21.1 反馈：三次重试全挂在第一次握手上）。
-     *
-     * 所以这里无条件构建并集库（**所有**已装 JDK 的 cacerts + 本机全部 PEM），
-     * 只有 keytool 复检数得出足够条目才注入；读不动就返回空数组、保持默认行为，
-     * 绝不把一份 JVM 读不了的文件塞进子进程（那会把本来能用的 HTTPS 一起弄坏）。
-     */
-    fun installerTrustStoreProps(version: JavaVersion): Array<String> {
-        if (version == JavaVersion.Java8) return emptyArray()
-        val path = runCatching { ensureRuntimeTrustStore(version, forceUnion = true) }.getOrNull()
-        if (path == null) {
-            emitLog("[ca] installer 并集信任库不可用，installer 将使用 JDK 自带 cacerts")
-            return emptyArray()
-        }
-        val mtime = runCatching { File(path).lastModified() }.getOrDefault(0L)
-        val verified = if (trustStoreVerified[path] == mtime) true
-        else verifyStoreWithJvm(version, path).also { if (it == true) trustStoreVerified[path] = mtime }
-        if (verified != true) {
-            emitLog("[ca] installer 信任库复检未通过（$path），installer 将使用 JDK 自带 cacerts")
-            return emptyArray()
-        }
-        emitLog("[ca] installer 注入并集信任库：$path")
-        return arrayOf(
-            "-Djavax.net.ssl.trustStore=$path",
-            "-Djavax.net.ssl.trustStoreType=PKCS12",
-            "-Djavax.net.ssl.trustStorePassword=${TrustStoreRepairer.DEFAULT_PASSWORD}"
-        )
-    }
-
-    /**
-     * 诊断单个命令的执行环境（Termux 会话命令失败时输出，便于定位根因）。
-     * 返回多行文本：环境就绪状态 + bin/usr/bin 下命令文件类型/exec位/shebang +
-     * /data/data/com.termux（Termux app 数据目录）是否存在。
-     */
-    fun diagnoseCommand(cmd: String): String {
-        val sb = StringBuilder()
-        sb.append("[诊断] 原生运行环境就绪: ${installer.isReady()}")
-        sb.append("\n  内存页大小: " + pageSize())
-        sb.append("\n  运行目录: ${nativeRuntimeDir.absolutePath}")
-        sb.append("\n  原生 Shell: ${nativeShellBinary()?.let { fileInfo(it) } ?: "缺失"}")
-        sb.append("\n  原生 PRoot: ${nativeProotBinary()?.let { fileInfo(it) } ?: "缺失"}")
-        sb.append("\n  原生 PRoot Loader: ${nativeProotLoader()?.let { fileInfo(it) } ?: "缺失"}")
-        sb.append("\n  原生 PHP Loader: ${nativePhpLoader()?.let { fileInfo(it) } ?: "缺失"}")
-        sb.append("\n  原生 JVM 启动器: ${FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)?.let { fileInfo(it) } ?: "缺失"}")
-        val first = cmd.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() }
-        if (first != null) {
-            sb.append("\n  命令 $first 可用: ${isCommandInstalled(first)}")
-            val binInNative = File(nativeRuntimeDir, "bin/$first")
-            if (binInNative.exists()) sb.append("\n  native-runtime/bin/$first: ${fileInfo(binInNative)}")
-        }
-        val jvmDirs = File(nativeRuntimeDir, "lib/jvm").listFiles()?.filter { it.isDirectory }.orEmpty()
-        sb.append("\n  已装 Termux JDK: ${if (jvmDirs.isEmpty()) "无" else jvmDirs.joinToString { it.name }}")
-        return sb.toString()
-    }
-
-    private fun fileInfo(f: File): String {
-        if (!f.exists()) return "不存在"
-        val isLink = try { java.nio.file.Files.isSymbolicLink(f.toPath()) } catch (_: Exception) { false }
-        val target = if (isLink) {
-            " → " + (try { java.nio.file.Files.readSymbolicLink(f.toPath()).toString() } catch (_: Exception) { "?" })
-        } else ""
-        val exec = if (f.canExecute()) "可执行" else "无exec位"
-        var shebang = ""
-        // 跟随符号链接读取目标脚本首行（链接目标也是脚本时同样展示 shebang，便于定位解释器问题）
-        if (f.isFile) {
-            try {
-                val head = f.bufferedReader().use { it.readLine() }?.take(120) ?: ""
-                if (head.startsWith("#!")) shebang = " | shebang: $head"
-            } catch (_: Exception) {}
-        }
-        val type = if (isLink) "符号链接" else if (f.isDirectory) "目录" else "文件"
-        return "$type$target $exec$shebang"
-    }
+    fun diagnoseCommand(cmd: String): String = diagnostics.diagnoseCommand(cmd)
 
     fun execStream(tag: String, vararg command: String, env: Map<String, String> = emptyMap()): Process =
         executor.execStream(tag, *command, env = env)
@@ -3698,113 +3005,7 @@ class TermuxRuntime(context: Context) {
      * @param serverDir 目标服务端目录；为 null 时退化为「任意 MC java」匹配，
      *   调用方应尽量传真实目录，见下方的保守匹配说明。
      */
-    private fun killOrphanMcProcess(serverDir: File?) {
-        try {
-            val target = serverDir?.absolutePath
-            val trackedPid = synchronized(mcProcessLock) { if (mcProcess?.isAlive == true) mcPid else null }
-            // 托管进程自身的 pid 可能取不到（Android 上 Process.pid() 未必可用），
-            // 此时退回用 findServerPid 反查，避免漏保护。
-            val protectedPids: Set<Int> = if (trackedPid != null) {
-                descendantPids(trackedPid) + trackedPid
-            } else {
-                emptySet()
-            }
-            File("/proc").listFiles()?.forEach { f ->
-                val name = f.name
-                if (name.isEmpty() || !name.all { it.isDigit() }) return@forEach
-                val pid = name.toIntOrNull() ?: return@forEach
-                // 本进程托管的服务端及其后代不是孤儿，任何情况下都不动它。
-                if (pid in protectedPids) return@forEach
-                if (pid == android.os.Process.myPid()) return@forEach
-                val cmdline = try {
-                    File(f, "cmdline").readText().replace('\u0000', ' ')
-                } catch (_: Exception) { return@forEach }
-                val isJavaMc = cmdline.contains("java") && if (target != null) {
-                    matchesManagedServer(cmdline, target)
-                } else {
-                    cmdline.contains(".jar") && cmdline.contains("nogui")
-                }
-                // BDS 的 argv 只有 `./bedrock_server`，路径不在 cmdline 里，
-                // 只能靠工作目录（/proc/<pid>/cwd）判断归属。不补这一条的话，
-                // 包装 shell 意外退出后残留的 BDS 永远清不掉，端口一直被占。
-                val isBds = target != null &&
-                    cmdline.contains(com.mineserve.mobile.server.BdsSupport.ENTRY_NAME) &&
-                    runCatching { File(f, "cwd").canonicalPath == target }.getOrDefault(false)
-                val isMc = isJavaMc || isBds
-                // 兜底护栏：调用方没给目标目录、但此刻确实有一个服务端在跑时，
-                // 只清「不属于当前服务端」的进程是无法判定的 —— `.jar && nogui`
-                // 匹配不出归属。这种情形下宁可不杀：多实例场景里那些 java 很可能是
-                // 另一个正常服务端，误杀等于无故停服。真正的孤儿会在下次
-                // 带 serverDir 的启动/停止路径上被正确清理。
-                val ambiguousWhenRunning = target == null &&
-                    synchronized(mcProcessLock) { mcProcess?.isAlive == true }
-                if (isMc && !ambiguousWhenRunning) {
-                    Log.w(TAG, "killOrphanMcProcess: killing orphan pid=$pid (${cmdline.take(140)})")
-                    emitLog("[startMc] 清理残留服务器进程 pid=$pid")
-                    runCatching { android.os.Process.killProcess(pid) }
-                    // 等待进程退出
-                    runCatching {
-                        val deadline = System.currentTimeMillis() + 3000
-                        while (System.currentTimeMillis() < deadline) {
-                            if (!File("/proc/$pid").exists()) break
-                            Thread.sleep(100)
-                        }
-                    }
-                } else if (isMc) {
-                    Log.i(TAG, "killOrphanMcProcess: 服务端运行中且未指定目标目录，跳过 pid=$pid 以免误杀")
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "killOrphanMcProcess: ${e.message}")
-        }
-    }
-
-    /**
-     * 判断一条 `/proc/<pid>/cmdline` 是否属于**指定的**那个服务端目录。
-     *
-     * 提到顶层是为了能被单测直接锁住：这段匹配逻辑决定「孤儿进程清不清得掉」
-     * 与「会不会误杀别人的服务端」，但它的输入只有一个字符串，
-     * 放在私有方法里就只能靠设备实测，出错代价又极高。
-     *
-     * ## 为什么必须同时接受两种路径
-     *
-     * PRoot 会改写路径：容器里的 java 通过 `--bind=<宿主 serverDir>:/srv/mineserve`
-     * 看到的是**来宾路径**，而 Linux 的 `/proc/<pid>/cmdline` 记录的是进程收到的
-     * 原始 argv。两种形态都真实存在，只认其中一种就会出现：
-     * - 只认宿主路径 → 容器里的孤儿匹配不到，残留 `world/session.lock`，
-     *   下次启动直接报 `already locked`；
-     * - 只认来宾路径 → 宿主链路的残留清不掉。
-     *
-     * 注意 `/srv/mineserve` 是全局固定挂载点，**不区分**具体是哪个服务端；
-     * 因此调用方在给出 `serverDir` 时，本判断只用于「是不是某个来宾服务端」，
-     * 跨实例的精确归属仍依赖 `mcServerDir` 与进程树排除。
-     */
-    /**
-     * 取某个 pid 的全部后代 pid（不含自身）。
-     *
-     * 用于把「托管的 wrapper + 它启动的 java」当成一个整体保护起来。
-     * 深度上限 32 与 [findServerPid] 的遍历保持一致，避免 procfs 环路导致死循环。
-     */
-    private fun descendantPids(rootPid: Int): Set<Int> = runCatching {
-        val parents = File("/proc").listFiles().orEmpty().mapNotNull { dir ->
-            val pid = dir.name.toIntOrNull() ?: return@mapNotNull null
-            val raw = File(dir, "stat").takeIf { it.isFile }?.readText() ?: return@mapNotNull null
-            val close = raw.lastIndexOf(')')
-            if (close <= 0) return@mapNotNull null
-            val parent = raw.substring(close + 1).trim().split(Regex("\\s+")).getOrNull(1)
-                ?.toIntOrNull() ?: return@mapNotNull null
-            pid to parent
-        }.toMap()
-        val result = mutableSetOf<Int>()
-        var frontier = setOf(rootPid)
-        repeat(32) {
-            val next = parents.filterValues { it in frontier }.keys - result - rootPid
-            if (next.isEmpty()) return@repeat
-            result.addAll(next)
-            frontier = next
-        }
-        result
-    }.getOrDefault(emptySet())
+    private fun killOrphanMcProcess(serverDir: File?) = diagnostics.killOrphanMcProcess(serverDir)
 
     /**
      * 在 PRoot 容器里启动服务端（通用实现）。
@@ -4229,61 +3430,8 @@ class TermuxRuntime(context: Context) {
      * 读不到时（厂商裁剪 logd / 被策略禁止）不报错，只留一行「未采集到」，
      * 这样报告里能区分「没崩出信息」和「我们没抓到」。
      */
-    private fun captureNativeAbortIfNeeded(pid: Int, exitCode: Int) {
-        if (exitCode !in NATIVE_ABORT_EXIT_CODES) return
-        if (pid <= 0) {
-            // pid 探针没读到（极早期就 abort，stdout 还没写出来）：
-            // 留一条明确记录，免得以后把「系统禁止读日志」和「没拿到 pid」混为一谈。
-            lastNativeAbortDiagnostics =
-                "--- native abort 诊断 (exit=$exitCode, SIG${exitCode - 128}) ---\n" +
-                    "(未获取到 java 进程 pid：进程在写出 pid 探针前就已退出，无法按 pid 抓取 logcat)"
-            return
-        }
-        val dump = runCatching { readLogcatForPid(pid) }.getOrDefault("")
-        val block = buildString {
-            appendLine("--- native abort 诊断 (pid=$pid, exit=$exitCode, SIG${exitCode - 128}) ---")
-            if (dump.isBlank()) {
-                appendLine("(未采集到 logcat 输出：系统可能禁止本应用读取日志，或该进程尚未产生日志条目)")
-            } else {
-                append(dump)
-            }
-        }
-        lastNativeAbortDiagnostics = block
-        Log.w(TAG, block)
-        // 同时进控制台/应用日志：报告生成是异步的，多一条通道就多一次留证机会
-        emitLog("[crash] exit=$exitCode 属 native 信号退出，已抓取 abort 诊断（见崩溃报告）")
-    }
-
-    /**
-     * 读取指定 pid 的 logcat 尾部并只保留与 abort/崩溃相关的行。
-     *
-     * 为什么不用 `logcat -b crash`：部分 ROM 上 crash buffer 为空或不可读，
-     * 主缓冲区反而一直有；这里用主缓冲区 + `--pid` 更稳，代价是需要自己过滤。
-     */
-    private fun readLogcatForPid(pid: Int): String {
-        val proc = try {
-            ProcessBuilder(
-                "/system/bin/logcat", "-d", "-v", "threadtime", "--pid", pid.toString(), "-t", "600"
-            ).redirectErrorStream(true).start()
-        } catch (e: Exception) {
-            Log.w(TAG, "启动 logcat 失败: ${e.message}")
-            return ""
-        }
-        val raw = runCatching {
-            proc.inputStream.bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-        // 不要无限等：`-d` 正常会立刻退出，卡住就杀掉并放弃这次采集
-        val finished = runCatching { proc.waitFor(3, TimeUnit.SECONDS) }.getOrDefault(false)
-        if (!finished) runCatching { proc.destroyForcibly() }
-
-        val lines = raw.lines().filter { it.isNotBlank() }
-        if (lines.isEmpty()) return ""
-        val kept = lines.filter { line -> NATIVE_ABORT_MARKERS.any { line.contains(it, ignoreCase = true) } }
-        // 一个都没命中并不代表没价值：JVM 有时只打一行 `Check failed:` 变体。
-        // 这种情况下带回尾部若干行，总比空着好（分析端仍有关键词规则兜底）。
-        val chosen = if (kept.isNotEmpty()) kept else lines.takeLast(ABORT_TAIL_FALLBACK_LINES)
-        return chosen.take(ABORT_MAX_LINES).joinToString("\n")
-    }
+    private fun captureNativeAbortIfNeeded(pid: Int, exitCode: Int) =
+        diagnostics.captureNativeAbortIfNeeded(pid, exitCode)
 
     /**
      * 用 PocketMine 专用 PHP 运行 PocketMine-MP（PHP 为 Android 原生构建，
@@ -5168,7 +4316,7 @@ class TermuxRuntime(context: Context) {
     private fun trackMcProcess(process: Process, serverDir: File) {
         synchronized(mcProcessLock) {
             mcProcess = process
-            mcPid = processPid(process) ?: findMcChildPid()
+            mcPid = diagnostics.resolveProcessRootPid(process)
             mcServerPid = null
             mcServerDir = serverDir
             mcStdin = process.outputStream
@@ -5246,338 +4394,11 @@ class TermuxRuntime(context: Context) {
      * 常规权限即可读取（app 自有子进程），兼容性好。
      * @return MB 值；服务进程未创建或读取失败时返回 0
      */
-    fun mcProcessMemoryMb(): Long {
-        return try {
-            // 启动器/安装器也可能是 Java 进程，不能在 MC 尚未创建时全局兜底扫描。
-            if (mcProcess?.isAlive != true) return 0L
-            processStat(mcProcess)?.let { stat ->
-                val rssKb = procVmRssKb(statPid(stat))
-                if (rssKb > 0L) return rssKb / 1024
-                // /proc/<pid>/status 不可读时回退到 RSS 页数；页大小用系统值而非固定 4096。
-                val rssPages = stat.getOrNull(21)?.toLongOrNull() ?: 0L
-                if (rssPages > 0) {
-                    val pageBytes = systemPageBytes()
-                    return rssPages * pageBytes / (1024 * 1024)
-                }
-            }
-            0L
-        } catch (e: Exception) {
-            0L
-        }
-    }
+    fun mcProcessMemoryMb(): Long = diagnostics.mcProcessMemoryMb()
 
-    /** 进程 CPU 使用率（%）：读取 MC Java 进程自身 utime+stime 增量，按可用核心数归一化到 0..100。
-     *  服务器未运行或基线不可用返回 null。 */
-    fun mcProcessCpuPercent(): Int? {
-        val running = mcProcess?.isAlive == true
-        if (!running) {
-            // 进程已停止：把基线一并清空，避免下次启动复用陈旧基线算出离谱数字。
-            cpuBaselinePid = null
-            cpuBaselineAtElapsedMs = 0L
-            cpuBaselineJiffies = 0L
-            return null
-        }
-        return try {
-            val stat = processStat(mcProcess) ?: return null
-            val pid = statPid(stat)
-            val jiffies = (stat.getOrNull(11)?.toLongOrNull() ?: 0L) +
-                (stat.getOrNull(12)?.toLongOrNull() ?: 0L)
-            val now = android.os.SystemClock.elapsedRealtime()
-            val baselinePid = cpuBaselinePid
-            /*
-             * 判定是否需要重新建立基线。
-             *
-             * 注意这里**不能**用 `cpuBaselineJiffies <= 0L` 作为「基线缺失」的条件：
-             * 进程刚启动时 utime+stime 真的可能是 0，把 0 当成「没基线」会让
-             * 每次采样都重置基线、永远算不出读数（实测症状：CPU 一直显示 0%）。
-             * 改为用 cpuBaselineAtElapsedMs 判断「是否曾建立过基线」。
-             */
-            if (baselinePid != pid || cpuBaselineAtElapsedMs <= 0L) {
-                cpuBaselinePid = pid
-                cpuBaselineJiffies = jiffies
-                cpuBaselineAtElapsedMs = now
-                return null
-            }
-            val deltaJiffies = jiffies - cpuBaselineJiffies
-            val deltaMs = now - cpuBaselineAtElapsedMs
-            val percent = McProcessCpuMath.percent(
-                jiffiesNow = jiffies,
-                jiffiesPrev = cpuBaselineJiffies,
-                elapsedMs = deltaMs,
-                tickHertz = clockTicksPerSecond(),
-                cores = availableProcessorCount()
-            )
-            // 计数器回退或采样间隔无效时保留旧基线，等下一窗口恢复。
-            if (percent == null && deltaJiffies >= 0L && deltaMs > 0L) {
-                cpuBaselinePid = pid
-                cpuBaselineJiffies = jiffies
-                cpuBaselineAtElapsedMs = now
-            }
-            if (percent != null) {
-                cpuBaselinePid = pid
-                cpuBaselineJiffies = jiffies
-                cpuBaselineAtElapsedMs = now
-            }
-            percent
-        } catch (e: Exception) {
-            null
-        }
-    }
+    fun mcProcessCpuPercent(): Int? = diagnostics.mcProcessCpuPercent()
 
-    /**
-     * 整机 CPU 总使用率（%），0..100。
-     *
-     * ## 数据源优先级（2026-10 修正：主次曾经颠倒）
-     * 1. **procfs 增量**（主）：读 `/proc/stat` 首行 `cpu` 的累计计数，
-     *    与上一次采样做差算「非空闲增量 / 总增量」。这是与系统工具同源的口径，
-     *    反映的是**真实调度结果**。
-     * 2. **cpufreq 频率比**（回退）：仅在 /proc/stat 不可用（部分内核/沙箱不暴露）
-     *    或首次采样尚无基线时使用。它读的是调频器**请求**的频率，与真实占用率只是
-     *    相关而非等价：schedutil/boost 会让空闲时也维持高频率、`cpuinfo_max_freq`
-     *    在很多设备上是 boost 上限、big.LITTLE 各核区间不同却被朴素平均——
-     *    因此只能当作粗略代理，**不作为主数据源**。
-     *
-     * `/proc/stat` 首次调用只建立基线并返回 null（没有可比较的前值），
-     * 此时会落到 cpufreq 先给一个粗略值，下一次采样起即由主路径接管。
-     * 两条路径都拿不到值时返回 null，UI 显示 `--`。
-     *
-     * **不按核心数归一化** —— 整机口径本身就是 0..100（见 [DeviceCpuMath]）。
-     * 与 [mcProcessCpuPercent] 不同：这里不关心服务端是否运行，未运行时也照常给出整机读数。
-     */
-    fun deviceCpuPercent(): Int? {
-        // 主路径：/proc/stat 两次采样增量（与系统工具同源，反映真实调度结果）。
-        runCatching { deviceCpuPercentFromProcStat() }.getOrNull()?.let { return it }
-        // 回退路径：cpufreq 频率比，仅在无 /proc/stat 基线或读不到时提供一个粗略值。
-        return runCatching { deviceCpuPercentFromFreqs() }.getOrNull()
-    }
-
-    /**
-     * 用各 CPU 核心的 cpufreq 频率比估算整机使用率（**回退路径**，非主数据源）。
-     *
-     * 只读 sysfs（不涉及 procfs 权限），用于 /proc/stat 不可用或尚无基线时给一个粗略值。
-     * 准确性有限：读的是调频器请求的频率而非真实占用（详见 [deviceCpuPercent] 注释）。
-     * 读不到任何核心时返回 null。
-     * 结果按 1 秒缓存：sysfs 是小文件但核心多、调用频繁时没必要每次都遍历，
-     * 采样周期本身是 15s 级，1s 缓存完全够用且能挡住同一帧内的重复读取。
-     */
-    private fun deviceCpuPercentFromFreqs(): Int? {
-        val now = android.os.SystemClock.elapsedRealtime()
-        val cached = cachedFreqCpuPercent
-        if (cached != null && now - cachedFreqCpuAtMs < FREQ_CPU_CACHE_MS) return cached
-        val cpuBase = File("/sys/devices/system/cpu")
-        val coreDirs = cpuBase.listFiles { f ->
-            f.isDirectory && f.name.startsWith("cpu") &&
-                f.name.length > 3 && f.name.substring(3).all { it.isDigit() }
-        } ?: return null
-        if (coreDirs.isEmpty()) return null
-        val freqs = coreDirs.mapNotNull { dir ->
-            val freqDir = File(dir, "cpufreq")
-            val cur = readLongFromFile(File(freqDir, "scaling_cur_freq"))
-            val min = readLongFromFile(File(freqDir, "cpuinfo_min_freq"))
-            val max = readLongFromFile(File(freqDir, "cpuinfo_max_freq"))
-            // 任一节点缺失（readLongFromFile 返回 -1）就跳过该核。
-            if (cur < 0L || min < 0L || max < 0L) null
-            else DeviceCpuMath.CoreFreq(curKhz = cur, minKhz = min, maxKhz = max)
-        }
-        val percent = DeviceCpuMath.percentFromFreqs(freqs) ?: return null
-        cachedFreqCpuPercent = percent
-        cachedFreqCpuAtMs = now
-        return percent
-    }
-
-    /** 读 sysfs 中的整型数值；文件不存在或读取失败返回 -1。 */
-    private fun readLongFromFile(file: File): Long = try {
-        if (!file.isFile) -1L
-        else file.bufferedReader().use { it.readLine()?.trim()?.toLongOrNull() } ?: -1L
-    } catch (e: Exception) {
-        -1L
-    }
-
-    /** cpufreq 读数的复用窗口：采样周期是 15s 级，1s 内没必要重复遍历 sysfs。 */
-    private val FREQ_CPU_CACHE_MS = 1_000L
-
-    /**
-     * 用 `/proc/stat` 首行的累计计数增量估算整机使用率（cpufreq 不可用时的回退）。
-     *
-     * - 首次调用只建立基线返回 null。
-     * - 读取/解析失败返回 null，但**保留旧基线**，否则一次偶发失败会让下一次读数也被吞掉。
-     */
-    private fun deviceCpuPercentFromProcStat(): Int? {
-        val statFile = File("/proc/stat")
-        val firstLine: String? = if (statFile.isFile) statFile.bufferedReader().use { it.readLine() } else null
-        val sample: DeviceCpuMath.Sample? = firstLine?.let { DeviceCpuMath.parse(it) }
-        if (sample == null) {
-            return null
-        }
-        val prev = deviceCpuBaseline
-        deviceCpuBaseline = sample
-        return if (prev == null) null else DeviceCpuMath.percent(sample, prev)
-    }
-
-    private var cachedCoreCount: Int = 0
-
-    /** 进程可用的逻辑核心数（cpuset 限制内），至少为 1。 */
-    private fun availableProcessorCount(): Int {
-        if (cachedCoreCount <= 0) {
-            cachedCoreCount = runCatching {
-                Runtime.getRuntime().availableProcessors()
-            }.getOrDefault(1).coerceAtLeast(1)
-        }
-        return cachedCoreCount
-    }
-
-    private fun statPid(stat: List<String>): Int =
-        stat.getOrNull(0)?.toIntOrNull() ?: 0
-
-    /** /proc/<pid>/status 的 VmRSS（kB），避免 16K 页设备上页数×4096 算错内存。 */
-    private fun procVmRssKb(pid: Int): Long = runCatching {
-        if (pid <= 0) return@runCatching 0L
-        File("/proc/$pid/status").takeIf { it.isFile }?.readText()?.lineSequence()?.firstNotNullOfOrNull { line ->
-            line.trim().takeIf { it.startsWith("VmRSS:") }?.substringAfter("VmRSS:")
-                ?.substringBefore(" kB")?.trim()?.toLongOrNull()
-        } ?: 0L
-    }.getOrDefault(0L)
-
-    /** 系统页大小（字节），默认按常见 4096 兜底。 */
-    private fun systemPageBytes(): Long = runCatching {
-        android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
-    }.getOrDefault(4096L)
-
-    /** 系统时钟频率（HZ），进程 stat 的 utime/stime 以其为计数单位。 */
-    private fun clockTicksPerSecond(): Long = runCatching {
-        android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK)
-    }.getOrDefault(100L)
-
-    /** Read the launched Java process, which may be several layers below shell/proot. */
-    private fun processStat(process: Process?): List<String>? {
-        if (process?.isAlive != true) return null
-        return try {
-            val knownServerPid = mcServerPid
-            if (knownServerPid != null && File("/proc/$knownServerPid/stat").isFile) {
-                readProcStat(knownServerPid)
-            } else {
-                val rootPid = mcPid ?: processPid(process)?.also { mcPid = it }
-                    ?: findMcChildPid()?.also { mcPid = it }
-                if (rootPid == null) {
-                    null
-                } else {
-                    // Only measure the Java server descendant. The shell/PRoot wrapper
-                    // is not the server and must not be reported as server memory.
-                    val pid = findServerPid(rootPid)
-                    if (pid == null) null else {
-                        mcServerPid = pid
-                        readProcStat(pid)
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun readProcStat(pid: Int): List<String>? {
-        val stat = File("/proc/$pid/stat").readText()
-        val end = stat.lastIndexOf(')')
-        return if (end < 0) null else stat.substring(end + 1).trim().split(Regex("\\s+"))
-    }
-
-    private data class ProcEntry(val pid: Int, val parentPid: Int, val comm: String, val cmdline: String)
-
-    private fun processPid(process: Process): Int? {
-        if (process is PtyProcess) return process.pid
-        // Android 14+ (API 34+) 官方提供 Process.pid()；Android 9–13 无此方法，回退字段与 toString 解析。
-        runCatching {
-            (process.javaClass.getMethod("pid").invoke(process) as? Long)?.toInt()
-        }.getOrNull()?.let { if (it > 0) return it }
-        runCatching {
-            val field = process.javaClass.getDeclaredField("pid")
-            field.isAccessible = true
-            field.getInt(process)
-        }.getOrNull()?.let { if (it > 0) return it }
-        return Regex("""\bpid=(\d+)""").find(process.toString())?.groupValues?.getOrNull(1)?.toIntOrNull()
-    }
-
-    /** Finds the Java descendant instead of measuring the shell or proot wrapper. */
-    private fun findServerPid(rootPid: Int): Int? = runCatching {
-        val entries = File("/proc").listFiles().orEmpty().mapNotNull { dir ->
-            if (!dir.name.all(Char::isDigit)) return@mapNotNull null
-            // 每条 /proc 记录单独兜异常：进程随时可能退出，stat/cmdline 会在
-            // 读取途中消失（NoSuchFileException）。原先只要有一条读失败，
-            // 整个 runCatching 就返回 null —— 表现为内存恒为 0、CPU 空白，
-            // 而服务端其实跑得好好的，属于极难定位的显示回退。
-            val raw = try {
-                File(dir, "stat").takeIf { it.isFile }?.readText() ?: return@mapNotNull null
-            } catch (_: Exception) { return@mapNotNull null }
-            val open = raw.indexOf('(')
-            val close = raw.lastIndexOf(')')
-            if (open < 0 || close <= open) return@mapNotNull null
-            val fields = raw.substring(close + 1).trim().split(Regex("\\s+"))
-            val pid = dir.name.toIntOrNull() ?: return@mapNotNull null
-            val parent = fields.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
-            val cmdline = try {
-                File(dir, "cmdline").readText()
-            } catch (_: Exception) { return@mapNotNull null }
-            ProcEntry(pid, parent, raw.substring(open + 1, close), cmdline)
-        }
-        val byPid = entries.associateBy { it.pid }
-        fun isDescendant(pid: Int): Boolean {
-            var current = byPid[pid]?.parentPid
-            repeat(32) {
-                if (current == rootPid) return true
-                current = byPid[current]?.parentPid
-            }
-            return false
-        }
-        entries.filter { it.pid == rootPid || isDescendant(it.pid) }
-            // 不能只认 `java`：BDS 的进程是 `proot → box64 → bedrock_server`，
-            // 一个都不叫 java，于是内存恒为 0、CPU 空白（真机实测）。
-            .filter { entry ->
-                val base = entry.cmdline.substringBefore('\u0000').substringAfterLast('/')
-                entry.comm == "java" || base == "java" ||
-                    entry.comm == "bedrock_server" || base == "bedrock_server" ||
-                    entry.comm == "box64" || base == "box64"
-            }
-            // 多个后代时优先选「真正在跑服务端」的那个。
-            // 来宾链路下 cmdline 里是 `/srv/mineserve` 或 rootfs 内路径，
-            // 原先只匹配宿主 installer.rootDir 会让容器场景全部退化成等权，
-            // 从而可能选中 installer 那个短命进程而不是服务端。
-            .maxByOrNull { entry ->
-                val base = entry.cmdline.substringBefore('\u0000').substringAfterLast('/')
-                when {
-                    // 基岩版：bedrock_server 才是服务端，box64 只是它的转译器
-                    entry.comm == "bedrock_server" || base == "bedrock_server" -> 5
-                    entry.cmdline.contains(".jar") -> 4
-                    entry.comm == "box64" || base == "box64" -> 3
-                    entry.cmdline.contains(GUEST_SERVER_DIR) -> 2
-                    entry.cmdline.contains(installer.rootDir.absolutePath) -> 2
-                    else -> 1
-                }
-            }
-            ?.pid
-    }.getOrNull()
-
-    /** Android exposes our app's child relationship in procfs even though Process.pid() is absent. */
-    private fun findMcChildPid(): Int? = try {
-        val parentPid = android.os.Process.myPid().toString()
-        File("/proc").listFiles()?.firstNotNullOfOrNull { dir ->
-            if (!dir.name.all(Char::isDigit)) return@firstNotNullOfOrNull null
-            val stat = File(dir, "stat").takeIf { it.isFile }?.readText() ?: return@firstNotNullOfOrNull null
-            val end = stat.lastIndexOf(')').takeIf { it > 0 } ?: return@firstNotNullOfOrNull null
-            val fields = stat.substring(end + 1).trim().split(Regex("\\s+"))
-            if (fields.getOrNull(1) != parentPid) return@firstNotNullOfOrNull null
-            val cmdline = File(dir, "cmdline").takeIf { it.isFile }?.readText().orEmpty()
-            // 判据必须同时接受宿主 prefix 与来宾路径：PRoot 会改写 cmdline，
-            // 容器里的 java 既可能显示 rootfs 下的绝对路径，也可能显示
-            // `/srv/mineserve`，只认 installer.rootDir 会漏认（→ mcPid 为 null，
-            // 进而内存/CPU/TPS 全部取不到）。GUEST_SERVER_DIR 是 `/srv/mineserve`，
-            // 它不可能出现在非容器进程里，因此不会误认。
-            if (cmdline.contains(installer.rootDir.absolutePath) ||
-                cmdline.contains(GUEST_SERVER_DIR)
-            ) dir.name.toIntOrNull() else null
-        }
-    } catch (_: Exception) {
-        null
-    }
+    fun deviceCpuPercent(): Int? = diagnostics.deviceCpuPercent()
 
     /**
      * 探测 java 可执行文件路径。
@@ -5622,33 +4443,12 @@ class TermuxRuntime(context: Context) {
         private const val TAG = "TermuxRuntime"
 
         /**
-         * 视为「native 信号退出」的退出码（128 + 信号号）。
-         *
-         * 134=SIGABRT、135=SIGBUS、136=SIGFPE、139=SIGSEGV。
-         * 这几个码的共同点是**不会有 Java 异常栈**，证据只能来自 logcat 的 abort message。
-         */
-        private val NATIVE_ABORT_EXIT_CODES = setOf(134, 135, 136, 139)
-
-        /**
          * 启动命令开头的 pid 探针前缀：`echo MINEXA_PID=$$`。
          *
          * `exec` 会原地替换 shell，所以 shell 的 `$$` 就是最终 java 进程的 pid。
          * stdout 读到这一行时只回填 pid、不上屏（见 startMcImpl 的读循环）。
          */
         private const val MC_PID_PROBE_PREFIX = "MINEXA_PID="
-
-        /** logcat 行里与 native 崩溃相关的关键词（用于从 600 行里挑出有用部分）。 */
-        private val NATIVE_ABORT_MARKERS = listOf(
-            "Abort message", "Fatal signal", "signal 6", "signal 11", "SIGABRT", "SIGSEGV",
-            "backtrace", "Cmdline", "pid:", "Check failed", "JVM abort", "Fatal error",
-            "Pointer tag", "art     ", "libc    ", "DEBUG   "
-        )
-
-        /** 主缓冲区一条都没命中时保留的尾部行数（避免整段丢弃）。 */
-        private const val ABORT_TAIL_FALLBACK_LINES = 40
-
-        /** 最多带多少行进报告（防止一个 pid 刷屏把报告撑爆）。 */
-        private const val ABORT_MAX_LINES = 120
 
         /**
          * 宿主服务端目录在 PRoot 来宾里的挂载点。
@@ -5662,83 +4462,6 @@ class TermuxRuntime(context: Context) {
          * 任何一处写成别的字面量都会造成「孤儿进程匹配不到」这类静默问题。
          */
         const val GUEST_SERVER_DIR = "/srv/mineserve"
-
-        /**
-         * 用 JDK 自己生成 PKCS12 信任库的单文件源码（JEP 330，`java Foo.java` 直接运行）。
-         *
-         * 生成的库与 `$JAVA_HOME/lib/security/cacerts` 同源同编码（定长 DER），
-         * JDK 的 keytool/TrustManager 一定能读 —— 这是「App 写出的 PKCS12 是 BER 不定长、
-         * JDK 读成 0 条」的唯一根治办法。参数：<证书 PEM 目录> <输出文件>。
-         */
-        private const val REBUILD_TRUST_STORE_JAVA = """
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.security.KeyStore;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-
-public class RebuildTrustStore {
-    public static void main(String[] args) throws Exception {
-        char[] pass = "changeit".toCharArray();
-        // 必须是 JKS，不能是 PKCS12：JDK 默认读取 cacerts 时口令是 null，
-        // JKS 会跳过完整性校验照常读出条目，PKCS12 则静默得到 0 个条目。
-        KeyStore ks = KeyStore.getInstance("JKS");
-        ks.load(null, pass);
-        CertificateFactory cf = CertificateFactory.getInstance("X.509");
-        int n = 0;
-        DirectoryStream<Path> files = Files.newDirectoryStream(Paths.get(args[0]), "*.pem");
-        try {
-            for (Path p : files) {
-                try (InputStream in = Files.newInputStream(p)) {
-                    for (Certificate c : cf.generateCertificates(in)) {
-                        ks.setCertificateEntry("minexa-" + n, c);
-                        n++;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-        } finally {
-            files.close();
-        }
-        System.out.println("certificates=" + n);
-        if (n == 0) {
-            System.exit(2);
-        }
-        try (OutputStream os = Files.newOutputStream(Paths.get(args[1]))) {
-            ks.store(os, pass);
-        }
-        System.out.println("done");
-    }
-}
-"""
-
-        private const val VERIFY_TRUST_STORE_JAVA = """
-import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Paths;
-import java.security.KeyStore;
-
-public class VerifyTrustStore {
-    public static void main(String[] args) throws Exception {
-        String path = args[0];
-        char[] pass = args[1].toCharArray();
-        byte[] head = new byte[4];
-        try (InputStream in = Files.newInputStream(Paths.get(path))) {
-            in.read(head);
-        }
-        String type = ((head[0] & 0xFF) == 0xFE && (head[1] & 0xFF) == 0xED) ? "JKS" : "PKCS12";
-        KeyStore ks = KeyStore.getInstance(type);
-        try (InputStream in = Files.newInputStream(Paths.get(path))) {
-            ks.load(in, pass);
-        }
-        System.out.println("entries=" + ks.size());
-    }
-}
-"""
 
         /**
          * 按偏移增量读日志时最多回看的字节数。
