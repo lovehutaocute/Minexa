@@ -1,13 +1,9 @@
 package com.mineserve.mobile.runtime
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.util.Log
 import android.system.Os
-import android.system.OsConstants
 import com.mineserve.mobile.data.InstallStep
-import com.mineserve.mobile.data.MultiSourceDownload
-import com.mineserve.mobile.data.UbuntuImageSources
 import com.mineserve.mobile.data.JavaRuntime
 import com.mineserve.mobile.data.JavaVendor
 import com.mineserve.mobile.data.JavaVersion
@@ -15,16 +11,13 @@ import com.mineserve.mobile.data.JvmFlavor
 import com.mineserve.mobile.data.PhpVersion
 import com.mineserve.mobile.data.AptMirror
 import com.mineserve.mobile.data.DownloadMirror
-import com.mineserve.mobile.data.LegacyJava8Distro
 import com.mineserve.mobile.data.BdsContainerProfile
 import com.mineserve.mobile.data.BdsContainerDistro
 import com.mineserve.mobile.data.ProotDistro
 import com.mineserve.mobile.data.ProotContainerProfile
 import com.mineserve.mobile.data.isProotGuestRuntime
 import com.mineserve.mobile.data.ServerCore
-import com.mineserve.mobile.data.ServerStorage
 import com.mineserve.mobile.data.StepState
-import com.mineserve.mobile.data.StepStatus
 import com.mineserve.mobile.server.SessionLogReader
 import com.mineserve.mobile.ui.TerminalContainer
 import com.mineserve.mobile.ui.terminal.TerminalBuffer
@@ -35,16 +28,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.BufferedInputStream
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 
 /**
  * 原生运行时与多容器进程管理器（无 tmux，直接通过 ProcessBuilder/PTY 管理进程）：
@@ -72,18 +59,14 @@ class TermuxRuntime(context: Context) {
     /** 独立原生运行时根目录（脱离 Termux bootstrap，供纯 Kotlin APT 解包的 JDK/依赖库/字体配置使用）。 */
     internal val nativeRuntimeDir: File get() = paths.nativeRuntimeDir
 
-    /** 当前生效的 APT 镜像源（与配置同步，不依赖 Termux sources.list 是否存在）。 */
-    @Volatile
-    private var preferredAptMirror: AptMirror = AptMirror.Tuna
-
     private val executor = CommandExecutor(installer) { paths.bundledLibDir }
     private val logger = RuntimeSessionLogger(paths, executor)
     private val launchCommandBuilder = JvmLaunchCommandBuilder(paths, logger)
     private val mcProcessLock = Any()
-    private val trustStoreManager = TrustStoreManager(
+    private val trustStoreManager: TrustStoreManager = TrustStoreManager(
         paths = paths,
         logger = logger,
-        preferredAptMirrorProvider = { preferredAptMirror },
+        preferredAptMirrorProvider = { installerManager.preferredAptMirror },
         isReady = { isReady() },
         installedJavaVersions = { installedJavaVersions() },
         repairLegacyJava8TrustStore = { note, steps ->
@@ -121,6 +104,26 @@ class TermuxRuntime(context: Context) {
         mcServerPidProvider = { mcServerPid },
         setMcServerPid = { mcServerPid = it }
     )
+    private val prootManager: ProotContainerManager = ProotContainerManager(
+        paths = paths,
+        executor = executor,
+        logger = logger,
+        trustStoreManager = trustStoreManager,
+        diagnostics = diagnostics,
+        preferredAptMirrorProvider = { installerManager.preferredAptMirror },
+        isMcRunning = { isMcRunning() }
+    )
+    private val installerManager: JavaAndPhpInstaller = JavaAndPhpInstaller(
+        paths = paths,
+        termuxInstaller = termuxInstaller,
+        executor = executor,
+        logger = logger,
+        launchCommandBuilder = launchCommandBuilder,
+        trustStoreManager = trustStoreManager,
+        prootManager = prootManager,
+        isReady = { isReady() },
+        isMcRunning = { isMcRunning() }
+    )
 
     private fun bundledExec(name: String): File? = paths.bundledExec(name)
     private fun nativeProotBinary(): File? = paths.nativeProotBinary()
@@ -133,22 +136,7 @@ class TermuxRuntime(context: Context) {
     suspend fun installAptPackagesNative(
         packages: List<String>,
         onLog: (String) -> Unit = {}
-    ): TermuxAptClient.InstallResult {
-        val res = TermuxAptClient.installPackages(
-            rootPackages = packages,
-            targetDir = nativeRuntimeDir,
-            cacheDir = appContext.cacheDir,
-            preferredMirror = preferredAptMirror,
-            includeTur = packages.any { it.contains("11") },
-            excludedDeps = emptySet(),
-            onLog = {
-                emitLog(it)
-                onLog(it)
-            }
-        )
-        runCatching { ensureShellRcFile() }
-        return res
-    }
+    ): TermuxAptClient.InstallResult = installerManager.installAptPackagesNative(packages, onLog)
 
     /** 生成内置 `libmksh.so` (mksh) 启动配置文件，将 `java`/`proot`/`php`/`frpc` 映射到 `nativeLibraryDir`。 */
     fun ensureShellRcFile(
@@ -170,93 +158,36 @@ class TermuxRuntime(context: Context) {
      * 用的是同一个常量：两处若各写一份 focal，将来改了一处就会出现
      * 「归一后配置指向 A，实际启动找 B」这种服务端起不来的错位。
      */
-    private val legacyJava8Profile: ProotContainerProfile =
-        ProotContainerProfile(LegacyJava8Distro, JavaVersion.Java8)
+    private val legacyJava8Profile: ProotContainerProfile
+        get() = prootManager.legacyJava8Profile
 
-    /**
-     * 启动时用的当前发行版选择。
-     *
-     * 由 [McApplication] / ViewModel 在启动服务端前写入，与 `McConfig.prootDistro`
-     * 保持同步。之所以做成运行时的可变状态而不是每处都传参：
-     * [startMc] 的签名已被多处调用（MCP、桌面组件、定时任务、自动重启），
-     * 再加一个参数会让这些调用点全部改一遍，而它们本来就该跟随当前配置。
-     */
-    @Volatile
-    var selectedProotDistro: ProotDistro = ProotDistro.Default
+    var selectedProotDistro: ProotDistro
+        get() = prootManager.selectedProotDistro
+        set(value) { prootManager.selectedProotDistro = value }
 
-    /**
-     * 当前选用的 Java 来源。
-     *
-     * 与 [selectedProotDistro] 一样，是「当前配置」在运行时的投影，
-     * 供那些拿不到 `McConfig` 的路径（Forge 启动参数拼接、installer 分派）
-     * 判断该走来宾还是宿主链路。
-     */
-    @Volatile
-    var selectedProotVendor: JavaVendor = JavaVendor.Termux
+    var selectedProotVendor: JavaVendor
+        get() = prootManager.selectedProotVendor
+        set(value) { prootManager.selectedProotVendor = value }
 
-    /**
-     * 解析「本次启动要用的容器画像」。
-     *
-     * 用户选的发行版**不提供**所选 Java 版本时（例如发行版 focal、版本 Java 21），
-     * 直接抛出带解释的错误，而不是静默回退到另一个发行版 ——
-     * 静默回退会让「用户选的」和「实际跑的」变成两个东西，
-     * 而用户完全无从察觉，正是最难排查的那类问题。
-     */
-    private fun awaitProotProfile(version: JavaVersion): ProotContainerProfile {
-        val distro = selectedProotDistro
-        return distro.profileFor(version) ?: run {
-            val err = "${distro.displayName} 不提供 ${version.displayName}，" +
-                "可选：${distro.availableJavaVersions.joinToString { it.displayName }}。" +
-                "请在「依赖与环境管理」里改选发行版或 Java 版本。"
-            emitLog("[startMc] $err")
-            throw RuntimeException(err)
-        }
-    }
+    private fun awaitProotProfile(version: JavaVersion): ProotContainerProfile =
+        prootManager.awaitProotProfile(version)
 
-    /**
-     * 从 (来源, 版本) 解析出容器画像，供 installer / 命令执行等**不经过 startMc** 的路径使用。
-     *
-     * 与 [awaitProotProfile] 的区别：本方法显式接收来源，因此
-     * 「Termux + Java 8」这条历史组合会稳定解析到 focal，
-     * 而不会受当前 [selectedProotDistro] 影响（用户切发行版不该改变 Java 8 的行为）。
-     */
     fun resolveProotProfile(vendor: JavaVendor, version: JavaVersion): ProotContainerProfile =
-        if (vendor == JavaVendor.Proot) awaitProotProfile(version) else legacyJava8Profile
+        prootManager.resolveProotProfile(vendor, version)
 
-    /** 某个容器画像的 rootfs 是否已经解压出可用的 shell。 */
-    private fun containerRootfsReady(profile: ProotContainerProfile): Boolean =
-        hasUsableUbuntuShell(profile.rootfsDir(installer.rootDir))
-
-    /** 该画像的 rootfs 根目录。 */
     private fun containerRootfs(profile: ProotContainerProfile): File =
-        profile.rootfsDir(installer.rootDir)
+        prootManager.containerRootfs(profile)
 
-    /**
-     * 指定容器画像里的 Java 是否**装好且可用**。
-     *
-     * 判定三件事同时成立：就绪标记存在、来宾 `java` 可执行、`libjvm.so` 存在。
-     * 只看标记是不够的——rootfs 可能被清理、apt 事务可能中断在半途，
-     * 而标记还在，于是界面显示「已安装」，点启动才发现根本找不到 java。
-     *
-     * 两个候选路径是必要的：Java 8 的 Ubuntu 包用的是老 layout（JRE 在 `jre/` 下），
-     * 11 及以上是新 layout。少写一条就会让其中一半版本被误判成未安装。
-     */
-    fun isContainerJavaReady(profile: ProotContainerProfile): Boolean {
-        val prefix = installer.rootDir
-        val rootfs = containerRootfs(profile)
-        if (!rootfs.isDirectory) return false
-        // 版本级标记优先；发行版级标记是兼容老安装的兜底（老版本 APK 只写它）。
-        // 两者都要求容器内实测 java / libjvm 存在，所以兜底不会把「装了别的版本」
-        // 误判成「这个版本已就绪」—— 同一 rootfs 装多个 JDK 是靠文件判定区分的。
-        if (!profile.versionMarker(prefix).isFile && !profile.readyMarker(prefix).isFile) return false
-        val hasJava = profile.guestJavaBinaryCandidates
-            .map { File(rootfs, it.removePrefix("/")) }
-            .any { it.isFile }
-        val hasJvmLibrary = profile.guestJvmLibraryCandidates
-            .map { File(rootfs, it.removePrefix("/")) }
-            .any { it.isFile }
-        return hasJava && hasJvmLibrary
-    }
+    private fun containerRootfsReady(profile: ProotContainerProfile): Boolean =
+        prootManager.containerRootfsReady(profile)
+
+    private fun guestJarPath(jarPath: String, serverDir: File): String =
+        prootManager.guestJarPath(jarPath, serverDir)
+
+    private fun nativeRuntimeLibDirs(): List<File> = paths.nativeRuntimeLibDirs()
+
+    fun isContainerJavaReady(profile: ProotContainerProfile): Boolean =
+        prootManager.isContainerJavaReady(profile)
 
     /** MC 服务器进程（null 表示未启动） */
     @Volatile
@@ -671,307 +602,33 @@ class TermuxRuntime(context: Context) {
      * 关键：如果 $PREFIX/bin/java 是旧的 cp 复制的二进制（非 wrapper 脚本），
      * 需要删除并用 wrapper 脚本替换，否则会因 libjli.so 缺失而启动失败。
      */
-    fun ensureJavaReady(): String? {
-        val prefix = installer.rootDir.absolutePath
-        val binJava = File(prefix, "bin/java")
+    fun ensureJavaReady(): String? = installerManager.ensureJavaReady()
 
-        // 1. 检查是否已存在 wrapper 脚本
-        if (binJava.exists() && binJava.canExecute()) {
-            val isWrapper = try {
-                FileInputStream(binJava).use { fis ->
-                    val header = ByteArray(14)
-                    val read = fis.read(header)
-                    read >= 14 && String(header, Charsets.US_ASCII).startsWith("#!/system/bin/sh")
-                }
-            } catch (e: Exception) { false }
-            if (isWrapper) {
-                return binJava.absolutePath
-            }
-            // 旧版本 cp 复制的二进制，需替换为 wrapper 脚本
-            Log.i(TAG, "ensureJavaReady: $prefix/bin/java is old binary, replacing with wrapper")
-            binJava.delete()
-        }
-
-        // 2. 创建 wrapper 脚本
-        fixJavaSymlinks()
-
-        // 3. 修复后再次检查
-        if (binJava.exists() && binJava.canExecute()) {
-            return binJava.absolutePath
-        }
-
-        // 4. 探测实际路径
-        val resolved = resolveJavaPath(prefix)
-        return if (resolved != "java") resolved else null
-    }
-
-    /**
-     * 指定来源下某版本是否已装好。
-     *
-     * 两套 JDK 的落点完全不同：Termux 侧在 `$PREFIX/lib/jvm/`（Java 8 还额外分到
-     * proot 来宾根文件系统），FCL 侧在 `filesDir/jvm-fcl/`。判定「装没装」也必须
-     * 按来源分开查，否则会出现「Termux 装了 Java 17 于是 FCL 的 Java 17 也显示已安装」
-     * 这种一眼看不出问题、点下去才报错的错位。
-     */
     fun isJavaInstalled(
         version: JavaVersion,
         vendor: JavaVendor = JavaVendor.Termux
-    ): Boolean = when (vendor) {
-        JavaVendor.Fcl -> fclJre.isInstalled(version)
-        JavaVendor.Termux -> if (version == JavaVersion.Java8) {
-            // 历史遗留：Termux 来源的 Java 8 一直跑在 focal 容器里。
-            java8UbuntuReady()
-        } else {
-            javaCandidates(version).any { dirPath ->
-                val jvmDir = File(dirPath)
-                FclLaunchSpecBuilder.findLibJli(jvmDir) != null ||
-                    (File(jvmDir, "bin/java").isFile && File(jvmDir, "lib/libjava.so").isFile)
-            }
-        }
-        // Proot 来源：**只要某个发行版里装好了这个版本**就算已安装。
-        //
-        // 这里刻意不接收 distro 参数：本方法回答的是「这个 (来源, 版本) 装没装」，
-        // 而界面上的分组列表也按 (来源, 版本) 展示 —— 同一个 Java 17 装在
-        // focal 还是 jammy 里，对用户而言都是「PRoot 的 Java 17 已装」。
-        // 「当前选中的发行版里是否装了这个版本」是另一个问题，
-        // 由 [isJavaReadyForDistro] 回答，启动校验走那条。
-        JavaVendor.Proot -> ProotDistro.entries.any { distro ->
-            distro.profileFor(version)?.let { isContainerJavaReady(it) } == true
-        }
-    }
+    ): Boolean = installerManager.isJavaInstalled(version, vendor)
 
-    /**
-     * 所选发行版里这个 Java 版本是否真的可用。
-     *
-     * 与 [isJavaInstalled] 的区别很关键：用户可能把 Java 17 装在 focal 里，
-     * 却把当前发行版选成了 jammy —— 此时「已安装」为真，但**这次启动会失败**。
-     * 启动前的校验必须用本方法，否则会出现「界面显示已安装，点启动报找不到 java」。
-     *
-     * @return 组合非法（该发行版不提供此版本）或未安装时为 false
-     */
     fun isJavaReadyForDistro(version: JavaVersion, distro: ProotDistro): Boolean =
-        distro.profileFor(version)?.let { isContainerJavaReady(it) } ?: false
+        prootManager.isJavaReadyForDistro(version, distro)
 
-    fun installedJavaVersions(): Set<JavaVersion> =
-        JavaVersion.values().filter { isJavaInstalled(it, JavaVendor.Termux) }.toSet()
+    fun installedJavaVersions(): Set<JavaVersion> = installerManager.installedJavaVersions()
 
     /** 已安装的运行环境（来源 + 版本），供「依赖与环境管理」两处分组列表共用。 */
-    fun installedJavaRuntimes(): Set<JavaRuntime> =
-        JavaRuntime.all.filter { isJavaInstalled(it.version, it.vendor) }.toSet()
+    fun installedJavaRuntimes(): Set<JavaRuntime> = installerManager.installedJavaRuntimes()
 
-    /**
-     * 删除指定运行环境的文件。
-     *
-     * 各来源的落点完全不同，且**只删自己那一份**，不碰其他来源：
-     * - FCL：`filesDir/jvm-fcl/` 下的一棵子树
-     * - Proot：进容器 `apt purge` 掉**该版本**的 JDK，保留 rootfs 与其他版本
-     * - Termux Java 8：历史遗留的 focal 容器（与 Proot.Focal 是同一份文件）
-     * - Termux 其他版本：`$PREFIX/lib/jvm/<dir>`
-     *
-     * 返回是否有文件被删除。
-     *
-     * ## 为什么是 suspend
-     *
-     * PRoot 来源的删除要进容器跑 apt（秒级到十秒级），必须挂起执行。
-     * 其余来源都是本地文件操作，走同一条挂起签名即可 ——
-     * 为它们在调用侧分叉出两条路径，只会让「忘了加 running 守卫」这类漏洞更容易出现。
-     */
-    suspend fun deleteJava(version: JavaVersion, vendor: JavaVendor = JavaVendor.Termux): Boolean {
-        if (isMcRunning()) return false
-        if (vendor == JavaVendor.Fcl) return fclJre.delete(version)
+    suspend fun deleteJava(version: JavaVersion, vendor: JavaVendor = JavaVendor.Termux): Boolean =
+        installerManager.deleteJava(version, vendor)
 
-        // Proot 来源：**按版本**卸载，而不是删掉整个 rootfs。
-        //
-        // 一个 rootfs 里可以装多个 JDK（focal 有 8/11/17）。早先这里直接删 rootfs，
-        // 用户在界面上只点了「卸载 Java 17」，实际却把 Java 8 和 11 一起清掉了 ——
-        // 那是「删容器」的语义，不是「卸载这个运行环境」。现在改为 apt purge
-        // 单个包，容器与其余版本都保留。
-        if (vendor == JavaVendor.Proot) {
-            val profile = awaitProotProfile(version)
-            val ok = uninstallProotJava(profile)
-            // 只有容器内确认卸载干净了，才重新评估「这个发行版还剩哪些版本」。
-            // 若这是最后一个版本，rootfs 已无 JDK，标记留给用户主动删容器时清。
-            return ok
-        }
+    suspend fun uninstallProotJava(profile: ProotContainerProfile): Boolean =
+        prootManager.uninstallProotJava(profile)
 
-        // Termux 来源的 Java 8 与 Proot 来源的 focal 是**同一个** focal 容器，
-        // 因此删除逻辑也复用同一个 helper，只是入口来源不同。
-        // 单独写一份「删 rootfs + 删标记」很容易漏掉其中一项，
-        // 留下「标记还在但 rootfs 没了」这种自相矛盾的状态。
-        if (version == JavaVersion.Java8) {
-            val removed = deleteProotContainer(ProotDistro.Focal)
-            if (removed && installedJavaVersions().isEmpty()) {
-                File(installer.rootDir, "bin/java").delete()
-            }
-            return removed
-        }
+    fun deleteProotContainer(distro: ProotDistro): Boolean =
+        prootManager.deleteProotContainer(distro)
 
-        val roots: List<File> = javaCandidates(version).map(::File)
-        var deleted = false
-        roots.forEach { root ->
-            if (root.exists()) deleted = root.deleteRecursively() || deleted
-        }
-        // 被删版本的 bin/java 包装器可能悬空：若无任何已安装版本则移除包装器
-        if (deleted && installedJavaVersions().isEmpty()) {
-            File(installer.rootDir, "bin/java").delete()
-        }
-        return deleted
-    }
+    fun prootContainerSizeBytes(distro: ProotDistro): Long =
+        prootManager.prootContainerSizeBytes(distro)
 
-    /**
-     * 在 **PRoot 来宾容器内** 用 apt 卸载**单个** JDK，保留 rootfs 与其他 Java 版本。
-     *
-     * （注：此路径经 `proot` 在 Ubuntu 容器内执行，不受宿主 W^X 与无 apt 改造影响，
-     * 仅用于容器链路；宿主侧 Termux JDK 安装/卸载走纯 Kotlin `TermuxAptClient`。）
-     *
-     * ## 为什么需要它
-     *
-     * 一个发行版 rootfs 可以装多个 JDK（focal 支持 8/11/17）。早先「删除 Java 17」
-     * 的实现是直接把整个 rootfs 删掉 —— 用户的 Java 8、11 会**一起消失**，
-     * 而界面上他只点了 Java 17 那一个。现在改为进容器 apt remove，
-     * 只清掉目标版本。
-     *
-     * ## 用 `apt-get purge` 而不是 `autoremove`
-     *
-     * `purge` 会连配置文件一起删；`autoremove` 则会连带清掉「不再被依赖」的包，
-     * 在多版本共存时可能把别的 JDK 依赖的 `ca-certificates`、`fontconfig` 之类
-     * 一并拔掉，导致剩余版本在下次启动时才出问题。因此只 purge 目标包本身，
-     * 不做 autoremove。
-     *
-     * ## 为什么要 `-f install` 与 `dpkg --configure -a`
-     *
-     * 容器内的 apt 事务可能因为网络中断而停在半途（装机时常见）。
-     * 直接 purge 会在 dpkg 锁或未配置包上失败，先跑一遍恢复能让卸载更稳。
-     */
-    private fun containerJavaUninstallCommand(profile: ProotContainerProfile): String {
-        val pkg = profile.aptPackage
-        val packages = profile.relatedAptPackages.joinToString(" ")
-        // 校验用的候选路径必须非空。空列表会展开成 `if ; then`（空命令恒真），
-        // 于是「卸载后仍检测到 java」的判定会永远成立、每次卸载都报失败。
-        // 候选来自 ProotContainerProfile 的常量列表，正常不会为空；这里拦一道，
-        // 让将来改动该列表的人立刻看到原因，而不是面对一个诡异的必失败。
-        val binaryChecks = profile.guestJavaBinaryCandidates
-            .joinToString(" || ") { "test -x $it" }
-        check(binaryChecks.isNotBlank()) {
-            "guestJavaBinaryCandidates 为空，卸载校验会退化成恒真；请检查 ProotContainerProfile"
-        }
-        return """
-        echo "[proot] 正在恢复容器内未完成的软件包事务..."
-        if ! dpkg --configure -a || ! apt-get -o DPkg::Lock::Timeout=60 -f install -y; then
-          echo "[proot] dpkg 恢复失败，未继续卸载；请稍后重试"
-          exit 1
-        fi
-        echo "[proot] 正在卸载 $packages"
-        # 必须连 headless / jre-headless 一起 purge：只清 meta 包时它们仍是
-        # installed，且与 JDK 共享同一个 /usr/lib/jvm 目录 —— 接着 rm 这个目录
-        # 就会留下「dpkg 说装了、磁盘上没文件」的残状态，之后再装永远报「已是最新」。
-        # 刻意不做 autoremove：多版本共存时它可能拔掉其他 JDK 仍需要的公共依赖。
-        apt-get -o DPkg::Lock::Timeout=60 purge -y $packages || exit 1
-        # purge 之后才清目录：apt 不跟踪的残留（手动塞进去的东西）顺手带走。
-        rm -rf '${profile.javaHomeInGuest}'
-        # 校验：所有已知 layout 下都不能再有可执行的 java，否则这次卸载算失败
-        # （Java 8 的包把 JRE 放在 jre/bin/java，只查新 layout 会漏判）
-        if $binaryChecks; then
-          echo "[proot] $pkg 卸载后仍检测到 java，卸载未生效"
-          exit 1
-        fi
-        exit 0
-        """.trimIndent()
-    }
-
-    /**
-     * 卸载容器内的单个 JDK（保留 rootfs 与其他 Java 版本）。
-     *
-     * @return 卸载是否成功（`true` 也包含「本来就没装」的情况）
-     */
-    suspend fun uninstallProotJava(profile: ProotContainerProfile): Boolean = withContext(Dispatchers.IO) {
-        if (isMcRunning()) {
-            emitLog("[proot] 服务端正在运行，无法卸载 ${profile.displayName}")
-            return@withContext false
-        }
-        if (!isContainerJavaReady(profile)) {
-            // 本来就没装：视为已达成目标，不必进容器跑一次 apt。
-            emitLog("[proot] ${profile.displayName} 未安装，无需卸载")
-            return@withContext true
-        }
-        if (!prepareUbuntuRuntime(profile)) {
-            emitLog("[proot] ${profile.displayName} 容器无法启动，请先修复运行环境")
-            return@withContext false
-        }
-        emitLog("[proot] 正在 ${profile.displayName} 内卸载 ${profile.aptPackage}")
-        val code = runUbuntu(
-            containerJavaUninstallCommand(profile),
-            timeoutMs = 300_000,
-            profile = profile
-        )
-        if (code != 0) {
-            // 卸载失败时**不删除任何宿主文件**：容器内状态未知，
-            // 贸然删标记会让用户看到「未安装」但磁盘上还留着一份完整 JDK。
-            emitLog("[proot] ${profile.displayName} 卸载失败（exit=$code），容器状态未改动")
-            return@withContext false
-        }
-        emitLog("[proot] ${profile.displayName} 已卸载")
-        true
-    }
-
-    /**
-     * 删除整个 PRoot 容器（不论里面装了哪些 Java 版本）。
-     *
-     * 与 [deleteJava] 的 Proot 分支是同一件事，但入口不同：容器页给出的是
-     * 「删除这个容器」，而依赖页给的是「卸载这个运行环境」。两者都必须
-     * 确认服务端没在跑 —— 正在用的 rootfs 被删掉，服务端会以奇怪的方式崩。
-     *
-     * @return 是否有文件被删除
-     */
-    fun deleteProotContainer(distro: ProotDistro): Boolean {
-        if (isMcRunning()) return false
-        val template = distro.availableJavaVersions.firstOrNull() ?: return false
-        val profile = ProotContainerProfile(distro, template)
-        var removed = false
-        val rootfs = profile.rootfsDir(installer.rootDir)
-        if (rootfs.exists()) removed = rootfs.deleteRecursively() || removed
-        // 标记文件的存在与否不影响「删掉了没有」的语义，单独清掉即可。
-        // 版本级标记也要清：容器没了，留着它们会让诊断页显示「标记存在但 rootfs 缺失」。
-        profile.readyMarker(installer.rootDir).delete()
-        distro.availableJavaVersions.forEach { v ->
-            ProotContainerProfile(distro, v).versionMarker(installer.rootDir).delete()
-        }
-        // PRoot glue 文件（PROOT_TMP_DIR）也一并回收
-        profile.prootTmpDir(installer.rootDir).deleteRecursively()
-        // 该发行版的宿主 resolv.conf 与 rootfs 同生共死，否则会留下残骸
-        profile.hostResolvConf(installer.rootDir).delete()
-        return removed
-    }
-
-    /**
-     * 容器 rootfs 占用的磁盘字节数（供「删除以回收空间」的提示使用）。
-     *
-     * ⚠️ 这是**重量级 IO**：`walkTopDown()` 要递归遍历整个 Ubuntu rootfs
-     * （数万个文件），真机上足以造成明显掉帧。因此：
-     * - 绝不能在 Composable 里直接调用（旧代码在 EnvManagerScreen 里这么做了，
-     *   且 remember 的 key 含每次刷新都换新实例的 `installed`，
-     *   结果进页面/切发行版都会重扫 rootfs → 卡顿）；
-     * - 应通过 McViewModel 的异步入口在 IO 线程算完再回传。
-     *
-     * 保留本方法供后台线程与 MCP 工具同步调用。
-     */
-    fun prootContainerSizeBytes(distro: ProotDistro): Long {
-        val template = distro.availableJavaVersions.firstOrNull() ?: return 0L
-        val rootfs = ProotContainerProfile(distro, template).rootfsDir(installer.rootDir)
-        if (!rootfs.isDirectory) return 0L
-        return runCatching {
-            rootfs.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        }.getOrDefault(0L)
-    }
-
-    /**
-     * 某个容器的分层状态，用于诊断页展示「到底卡在哪一层」。
-     *
-     * 容器链路有四层，每层都可能单独出问题，而用户看到的只有一句
-     * 「已安装 / 未安装」。分层报告让「rootfs 没解压完」与
-     * 「rootfs 好了但这个 Java 没装上」区分开 —— 前者要重新下载，
-     * 后者只需重装一次 apt 包，代价差很多。
-     */
     data class ProotContainerState(
         /** rootfs 目录存在 */
         val rootfsPresent: Boolean,
@@ -985,18 +642,8 @@ class TermuxRuntime(context: Context) {
         val sizeBytes: Long
     )
 
-    fun prootContainerState(distro: ProotDistro): ProotContainerState {
-        val template = distro.availableJavaVersions.first()
-        val profile = ProotContainerProfile(distro, template)
-        val rootfs = profile.rootfsDir(installer.rootDir)
-        return ProotContainerState(
-            rootfsPresent = rootfs.isDirectory,
-            shellUsable = hasUsableUbuntuShell(rootfs),
-            readyMarkerPresent = profile.readyMarker(installer.rootDir).isFile,
-            installedVersions = distro.availableJavaVersions.filter { isJavaReadyForDistro(it, distro) },
-            sizeBytes = prootContainerSizeBytes(distro)
-        )
-    }
+    fun prootContainerState(distro: ProotDistro): ProotContainerState =
+        prootManager.prootContainerState(distro)
 
     // ── PocketMine-MP 专用 PHP 运行时 ─────────────────────────────
     //
@@ -1015,480 +662,47 @@ class TermuxRuntime(context: Context) {
 
     /** 指定 PHP 版本是否已就绪 */
     fun isPhpInstalled(version: PhpVersion = PhpVersion.Default): Boolean =
-        phpBinaryFor(version).let { it.isFile && (nativePhpLoader() != null || it.canExecute()) }
+        installerManager.isPhpInstalled(version)
 
-    /** 已安装的 PHP 版本集合（两处 UI 共用同一探测来源） */
-    fun installedPhpVersions(): Set<PhpVersion> =
-        PhpVersion.entries.filter { isPhpInstalled(it) }.toSet()
+    fun installedPhpVersions(): Set<PhpVersion> = installerManager.installedPhpVersions()
 
-    /**
-     * 下载并解压指定版本的 PHP 运行环境。
-     *
-     * 依次尝试多个 GitHub 镜像；成功后 chmod 755 并校验可执行位。
-     * 返回是否安装成功，失败原因通过 [onLog] 输出。
-     */
-    fun installPhp(version: PhpVersion = PhpVersion.Default, onLog: (String) -> Unit = {}): Boolean {
-        val target = phpBinaryFor(version)
-        if (isPhpInstalled(version)) return true
-        val runtimeDir = phpRuntimeDirFor(version).apply { mkdirs() }
-        onLog("[php] 正在下载 ${version.displayName} 运行环境（Android 原生构建，约 10MB）...")
-        val tarball = File(installer.rootDir, "tmp/php-${version.releaseTag}.tar.gz").apply { parentFile?.mkdirs() }
-        val url = "https://github.com/ItzxDwi/AndroidPHP/releases/download/${version.releaseTag}/${version.tarballAsset}"
-        // 只保留实测可用的反代（旧 mirror.ghproxy.com / github.moeyy.xyz 已失效，移除）；
-        // 最后一项空串即 GitHub 直连兜底。
-        val mirrors = listOf(
-            "https://ghfast.top/",
-            "https://gh-proxy.com/",
-            "https://cdn.gh-proxy.com/",
-            "https://ghproxy.net/",
-            ""
-        ).map { it + url }
-        // 期望摘要：上游用的是**滚动 tag**（`pm5-latest`），写死哈希会在上游发新版时直接失效、
-        // 把正常更新误判成篡改。所以从 GitHub API 现取该 asset 的官方 digest——
-        // api.github.com 与下面的镜像站是**不同主机**，镜像伪造不了它。
-        val expectedSha = RemoteArtifact.githubAssetSha256(
-            "ItzxDwi", "AndroidPHP", version.releaseTag, version.tarballAsset
-        )
-        if (expectedSha == null) {
-            onLog("[php] 提示：拿不到官方校验值，本次只接受 GitHub 直连来源")
-        }
-        var downloaded = false
-        for (mirror in mirrors) {
-            if (!downloadFile(mirror, tarball)) {
-                onLog("[php] 镜像下载失败，尝试下一个源...")
-                continue
-            }
-            // 这几个来源全是第三方反代，对内容不作任何承诺。
-            // 下载到的 tarball 会被直接解压、chmod 755、随后当作 PHP 解释器执行，
-            // 所以"够大就放行"是绝对不能接受的判据。
-            if (tarball.length() < 1_000_000L) {
-                onLog("[php] 来源内容过小，已丢弃")
-                tarball.delete()
-                continue
-            }
-            if (expectedSha != null) {
-                if (!RemoteArtifact.matches(tarball, expectedSha)) {
-                    onLog("[php] 校验失败（内容与官方不符），已丢弃该来源")
-                    tarball.delete()
-                    continue
-                }
-            } else {
-                // 拿不到官方摘要时，第三方反代的内容确实对不上账。但同网络下 github.com 直连
-                // 本来就可能不通（之前全部拒绝会让 PHP 在国内彻底装不上，报错还是误导性的
-                // 「请检查网络后重试」）。折中：反代来源必须额外通过**结构校验**——
-                // 它是 gzip、且包内确实含一个 php 可执行文件；只看大小是不够的。
-                // 伪造 byte-for-byte 相同结构的成本远高于改包的收益。
-                if (RemoteArtifact.isDirectGitHubSource(mirror)) {
-                    downloaded = true
-                    break
-                }
-                val problem = phpTarballProblem(tarball)
-                if (problem != null) {
-                    onLog("[php] 第三方来源内容不符合预期（$problem），已丢弃")
-                    tarball.delete()
-                    continue
-                }
-                onLog("[php] 无官方校验值可用，已按包结构校验放行第三方来源")
-                downloaded = true
-                break
-            }
-            downloaded = true
-            break
-        }
-        if (!downloaded) {
-            tarball.delete()
-            onLog("[php] ${version.displayName} 运行环境下载失败，请检查网络后重试")
-            return false
-        }
-        try {
-            extractTarGz(tarball, runtimeDir)
-        } catch (e: Exception) {
-            tarball.delete()
-            onLog("[php] 解压失败: ${e.message}")
-            return false
-        }
-        tarball.delete()
-        // targetSdk >= 29 下 libphploader.so 通过 mmap 映射运行，设 0444 只读以满足 W^X 安全策略；
-        // 无 loader 的旧环境保留 0755。
-        val phpMode = if (nativePhpLoader() != null) 0b100_100_100 else 0b111_101_101
-        File(runtimeDir, "php").let { if (it.isFile) runCatching { Os.chmod(it.absolutePath, phpMode) } }
-        val ok = isPhpInstalled(version)
-        onLog(
-            if (ok) "[php] ${version.displayName} 运行环境就绪"
-            else "[php] ${version.displayName} 运行环境不完整，请删除 ${version.runtimeDirName} 目录后重试"
-        )
-        return ok
-    }
+    fun installPhp(version: PhpVersion = PhpVersion.Default, onLog: (String) -> Unit = {}): Boolean =
+        installerManager.installPhp(version, onLog)
 
-    /**
-     * 第三方来源的 tarball 结构校验：返回 null 表示通过，否则返回问题描述。
-     *
-     * 只检查「它是我们期望形态的 PHP 运行环境」——是 gzip、里面有 php 可执行条目。
-     * 这挡不住字节级伪造，但能挡住最常见的失败形态：反代返回 HTML 错误页、
-     * 登录中转页、被截断的包（tar 提前结束）。
-     */
-    private fun phpTarballProblem(tarball: File): String? {
-        return try {
-            java.util.zip.GZIPInputStream(tarball.inputStream().buffered()).use { gzip ->
-                org.apache.commons.compress.archivers.tar.TarArchiveInputStream(gzip).use { tar ->
-                    var foundBinary = false
-                    var entries = 0
-                    while (true) {
-                        val entry = tar.nextTarEntry ?: break
-                        entries++
-                        if (entries > 4 && !foundBinary) return@use "包内前 $entries 个条目里没有 php 可执行文件"
-                        if (!entry.isDirectory && (entry.name == "php" || entry.name.endsWith("/php"))) {
-                            foundBinary = true
-                            break
-                        }
-                    }
-                    if (!foundBinary) "包内没有 php 可执行文件" else null
-                }
-            }
-        } catch (e: Exception) {
-            "无法作为 PHP 运行环境包解析（${e.message}）"
-        }
-    }
+    fun deletePhp(version: PhpVersion = PhpVersion.Default): Boolean =
+        installerManager.deletePhp(version)
 
-    /** 直接删除指定版本的 PHP 运行环境。返回是否有文件被删除。 */
-    fun deletePhp(version: PhpVersion = PhpVersion.Default): Boolean {
-        if (isMcRunning()) return false
-        val dir = phpRuntimeDirFor(version)
-        return if (dir.exists()) dir.deleteRecursively() else false
-    }
+    fun deleteDependencies(): Int = installerManager.deleteDependencies()
 
-    /** 下载文件到指定路径（跟随重定向），返回是否成功且文件大于 1KB */
-    private fun downloadFile(url: String, target: File): Boolean = runCatching {
-        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-        try {
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
-            if (conn.responseCode !in 200..299) return false
-            conn.inputStream.use { input ->
-                target.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
-            }
-        } finally {
-            conn.disconnect()
-        }
-        target.length() > 1024
-    }.getOrElse { false }
+    fun installedDependencySteps(): List<StepState> = installerManager.installedDependencySteps()
 
-    /** 解压 tar.gz 到目标目录（防目录逃逸） */
-    private fun extractTarGz(tarball: File, destDir: File) {
-        java.util.zip.GZIPInputStream(tarball.inputStream().buffered()).use { gzip ->
-            org.apache.commons.compress.archivers.tar.TarArchiveInputStream(gzip).use { tar ->
-                while (true) {
-                    val entry = tar.nextTarEntry ?: break
-                    val out = File(destDir, entry.name)
-                    if (!out.canonicalPath.startsWith(destDir.canonicalFile.path + File.separator) &&
-                        out.canonicalPath != destDir.canonicalFile.path
-                    ) continue
-                    if (entry.isDirectory) {
-                        out.mkdirs()
-                        continue
-                    }
-                    out.parentFile?.mkdirs()
-                    out.outputStream().use { output -> tar.copyTo(output, 64 * 1024) }
-                }
-            }
-        }
-    }
+    fun isDependencyInstalled(step: InstallStep): Boolean = installerManager.isDependencyInstalled(step)
 
-    /**
-     * 直接删除依赖文件（字体运行库 / frpc / proot）。返回删除的组件数。
-     *
-     * 字体这一项删的是 `fontconfig` 的配置文件与 `ttf-dejavu` 的字体本体 ——
-     * Forge/NeoForge 启动时要靠它渲染控制台与地图图标，缺了会崩在 AWT 初始化。
-     */
-    fun deleteDependencies(): Int {
-        val prefix = installer.rootDir
-        val targets = listOf(
-            listOf("etc/fonts/fonts.conf"),
-            listOf("share/fonts/TTF/DejaVuSans.ttf", "usr/share/fonts/TTF/DejaVuSans.ttf"),
-            listOf("var/lib/minexa-apt-installed.tsv")
-        )
-        var removed = 0
-        targets.forEach { paths ->
-            var hit = false
-            paths.forEach { rel ->
-                val f = File(prefix, rel)
-                if (f.exists() && f.delete()) hit = true
-                val nf = File(nativeRuntimeDir, rel)
-                if (nf.exists() && nf.delete()) hit = true
-            }
-            if (hit) removed++
-        }
-        return removed
-    }
+    fun isCommandInstalled(command: String): Boolean = installerManager.isCommandInstalled(command)
 
-    fun installedDependencySteps(): List<StepState> = InstallStep.values().map { step ->
-        StepState(step, if (isDependencyInstalled(step)) StepStatus.Done else StepStatus.Wait)
-    }
-
-    fun isDependencyInstalled(step: InstallStep): Boolean {
-        val prefix = installer.rootDir
-        fun hasExecutable(vararg paths: String) = paths.any { path ->
-            File(prefix, path).let { it.isFile && it.canExecute() }
-        }
-        fun hasFontFile(): Boolean = listOf(nativeRuntimeDir, prefix).any { root ->
-            listOf(
-                "share/fonts",
-                "usr/share/fonts",
-                "data/data/com.termux/files/usr/share/fonts"
-            ).any { rel ->
-                runCatching {
-                    File(root, rel).walkTopDown()
-                        .any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
-                }.getOrDefault(false)
-            }
-        }
-        return when (step) {
-            InstallStep.Jdk -> isJavaInstalled(JavaVersion.Java17)
-            InstallStep.Fonts -> nativeFontConfigFile().isFile && (hasFontFile() || File("/system/fonts").isDirectory)
-            InstallStep.Proot -> (nativeProotBinary() != null && nativeProotLoader() != null) ||
-                hasExecutable("bin/proot", "usr/bin/proot")
-        }
-    }
-
-    fun isCommandInstalled(command: String): Boolean {
-        val nativeMapped = when (command) {
-            "sh", "bash", "mksh" -> nativeShellBinary() ?: File("/system/bin/sh").takeIf { it.isFile }
-            "proot" -> nativeProotBinary()
-            "java" -> FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
-                ?.takeIf { installedJavaRuntimes().any { rt -> rt.vendor != JavaVendor.Proot } }
-            "php" -> nativePhpLoader()?.takeIf { isPhpInstalled() }
-            "frpc" -> bundledExec(NativeLibraryBundler.FRPC_LOADER_LIB)
-            else -> null
-        }
-        if (nativeMapped != null && nativeMapped.isFile && nativeMapped.canExecute()) return true
-        val prefix = installer.rootDir
-        return listOf(
-            File(nativeRuntimeDir, "bin/$command"),
-            File(prefix, "bin/$command"),
-            File(prefix, "usr/bin/$command"),
-            File(prefix, "data/data/com.termux/files/usr/bin/$command"),
-            File("/system/bin/$command")
-        ).any { it.isFile && it.canExecute() }
-    }
-
-    /**
-     * Read-only checks used by the dashboard diagnostic screen.
-     *
-     * FCL 来源只看它自己的落点：那套 JRE 是整包解压出来的完整运行时，不存在
-     * 「装了但是缺件」这种半成品状态（安装是「校验通过 → 原子改名」，要么整棵都在，
-     * 要么什么都没有），所以判定条件比 Termux 的 `isJavaComplete` 简单。
-     */
     fun javaRuntimeDiagnostic(
         version: JavaVersion,
         vendor: JavaVendor = JavaVendor.Termux
-    ): Pair<Boolean, String> = when (vendor) {
-        JavaVendor.Fcl -> {
-            val ready = fclJre.isInstalled(version)
-            // 括号不能省：Kotlin 的 infix `to` 右操作数只吃 rangeExpression，
-            // 直接写 `ready to if (...)` 是语法错误（if 是更高一层的 expression）。
-            ready to (
-                if (ready) "FCL ${version.displayName} runtime is executable"
-                else "FCL ${version.displayName} runtime is not installed"
-                )
-        }
-        JavaVendor.Termux -> when (version) {
-            JavaVersion.Java8 -> {
-                // 「Termux + Java 8」实质就是 focal 容器，与 Proot 来源走同一套判定。
-                val profile = legacyJava8Profile
-                val rootfsReady = hasUsableUbuntuShell(profile.rootfsDir(installer.rootDir))
-                val ready = isContainerJavaReady(profile)
-                when {
-                    ready -> true to "Ubuntu ARM64 container and openjdk-8-jdk are ready"
-                    !rootfsReady -> false to "Ubuntu ARM64 container shell is unavailable"
-                    else -> false to "openjdk-8-jdk is incomplete or has not passed verification"
-                }
-            }
-            else -> {
-                val ready = isJavaInstalled(version) && isJavaComplete(version)
-                ready to (if (ready) "${version.displayName} runtime is executable"
-                else "${version.displayName} runtime is missing or incomplete")
-            }
-        }
-        // PRoot 来源：这里刻意**不接收** distro 参数，因为诊断问的是
-        // 「PRoot 的某个 Java 版本有没有可用的实现」——只要任意一个发行版
-        // 提供且装好了，这条路就是通的。用户当前选中的发行版里到底装没装，
-        // 是启动校验关心的事，由 [isJavaReadyForDistro] 回答。
-        // 两者的区别很实际：Java 17 装在 focal、当前选 jammy 时，
-        // 诊断说「可用」没错（换个发行版就能跑），但启动必须拦下来。
-        JavaVendor.Proot -> {
-            val candidates = ProotDistro.entries.mapNotNull { it.profileFor(version) }
-            val readyProfile = candidates.firstOrNull { isContainerJavaReady(it) }
-            when {
-                candidates.isEmpty() -> false to
-                    "No PRoot distro provides ${version.displayName}"
-                readyProfile != null -> true to
-                    "${readyProfile.displayName} container has ${readyProfile.aptPackage} ready"
-                candidates.none { containerRootfsReady(it) } -> false to
-                    "${candidates.first().distro.displayName} container rootfs is unavailable"
-                else -> false to
-                    "${candidates.first().aptPackage} is incomplete or has not passed verification"
-            }
-        }
-    }
+    ): Pair<Boolean, String> = installerManager.javaRuntimeDiagnostic(version, vendor)
 
-    /**
-     * 某来源（含 Proot / Termux Java 8）的字体运行库是否就绪。
-     *
-     * 与 [fontRuntimeReady] 的区别是**接收 vendor 并自行分流**：
-     * 来宾链路进容器检查，宿主链路查宿主文件。
-     * 诊断页与任何「不知道当前是哪种链路」的调用方都应该用这个方法。
-     */
-    fun fontRuntimeDiagnostic(vendor: JavaVendor, version: JavaVersion): Boolean {
-        if (isProotGuestRuntime(vendor, version)) {
-            val profile = resolveProotProfile(vendor, version)
-            if (!hasUsableUbuntuShell(profile.rootfsDir(installer.rootDir))) return false
-            return runUbuntu(
-                "test -f /etc/fonts/fonts.conf && test -x /usr/bin/fc-cache",
-                15_000,
-                profile = profile
-            ) == 0
-        }
-        // FCL 的 JRE 是整包解压的完整运行时，字体随包附带，无 apt 补齐一说
-        if (vendor == JavaVendor.Fcl) return true
-        return fontRuntimeReady(version)
-    }
+    fun fontRuntimeDiagnostic(vendor: JavaVendor, version: JavaVersion): Boolean =
+        installerManager.fontRuntimeDiagnostic(vendor, version)
 
-    fun needsFontRuntime(core: ServerCore): Boolean = core == ServerCore.Forge || core == ServerCore.NeoForge
+    fun needsFontRuntime(core: ServerCore): Boolean = installerManager.needsFontRuntime(core)
 
-    /**
-     * 宿主侧字体运行库是否就绪。
-     *
-     * ⚠️ **只对宿主链路（Termux 非 Java 8）有意义。**
-     * 来宾容器链路的字体在容器内，必须用 `runUbuntu(...)` 进容器检查，
-     * 否则会拿宿主的 `etc/fonts/fonts.conf` 去回答来宾的问题 ——
-     * 容器缺字体时会误报「已就绪」，启动后 Fontconfig 才失败。
-     *
-     * 调用方若要判断「某来源（含 Proot）的字体是否就绪」，请用
-     * [autoRepairRuntime]（它已按 [isProotGuestRuntime] 分流），
-     * 或自行按 vendor 分支。这里保留 `require` 是为了挡住误用，
-     * 因为这种误用不会崩，只会静默给出错误答案。
-     */
-    private fun nativeRuntimeLibDirs(): List<File> = paths.nativeRuntimeLibDirs()
+    fun fontRuntimeReady(version: JavaVersion): Boolean = installerManager.fontRuntimeReady(version)
 
-    private fun nativeFontConfigFile(): File = paths.nativeFontConfigFile()
+    fun repairFontRuntime(): Boolean = installerManager.repairFontRuntime()
 
-    fun fontRuntimeReady(version: JavaVersion): Boolean {
-        require(!isProotGuestRuntime(JavaVendor.Termux, version)) {
-            "$version 走来宾容器链路，字体在容器内；请改用容器内的检查（见 autoRepairRuntime）"
-        }
-        return nativeFontConfigFile().isFile
-    }
+    suspend fun installFontsNative(onProgress: ((Int) -> Unit)? = null): Boolean =
+        installerManager.installFontsNative(onProgress)
 
-    fun repairFontRuntime(): Boolean {
-        val conf = runCatching { TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir) }.getOrNull()
-        val ready = conf?.isFile == true
-        emitLog(if (ready) "[repair] 原生字体配置已就绪 (${conf?.absolutePath})" else "[repair] 原生字体配置生成失败")
-        return ready
-    }
-
-    suspend fun installFontsNative(onProgress: ((Int) -> Unit)? = null): Boolean {
-        val res = TermuxAptClient.installPackages(
-            rootPackages = listOf("fontconfig", "ttf-dejavu"),
-            targetDir = nativeRuntimeDir,
-            cacheDir = appContext.cacheDir,
-            preferredMirror = preferredAptMirror,
-            includeTur = false,
-            excludedDeps = emptySet(),
-            onProgress = { pct -> onProgress?.invoke(pct) },
-            onLog = { emitLog(it) }
-        )
-        TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir)
-        return res.success
-    }
-
-    /**
-     * 安装指定来源的指定 Java 版本。
-     *
-     * [JavaVendor.Fcl] 走的是「下载 .ecpkg → 校验 → 解压到 filesDir/jvm-fcl/」，
-     * 与 apt 无关；[JavaVendor.Termux] 走原有的 apt / Ubuntu 容器路径。
-     * [onProgress] 取值 0–100，三种来源都有意义：
-     * - FCL：按下载字节数算。
-     * - PRoot：按阶段报（rootfs 下载解压 0–60、容器内 apt 安装 60–100）。
-     *   apt 本身不给细粒度进度，但整段是数分钟的长任务，进度圈不动会被当成卡死。
-     * - Termux 宿主：apt 同样无细粒度进度，只在开始/结束时回调。
-     */
     suspend fun installJava(
         version: JavaVersion,
         vendor: JavaVendor = JavaVendor.Termux,
         onProgress: ((Int) -> Unit)? = null,
         distro: ProotDistro = ProotDistro.Default
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (vendor == JavaVendor.Fcl) {
-            // 刻意不检查 isReady()：这套 JRE 是 Android 原生二进制，落盘即可用，
-            // 与 Termux 环境是否初始化无关（启动服务端时才需要 Termux 环境）。
-            emitLog("[java] 正在安装 FCL ${version.displayName}（下载 .ecpkg 并校验）")
-            return@withContext fclJre.install(
-                version = version,
-                onProgress = { done, total, _ ->
-                    onProgress?.invoke((done * 100 / total.coerceAtLeast(1L)).toInt())
-                },
-                onLog = { emitLog(it) }
-            )
-        }
-        // 服务端运行中不接受安装（与 deleteJava / uninstallProotJava 的守卫对齐）。
-        //
-        // 两个理由：① apt 会在**同一个** rootfs 上跑，本文件另一处注释已承认
-        // 「apt 在服务端运行时可能把 JVM 弄崩」；② 探针失败会走 installUbuntuBaseRootfs，
-        // 那里是 rootfs.deleteRecursively() —— 正在被 JVM mmap 的运行时被整个删掉，
-        // 服务端当场崩，还可能停在写 region 中途。
-        if (isMcRunning()) {
-            emitLog("[java] 服务端正在运行，请先停止服务器再安装 ${version.displayName}")
-            return@withContext false
-        }
-        // PRoot 来源：先确认「这个发行版确实提供这个版本」，再进容器装。
-        //
-        // 这一步不能省。用户完全可能把发行版设成 focal 而版本选成 Java 21 ——
-        // 若不校验就直接进容器，apt 只会报一句 `Unable to locate package openjdk-21-jdk`，
-        // 用户看到的是「安装失败」，而不是「这个组合不成立」。
-        if (vendor == JavaVendor.Proot) {
-            if (!isReady()) throw RuntimeException("原生运行环境未初始化")
-            val profile = distro.profileFor(version)
-            if (profile == null) {
-                emitLog(
-                    "[proot] ${distro.displayName} 不提供 ${version.displayName}" +
-                        "（可选：${distro.availableJavaVersions.joinToString { it.displayName }}）"
-                )
-                return@withContext false
-            }
-            return@withContext installProotJava(profile, onProgress)
-        }
-        if (isProotGuestRuntime(vendor, version)) {
-            if (!isReady()) throw RuntimeException("原生运行环境未初始化")
-            val profile = resolveProotProfile(vendor, version)
-            return@withContext installProotJava(profile, onProgress)
-        }
-        emitLog("[java] 正在通过原生 APT 客户端安装 ${version.displayName}...")
-        val result = TermuxAptClient.installPackages(
-            rootPackages = listOf(version.packageName, "ca-certificates-java"),
-            targetDir = nativeRuntimeDir,
-            cacheDir = appContext.cacheDir,
-            preferredMirror = preferredAptMirror,
-            includeTur = (version == JavaVersion.Java11),
-            excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
-            onProgress = { pct -> onProgress?.invoke(pct) },
-            onLog = { emitLog(it) }
-        )
-        if (!result.success) {
-            emitLog("[java] ${version.displayName} 安装失败：${result.error ?: "请检查网络或切换软件源后重试"}")
-            return@withContext false
-        }
-        runCatching { TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir) }
-        val installed = isJavaInstalled(version, JavaVendor.Termux)
-        if (installed) {
-            runCatching { fixJavaSymlinks(version) }
-            emitLog("[java] ${version.displayName} 安装完成（已脱耦 Termux Shell，走 liblaunch.so 启动）")
-        } else {
-            emitLog("[java] ${version.displayName} 解包完成但未检测到完整 JDK（libjli.so / libjava.so）")
-        }
-        installed
-    }
+    ): Boolean = installerManager.installJava(version, vendor, onProgress, distro)
 
     /**
      * 在 PRoot 容器里用 apt 安装指定 Java 版本。
@@ -1506,441 +720,6 @@ class TermuxRuntime(context: Context) {
      *   容器内 apt 安装（60–100）。apt 本身不给细粒度进度，
      *   所以第二段只在开始与结束时各报一次 —— 但这两段合起来是数分钟的长任务，
      *   一个不动的进度圈会让用户以为卡死了。
-     */
-    private suspend fun installProotJava(
-        profile: ProotContainerProfile,
-        onProgress: ((Int) -> Unit)? = null
-    ): Boolean {
-        // 只清**本版本**的标记：发行版级标记是共用的，删它会把同容器里已装好的
-        // 其它 Java 版本一起判成未安装（例如 focal 装了 8，再装 17 失败 → 8 消失）
-        val marker = profile.versionMarker(installer.rootDir)
-        val legacyMarker = profile.readyMarker(installer.rootDir)
-        if (isContainerJavaReady(profile)) {
-            emitLog("[proot] ${profile.displayName} 已安装，跳过重复下载")
-            onProgress?.invoke(100)
-            return true
-        }
-        emitLog("[proot] 注意：正在 ${profile.distro.displayName} glibc 环境安装 ${profile.version.displayName}，非 Termux 官方源")
-        emitLog("[proot] 该 JDK 仅在容器内运行，不会修改 Termux 里的其他 Java 版本")
-        marker.delete()
-        return try {
-            onProgress?.invoke(0)
-            if (!prepareUbuntuRuntime(profile) { pct ->
-                    // rootfs 阶段映射到 0–60
-                    onProgress?.invoke(pct * 60 / 100)
-                }) {
-                throw IllegalStateException("${profile.distro.displayName} 容器无法启动，请先修复运行环境")
-            }
-            onProgress?.invoke(60)
-            // 空间预检：openjdk-21-jdk 解包后约 500MB，加 apt 缓存与依赖要 ~1.5GB。
-            // 空间不够时 apt 会在解包中途失败，而 proot 往往先被拖崩，日志里只剩
-            // 一句「signal 11」—— 让用户误以为是不兼容，实际是存储满了。
-            val freeMb = installer.rootDir.usableSpace / (1024 * 1024)
-            if (freeMb < CONTAINER_INSTALL_MIN_FREE_MB) {
-                throw IllegalStateException(
-                    "容器所在分区只剩 ${freeMb}MB，安装 ${profile.aptPackage} 需要约 " +
-                        "${CONTAINER_INSTALL_MIN_FREE_MB}MB，请清理存储后重试"
-                )
-            }
-            emitLog("[proot] 正在容器内安装 ${profile.aptPackage}，首次安装可能需要数分钟（可用空间 ${freeMb}MB）")
-            val code = runUbuntuResilient(
-                label = profile.displayName,
-                command = containerJavaInstallCommand(profile),
-                timeoutMs = 900_000,
-                profile = profile
-            )
-            if (code != 0) {
-                emitLog("[proot] 设备环境：内存页 ${pageSize()}（16KB 页设备上旧版 proot 兼容性更差）")
-                throw IllegalStateException(
-                    prootInstallFailureMessage(profile.displayName, code, executor.lastTail)
-                )
-            }
-            marker.parentFile?.mkdirs()
-            marker.writeText("${profile.distro.codename}-arm64-${profile.aptPackage}\n")
-            // 发行版级标记继续写：老版本 APK（以及容器页的旧判定）仍然读它
-            runCatching {
-                legacyMarker.parentFile?.mkdirs()
-                legacyMarker.writeText("${profile.distro.codename}-arm64-${profile.aptPackage}\n")
-            }
-            onProgress?.invoke(100)
-            emitLog("[proot] ${profile.displayName} 安装并校验完成")
-            true
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // 协程取消不是安装失败：吞掉它会让上层按失败弹错并进入重试，
-            // 而实际的安装流程（runUbuntu 里的挂起调用）并没有被真正中止。
-            throw e
-        } catch (e: Exception) {
-            marker.delete()
-            emitLog("[proot] ${profile.displayName} 安装失败：${e.message}")
-            false
-        }
-    }
-
-    /**
-     * 生成「在容器里安装 Java」的 shell 脚本。
-     *
-     * 脚本按镜像逐个尝试（清华 → 中科大）：容器 rootfs 里还没有 CA 证书，
-     * 因此这一轮引导事务**只用国内 HTTP 源**，把 ca-certificates 和 JDK
-     * 一起装上，后续才能用 HTTPS。
-     *
-     * 校验用 `java -version` 的版本号前缀而非仅看文件是否存在 ——
-     * apt 事务中断时会留下一个半装的 JDK，只看文件会把这种情况判成成功。
-     */
-    private fun containerJavaInstallCommand(profile: ProotContainerProfile): String {
-        val codename = profile.distro.codename
-        val pkg = profile.aptPackage
-        // 版本号前缀：Java 8 的 `java -version` 输出 `1.8.0_xxx`，9 以后是 `11.0.x`。
-        // 用 grep 锚定就能区分「装上了」和「装错了版本」。
-        val versionPattern = when (profile.version) {
-            JavaVersion.Java8 -> "1\\.8\\."
-            JavaVersion.Java11 -> "11\\."
-            JavaVersion.Java17 -> "17\\."
-            JavaVersion.Java21 -> "21\\."
-            JavaVersion.Java25 -> "25\\."
-        }
-        val installFn = "install_jdk"
-        val mirrorCalls = profile.distro.aptMirrors.joinToString(" || \\\n          ") {
-            "$installFn $it"
-        }
-        // 校验用的 java 路径必须与「就绪判定」（[ProotContainerProfile.guestJavaBinaryCandidates]）
-        // 用同一组候选，否则会出现「装好了但判定说没装」的不一致：
-        // Java 8 的 Ubuntu 包把 JRE 放在 `jre/bin/java` 下，只查新 layout 会漏掉它。
-        val javaCheck = profile.guestJavaBinaryCandidates.joinToString(" || ") {
-            "test -x $it"
-        }
-        val javaVersionCheck = profile.guestJavaBinaryCandidates.first()
-        // 一起装/一起清的包：meta 包只依赖 headless，真正装文件的是 headless。
-        val packages = profile.relatedAptPackages.joinToString(" ")
-        return """
-        echo "[proot] 容器可用空间: ${'$'}(df -h / 2>/dev/null | tail -1)"
-        echo "[proot] 正在恢复容器内未完成的软件包事务..."
-        # 上一次安装被强杀（proot 崩溃 / 用户退出）会留下 dpkg 锁与半完成事务，
-        # 不清掉就会一直卡在「另一个进程持有锁」，而日志里只会看到一条 apt 报错。
-        rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock 2>/dev/null
-        if ! dpkg --configure -a; then
-          echo "[proot] dpkg --configure -a 失败：容器内的软件包事务没能恢复"
-          exit 11
-        fi
-        if ! apt-get -o DPkg::Lock::Timeout=60 -f install -y; then
-          echo "[proot] apt-get -f install 失败，未继续切换软件源；请稍后重试运行环境修复"
-          exit 12
-        fi
-        $installFn() {
-          mirror="${'$'}1"
-          echo "[proot] APT 源: ${'$'}mirror"
-          printf '%s\n' \
-            "deb ${'$'}mirror $codename main restricted universe multiverse" \
-            "deb ${'$'}mirror $codename-updates main restricted universe multiverse" \
-            "deb ${'$'}mirror $codename-security main restricted universe multiverse" \
-            > /etc/apt/sources.list
-          rm -rf /var/lib/apt/lists/*
-          if ! apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30; then
-            echo "[proot] apt-get update 失败（源 ${'$'}mirror）"
-            return 1
-          fi
-          # 关键分支：dpkg 说「已安装」但 java 不存在 ⇒ 文件层面残缺。
-          # 这种状态 apt 只会跑 postinst，**永远不会**把文件补回来，
-          # 于是每次重装都得到「0 newly installed / 0 upgraded」，然后校验失败。
-          if ! ($javaCheck) && dpkg -s $pkg >/dev/null 2>&1; then
-            echo "[proot] $pkg 记录为已安装但 java 文件缺失，强制重新解包"
-            if ! apt-get install -y --no-install-recommends --reinstall $packages \
-                ca-certificates fontconfig fonts-dejavu-core; then
-              echo "[proot] 强制重装失败，改为清除后重装"
-              apt-get -o DPkg::Lock::Timeout=60 purge -y $packages >/dev/null 2>&1 || true
-              if ! apt-get install -y --no-install-recommends $packages \
-                  ca-certificates fontconfig fonts-dejavu-core; then
-                echo "[proot] 清除后重装仍失败（源 ${'$'}mirror）"
-                return 1
-              fi
-            fi
-          elif ! apt-get install -y --no-install-recommends $packages \
-              ca-certificates fontconfig fonts-dejavu-core; then
-            echo "[proot] apt-get install 失败（源 ${'$'}mirror）"
-            return 1
-          fi
-          if ! ($javaCheck); then
-            echo "[proot] 安装结束但找不到 java 可执行文件（$javaVersionCheck），容器内的包状态已损坏"
-            return 1
-          fi
-          if ! $javaVersionCheck -version 2>&1 | grep -q '$versionPattern'; then
-            echo "[proot] java -version 与期望版本不符："
-            $javaVersionCheck -version 2>&1 | head -2
-            return 1
-          fi
-          return 0
-        }
-        # 容器 rootfs 里可能还没有 CA 证书，因此这一轮引导只用国内 HTTP 源，
-        # 把 ca-certificates 与 JDK 一起装上，后续才能走 HTTPS。
-        $mirrorCalls || {
-          echo "[proot] 全部软件源均安装失败，容器内可用的 Java 版本未发生变化"
-          exit 13
-        }
-        """.trimIndent()
-    }
-
-    /**
-     * 「Termux 来源 + Java 8」这条历史组合是否就绪。
-     *
-     * 它就是 focal + Java 8 的就绪判定，没有额外分支 ——
-     * 与 Proot 来源共用同一套逻辑，避免两条链路对「什么叫装好了」出现分歧。
-     */
-    private fun java8UbuntuReady(): Boolean = isContainerJavaReady(legacyJava8Profile)
-
-    /**
-     * 准备 PRoot 容器运行时（与具体发行版无关的那部分）。
-     *
-     * 只做「容器能跑起来」的前置：proot 包、库修复、launcher、rootfs 可用性。
-     * 具体在容器里装哪个发行版的 Java 由调用方另行处理。
-     *
-     * @param profile 目标画像；仅用于日志措辞与 rootfs 落点。
-     */
-    private suspend fun prepareUbuntuRuntime(
-        profile: ProotContainerProfile = legacyJava8Profile,
-        onRootfsProgress: ((Int) -> Unit)? = null
-    ): Boolean {
-        if (nativeProotBinary() == null || nativeProotLoader() == null) {
-            emitLog("[proot] APK 原生 libproot.so 不可用，尝试通过 APT 客户端补装 PRoot")
-            val result = runCatching {
-                TermuxAptClient.installPackages(
-                    rootPackages = listOf("proot"),
-                    targetDir = nativeRuntimeDir,
-                    cacheDir = File(nativeRuntimeDir, "var/cache/apt"),
-                    preferredMirror = preferredAptMirror,
-                    includeTur = false,
-                    onLog = ::emitLog
-                )
-            }.getOrNull()
-            if (result == null || !result.success) {
-                emitLog("[proot] ${profile.displayName} 前置依赖 PRoot 不可用")
-                return false
-            }
-        }
-        if (!verifyProot()) return false
-        emitLog("[proot] 原生 PRoot 已就位")
-
-        // 已有可用 rootfs 时才值得花钱自检：rootfs 根本不存在时这一步必然失败，
-        // 白白等一个超时、还会在控制台刷一堆 proot 报错，让人以为出了大问题。
-        val existingRootfs = containerRootfs(profile)
-        if (hasUsableUbuntuShell(existingRootfs)) {
-            emitLog("[proot] 正在自检已有的 ${profile.distro.displayName} 容器")
-            val existingProbe = runUbuntu(SHELL_PROBE, ROOTFS_PROBE_TIMEOUT_MS, profile = profile)
-            if (existingProbe == 0) {
-                emitLog("[proot] ${profile.distro.displayName} 容器可用")
-                onRootfsProgress?.invoke(100)
-                return true
-            }
-            emitLog("[proot] 已有容器自检未通过（exit=$existingProbe），准备重建 rootfs")
-        } else {
-            emitLog("[proot] 尚未安装 ${profile.distro.displayName} 容器")
-        }
-        if (!installUbuntuBaseRootfs(profile, onRootfsProgress)) {
-            emitLog("[proot] ${profile.distro.displayName} rootfs 无法重建；旧的容器和服务器数据未被修改")
-            return false
-        }
-        emitLog("[proot] 正在启动新容器做首次自检（首次进入可能要一两分钟）")
-        val probe = runUbuntu(SHELL_PROBE, ROOTFS_PROBE_TIMEOUT_MS, profile = profile)
-        if (probe != 0) {
-            emitLog(
-                "[proot] 容器首次自检失败 exit=$probe" +
-                    if (probe == 124) "（超时：容器启动过慢，请重试一次）" else ""
-            )
-            return false
-        }
-        emitLog("[proot] ${profile.distro.displayName} 容器已就绪")
-        return true
-    }
-
-    /**
-     * 下载并安装容器 rootfs。
-     *
-     * 不用 proot-distro 的 Docker Hub 镜像：移动网络下 Docker Hub 经常 429，
-     * 而 Ubuntu 归档站是普通 HTTPS 端点，不需要账号、不限速。
-     *
-     * 三条约束：
-     *  1. **多源**：镜像列表来自 [UbuntuImageSources]（6 个国内镜像），
-     *     首选连不上/超时/返回错误页就自动换下一个，而不是直接判失败；
-     *  2. **校验**：优先按同目录的 `SHA256SUMS` 核对整个文件 —— 错误页、
-     *     被截断的下载都能在这一步挡住；取不到校验文件时退回「大小 + gzip 魔数」，
-     *     不让一个次要请求把整个安装判死；
-     *  3. **不污染**：只有校验通过才解压，解压前先清空本画像自己的 rootfs；
-     *     任一环节失败都会把半成品清掉，避免留下「有目录没内容」的残状态。
-     */
-    private suspend fun installUbuntuBaseRootfs(
-        profile: ProotContainerProfile = legacyJava8Profile,
-        onProgress: ((Int) -> Unit)? = null
-    ): Boolean {
-        val rootfs = containerRootfs(profile)
-        if (hasUsableUbuntuShell(rootfs)) {
-            onProgress?.invoke(100)
-            return true
-        }
-
-        val archive = File(installer.tmpDir, UbuntuImageSources.archiveName(profile.distro))
-        val sources = UbuntuImageSources.archiveSources(profile.distro)
-        return try {
-            emitLog("[proot] 正在下载 ${profile.distro.displayName} ARM64 基础 rootfs（${sources.size} 个镜像可自动切换）")
-            archive.delete()
-            val expectedSha = fetchRootfsSha256(profile.distro)
-            if (expectedSha == null) {
-                emitLog("[proot] 各镜像的 SHA256SUMS 都取不到，改用大小与文件头校验")
-            } else {
-                emitLog("[proot] rootfs 目标 SHA-256: ${expectedSha.take(16)}…")
-            }
-            onProgress?.invoke(3)
-            // 下载占 rootfs 阶段的 85%，解压/修复占剩余 15%：
-            // 下载是几十兆的网络传输，解压是本地操作，这个比例贴近真实耗时。
-            MultiSourceDownload.download(
-                sources = sources,
-                target = archive,
-                onAttempt = { attempt ->
-                    emitLog(
-                        "[proot] rootfs 来源 ${attempt.label}: " +
-                            if (attempt.ok) "成功" else "失败（${attempt.reason}）"
-                    )
-                },
-                onProgress = { done, total, _ ->
-                    if (total > 0) {
-                        val pct = (done * 100 / total).toInt() * 85 / 100
-                        onProgress?.invoke(pct.coerceIn(3, 85))
-                    }
-                },
-                validate = { file -> validateRootfsArchive(file, expectedSha) }
-            )
-            onProgress?.invoke(85)
-            emitLog("[proot] 正在解压 rootfs 并修复权限，请稍候")
-            // 只动本画像自己的 rootfs。绝不去碰旧版 proot-distro 容器、
-            // 服务端文件、世界、插件或配置。
-            rootfs.deleteRecursively()
-            rootfs.mkdirs()
-            extractUbuntuRootfs(archive, rootfs)
-            repairUbuntuRootfs(profile)
-            if (!hasUsableUbuntuShell(rootfs)) {
-                throw IllegalStateException("rootfs 解压后没有可执行 shell，安装包可能已损坏")
-            }
-            onProgress?.invoke(100)
-            emitLog("[proot] ${profile.distro.displayName} ARM64 rootfs 已就绪")
-            true
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            rootfs.deleteRecursively()
-            throw e
-        } catch (e: Exception) {
-            rootfs.deleteRecursively()
-            emitLog("[proot] rootfs 安装失败: ${e.message}")
-            false
-        } finally {
-            archive.delete()
-        }
-    }
-
-    /**
-     * 取 rootfs 的目标 SHA-256。
-     *
-     * 逐个镜像尝试 `SHA256SUMS`：Ubuntu Base 各个镜像的文件是同一份，
-     * 因此任一镜像给出的值都可用于校验任意源下载下来的文件。
-     * 全部取不到时返回 null（调用方退回结构性校验）。
-     */
-    private fun fetchRootfsSha256(distro: ProotDistro): String? {
-        val archiveName = UbuntuImageSources.archiveName(distro)
-        for (source in UbuntuImageSources.archiveSources(distro)) {
-            val url = UbuntuImageSources.sha256SumsUrl(source)
-            val text = try {
-                httpGetText(url)
-            } catch (e: Exception) {
-                emitLog("[proot] SHA256SUMS 不可用（${source.label}）: ${e.message}")
-                continue
-            }
-            UbuntuImageSources.expectedSha256(text, archiveName)?.let { return it }
-            emitLog("[proot] ${source.label} 的 SHA256SUMS 里没有 $archiveName")
-        }
-        return null
-    }
-
-    /** rootfs 归档的内容校验：先看结构，再比哈希 */
-    private fun validateRootfsArchive(file: File, expectedSha: String?): String? {
-        if (!isPlausibleUbuntuArchive(file)) {
-            return "不是有效的 Ubuntu Base 归档（可能是错误页或被截断）"
-        }
-        if (expectedSha == null) return null
-        val actual = runCatching { MultiSourceDownload.sha256(file) }.getOrNull()
-            ?: return "无法计算 SHA-256"
-        if (!actual.equals(expectedSha, ignoreCase = true)) {
-            return "SHA-256 不匹配（下载不完整或镜像文件已损坏）"
-        }
-        return null
-    }
-
-    private fun hasUsableUbuntuShell(rootfs: File): Boolean =
-        listOf("bin/sh", "bin/bash", "usr/bin/bash")
-            .map { File(rootfs, it) }
-            .any { it.isFile && it.canExecute() }
-
-    private fun isPlausibleUbuntuArchive(archive: File): Boolean {
-        if (!archive.isFile || archive.length() < 20L * 1024 * 1024) return false
-        return FileInputStream(archive).use { input ->
-            input.read() == 0x1f && input.read() == 0x8b
-        }
-    }
-
-    private fun extractUbuntuRootfs(archive: File, destination: File) {
-        FileInputStream(archive).use { fileInput ->
-            GzipCompressorInputStream(BufferedInputStream(fileInput)).use { gzip ->
-                TarArchiveInputStream(gzip).use { tar ->
-                    var entry = tar.nextTarEntry
-                    while (entry != null) {
-                        val output = File(destination, entry.name)
-                        val rootPath = destination.canonicalPath + File.separator
-                        if (!output.canonicalPath.startsWith(rootPath)) {
-                            throw IllegalStateException("Unsafe Ubuntu rootfs path: ${entry.name}")
-                        }
-                        when {
-                            entry.isDirectory -> output.mkdirs()
-                            entry.isSymbolicLink -> {
-                                output.parentFile?.mkdirs()
-                                output.delete()
-                                Os.symlink(entry.linkName, output.absolutePath)
-                            }
-                            entry.isLink -> {
-                                val source = File(destination, entry.linkName)
-                                output.parentFile?.mkdirs()
-                                output.delete()
-                                if (source.isFile) source.copyTo(output, overwrite = true)
-                            }
-                            else -> {
-                                output.parentFile?.mkdirs()
-                                FileOutputStream(output).use { tar.copyTo(it) }
-                                if ((entry.mode and 0b001_001_001) != 0) output.setExecutable(true, false)
-                            }
-                        }
-                        entry = tar.nextTarEntry
-                    }
-                }
-            }
-        }
-    }
-
-    private fun prootEnvironment(tuning: ProotLaunchTuning = ProotLaunchTuning()): Map<String, String> {
-        val prefix = installer.rootDir.absolutePath
-        val tmpRoot = if (nativeProotBinary() != null) nativeRuntimeDir else installer.rootDir
-        val tmp = File(tmpRoot, "tmp").apply { mkdirs() }.absolutePath
-        val loaderPath = nativeProotLoader()?.absolutePath ?: "$prefix/libexec/proot/loader"
-        return buildMap {
-            put("PROOT_TMP_DIR", tmp)
-            put("TMPDIR", tmp)
-            put("PROOT_LOADER", loaderPath)
-            put("TERMUX_APP_PACKAGE", "com.mineserve.mobile")
-            put("TERMUX_APP__PACKAGE_NAME", "com.mineserve.mobile")
-            put("TERMUX_VERSION", "mineServe")
-            if (tuning.noSeccomp) put("PROOT_NO_SECCOMP", "1")
-        }
-    }
-
-    /**
-     * proot 启动参数的可降级档位。
-     *
-     * 为什么需要一组档位而不是一个开关：`proot warning: signal 11` 是**设备相关**的
-     * 段错误 —— 同一条命令在维护者机器上跑得好好的，换台厂商内核更激进（seccomp
-     * 过滤更严、SYSV IPC 被裁掉）的设备就崩。能导致它的机制不止一种，所以按
-     * 「先关加速、再关 SYSV IPC、最后放弃强杀 tracee」逐级退让，把兼容性换回来。
      */
     internal data class ProotLaunchTuning(
         val noSeccomp: Boolean = false,
@@ -1968,352 +747,42 @@ class TermuxRuntime(context: Context) {
         }
     }
 
+    private suspend fun prepareUbuntuRuntime(
+        profile: ProotContainerProfile = legacyJava8Profile,
+        onRootfsProgress: ((Int) -> Unit)? = null
+    ): Boolean = prootManager.prepareUbuntuRuntime(profile, onRootfsProgress)
+
+    private fun prootEnvironment(tuning: ProotLaunchTuning = ProotLaunchTuning()): Map<String, String> =
+        prootManager.prootEnvironment(tuning)
+
     private fun runUbuntu(
         command: String,
         timeoutMs: Long = 120_000,
         extraBinds: List<String> = emptyList(),
         profile: ProotContainerProfile = legacyJava8Profile,
         tuning: ProotLaunchTuning = ProotLaunchTuning()
-    ): Int =
-        if (!repairUbuntuRootfs(profile)) {
-            emitLog("[proot] ${profile.distro.displayName} rootfs 缺少可执行 shell，无法启动")
-            126
-        } else {
-            val rootfs = containerRootfs(profile)
-            val shm = File(rootfs, "tmp").apply { mkdirs() }
-            val resolver = prepareUbuntuDns(
-                rootfs,
-                profile.hostResolvConf(installer.rootDir),
-                "${profile.distro.dirName}-resolv.conf"
-            )
-            val prootExec = nativeProotBinary()?.absolutePath ?: "proot"
-            val args = ProotCommandBuilder.build(
-                ProotCommandBuilder.Spec(
-                    prootPath = prootExec,
-                    rootfs = rootfs.absolutePath,
-                    sharedMemoryPath = shm.absolutePath,
-                    resolvConfPath = resolver.absolutePath,
-                    workDir = "/root",
-                    killOnExit = tuning.killOnExit,
-                    sysvipc = tuning.sysvipc,
-                    extraBinds = extraBinds,
-                    includeDebianFrontend = true,
-                    // 历史上 runUbuntu 不注入 TZ（一次性命令不需要），保持不变
-                    includeTimeZone = false,
-                    shellMode = ProotCommandBuilder.ShellMode.COMMAND,
-                    command = command,
-                    equalsStyle = true,
-                ),
-                timeZoneId = null,
-            )
-            executor.execOnceWithTimeoutCapture(
-                timeoutMs, *args.toTypedArray(), env = prootEnvironment(tuning)
-            ).code
-        }
+    ): Int = prootManager.runUbuntu(command, timeoutMs, extraBinds, profile, tuning)
 
-    /**
-     * 带降级的 [runUbuntu]：只在**判定为 proot 自己崩溃**时换参数重试。
-     *
-     * 为什么不做「任何失败都重试」：apt 源 404、磁盘写满、校验不通过这类失败换
-     * 参数也救不了，盲目重跑只会把 900 秒的超时乘以档位数，用户看到的是长时间
-     * 无进展。只有崩溃（信号类退出码 / `signal 11` 字样）才值得换一档。
-     */
-    private fun runUbuntuResilient(
-        label: String,
-        command: String,
-        timeoutMs: Long,
-        profile: ProotContainerProfile,
-        extraBinds: List<String> = emptyList()
-    ): Int {
-        var last = -1
-        for ((index, tuning) in ProotLaunchTuning.fallbacks.withIndex()) {
-            if (index > 0) {
-                emitLog(
-                    "[proot] proot 在容器里崩溃（signal 11），改用「${tuning.label}」重试" +
-                        "（${index}/${ProotLaunchTuning.fallbacks.size - 1}）"
-                )
-            }
-            last = runUbuntu(command, timeoutMs, extraBinds, profile, tuning)
-            if (last == 0) return 0
-            if (!isProotCrashSignal(last, executor.lastTail)) return last
-        }
-        emitLog("[proot] $label 在全部兼容档位下均崩溃，最近一次 exit=$last")
-        return last
-    }
-
-
-    /** Give the isolated rootfs Android's active DNS servers. */
     private fun prepareUbuntuDns(
         rootfs: File,
         hostResolv: File? = null,
         fileName: String = "resolv.conf"
-    ): File {
-        val addresses = (1..4).mapNotNull { index ->
-            readAndroidDns("net.dns$index").takeIf { it.isNotBlank() && it.none(Char::isWhitespace) }
-        }.distinct()
-        val nameservers = if (addresses.isNotEmpty()) addresses else listOf("223.5.5.5", "119.29.29.29")
-        val content = nameservers.joinToString(separator = "\n", postfix = "\n") { "nameserver $it" }
-        val resolver = writeResolverFile(resolverCandidates(hostResolv, fileName), content)
+    ): File = prootManager.prepareUbuntuDns(rootfs, hostResolv, fileName)
 
-        // Ubuntu Base ships /etc/resolv.conf as a systemd-resolved symlink.
-        // The target does not exist in this PRoot container, so replace it with
-        // a regular file before binding the same resolver for every invocation.
-        val guestResolver = File(rootfs, "etc/resolv.conf")
-        guestResolver.delete()
-        writeResolverFile(listOf(guestResolver), content)
-        return resolver
-    }
-
-    /**
-     * 写 resolv.conf，返回**真正写成功**的文件。
-     *
-     * 为什么不能只写一个固定路径就完事（2026-10-02 真机复现）：
-     * 这一步在「用户点启动」的路径上，而在应用私有目录里创建文件并不能保证
-     * 后续 open 一定成功 —— `mkdirs()` 刚返回 true，紧接着 `FileOutputStream`
-     * 就在 open 阶段抛 `ENOENT`（目录在这两步之间被系统回收 / 存储受限）。
-     * 单一落点一旦写不进去，用户看到的就是「点启动就崩」，且无路可走。
-     *
-     * 因此：**依次尝试多个候选落点，谁先写成就用谁**。候选按可靠性排序
-     * （容器目录 > files 根 > cache），任何一个可用即可启动，不必因
-     * 某个目录被回收而失败。全部失败时才报错，并把每个落点的失败原因
-     * 一并列出 —— 这样真出了问题时，日志本身就能定位是哪种存储故障。
-     */
-    private fun writeResolverFile(candidates: List<File>, content: String): File {
-        val failures = mutableListOf<String>()
-        candidates.forEach { target ->
-            val error = runCatching {
-                target.parentFile?.mkdirs()
-                FileOutputStream(target).use { it.write(content.toByteArray(Charsets.UTF_8)) }
-            }.exceptionOrNull()
-            if (target.isFile && target.length() > 0) {
-                if (failures.isNotEmpty()) {
-                    emitLog("[proot] resolv.conf 改用备用落点：${target.absolutePath}")
-                }
-                return target
-            }
-            failures += "${target.absolutePath} -> ${error?.message ?: "写入后文件为空"}"
-        }
-        throw RuntimeException(
-            "无法写入 DNS 配置，已尝试 ${candidates.size} 个落点均失败：" +
-                failures.joinToString("；") +
-                "。请确认设备存储空间充足后重试"
-        )
-    }
-
-    /**
-     * 宿主 resolv.conf 的候选落点，按可靠性从高到低。
-     *
-     * [preferred] 是容器目录（`var/lib/mineserve/`，与 rootfs 同级，
-     * 生命周期一致）；后两个是私有目录下的兜底，用于容器目录意外不可写时
-     * 仍能启动（PRoot 只要求这个文件**存在且可读**，位置不重要）。
-     */
-    private fun resolverCandidates(preferred: File?, fileName: String): List<File> {
-        val filesDir = appContext.filesDir
-        return listOfNotNull(
-            preferred,
-            File(filesDir, "mineserve-runtime/$fileName"),
-            File(appContext.cacheDir, fileName)
-        ).distinctBy { it.absolutePath }
-    }
-
-    private fun readAndroidDns(property: String): String {
-        if (property == "net.dns1") {
-            val activeDns = runCatching {
-                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                val link = cm?.activeNetwork?.let { cm.getLinkProperties(it) }
-                link?.dnsServers?.firstOrNull()?.hostAddress
-            }.getOrNull()
-            if (!activeDns.isNullOrBlank()) return activeDns
-        }
-        return runCatching {
-            val process = ProcessBuilder("/system/bin/getprop", property)
-                .redirectErrorStream(true)
-                .start()
-            val value = process.inputStream.bufferedReader().use { it.readText().trim() }
-            if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
-            value
-        }.getOrDefault("")
-    }
-
-    /** Restore executable bits lost while a rootfs layer is applied. */
-    private fun repairUbuntuRootfs(profile: ProotContainerProfile = legacyJava8Profile): Boolean {
-        val rootfs = containerRootfs(profile)
-        if (!rootfs.isDirectory) return false
-        // 修过且 shell 仍可执行 → 直接放行。
-        // 这段的成本是「遍历 + chmod -R 上万个小文件」，而 runUbuntu 在
-        // 「容器自检 / 实测 box64 / 启动服务端」三条路径上都会调它 ——
-        // 不记标记的话，每次启动服务端都要凭空多花十几秒到几十秒。
-        if (repairMarker(rootfs).isFile && hasUsableUbuntuShell(rootfs)) return true
-        var fixed = 0
-        val visited = mutableSetOf<String>()
-        val commandDirs = listOf("bin", "sbin", "usr/bin", "usr/sbin")
-        commandDirs.forEach { relative ->
-            File(rootfs, relative).listFiles()?.forEach { file ->
-                if (!file.isFile || !visited.add(file.canonicalPath)) return@forEach
-                if (!file.canExecute() && file.setExecutable(true, false)) fixed++
-            }
-        }
-        val chmodTargets = commandDirs.map { File(rootfs, it) }.filter { it.exists() }
-        if (chmodTargets.isNotEmpty()) {
-            val targetArgs = chmodTargets.joinToString(" ") { "'${it.absolutePath.replace("'", "'\\''")}'" }
-            runCatching {
-                val chmod = ProcessBuilder("/system/bin/sh", "-c", "chmod -R 755 $targetArgs")
-                    .redirectErrorStream(true)
-                    .start()
-                val output = chmod.inputStream.bufferedReader().use { it.readText() }
-                if (chmod.waitFor(30, TimeUnit.SECONDS) && chmod.exitValue() == 0) {
-                    if (output.isNotBlank()) Log.d(TAG, "repairUbuntuRootfs chmod: $output")
-                } else {
-                    chmod.destroyForcibly()
-                    Log.w(TAG, "repairUbuntuRootfs: chmod failed")
-                }
-            }.onFailure { Log.w(TAG, "repairUbuntuRootfs: chmod exception: ${it.message}") }
-        }
-        listOf(
-            "lib/ld-linux-aarch64.so.1",
-            "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
-        ).forEach { relative ->
-            val loader = File(rootfs, relative)
-            if (loader.isFile && !loader.canExecute() && loader.setExecutable(true, false)) fixed++
-        }
-        if (fixed > 0) emitLog("[bootstrap] 修复 $fixed 个 Ubuntu rootfs 命令可执行权限")
-        val usable = listOf("bin/sh", "bin/bash", "usr/bin/bash")
-            .map { File(rootfs, it) }
-            .any { it.isFile && it.canExecute() }
-        if (usable) runCatching { repairMarker(rootfs).writeText(profile.distro.dirName + "\n") }
-        return usable
-    }
-
-    /** 「这个 rootfs 的可执行位已修过」的标记（放 rootfs 内，随 rootfs 一起重建） */
-    private fun repairMarker(rootfs: File): File = File(rootfs, ".mineserve-exec-repaired")
+    private fun repairUbuntuRootfs(profile: ProotContainerProfile = legacyJava8Profile): Boolean =
+        prootManager.repairUbuntuRootfs(profile)
 
     /** 容器内 jar 路径；逻辑见顶层 [guestJarPathInContainer]（纯函数，有单测）。 */
-    private fun guestJarPath(jarPath: String, serverDir: File): String =
-        guestJarPathInContainer(jarPath, serverDir, GUEST_SERVER_DIR)
-
-    /**
-     * 在容器里跑服务端自带的 installer，只把该服务端目录绑进去。
-     *
-     * @param profile 目标容器画像；默认历史遗留的 focal + Java 8。
-     *   泛化后 JAVA_HOME 与 java 都可执行路径从画像推导，不再硬编码，
-     *   否则在 jammy 里会去执行不存在的 `/usr/bin/java`（jammy 只有
-     *   `/usr/lib/jvm/java-XX-openjdk-arm64/bin/java` 且不一定有 alternatives 链接）。
-     */
     fun runProotInstaller(
         jarPath: String,
         serverDir: File,
         timeoutMs: Long = 900_000,
         profile: ProotContainerProfile = legacyJava8Profile,
-        /** 传给 installer 的 --mirror（NeoForge/新版 Forge 原生支持；镜像失败自动回落官方） */
         mirrorUrl: String? = null
-    ): Int {
-        val guestDir = GUEST_SERVER_DIR
-        val guestJar = guestJarPath(jarPath, serverDir)
-        if (guestJar.isEmpty()) {
-            emitLog("[installer] 未指定 installer JAR，无法在容器内执行安装")
-            throw RuntimeException("未指定 installer JAR，无法在容器内执行安装")
-        }
-        val guestJava = profile.guestJavaBinaryCandidates.first()
-        // 容器内没有宿主那套「一键修证书库」。openjdk 的 cacerts 依赖
-        // ca-certificates-java 的 postinst 生成，PRoot 下这一步失败很常见 ⇒
-        // lib/security/cacerts 成了空链，installer 第一次 HTTPS 握手就抛
-        // `trustAnchors parameter must be non-empty`（2026-11 NeoForge 1.21.1 反馈）。
-        // 这里把宿主生成的并集库铺进 serverDir（已 bind 成 /srv/mineserve），
-        // 再由**容器自己的 keytool** 复检：读得动才注入，读不动保持默认。
-        val trustStoreClause = stageGuestTrustStore(serverDir, profile)
-        val command = "export JAVA_HOME=${profile.javaHomeInGuest}; " +
-            "export PATH=\"${profile.javaHomeInGuest}/bin:\$PATH\"; " +
-            "export TMPDIR=/tmp; export HOME=/root; cd '$guestDir' && " +
-            trustStoreClause +
-            "exec $guestJava -Djava.io.tmpdir=/tmp \$TSARGS -jar '$guestJar' " +
-            "--installServer" + (mirrorUrl?.let { " --mirror '$it'" } ?: "")
-        return execProotBound(
-            serverDir,
-            command,
-            timeoutMs,
-            profile
-        )
-    }
+    ): Int = prootManager.runProotInstaller(jarPath, serverDir, timeoutMs, profile, mirrorUrl)
 
-    /**
-     * 把宿主并集信任库铺到容器可见位置，返回一段 shell 前置语句（定义 `$TSARGS`）。
-     *
-     * 即使宿主侧拿不到并集库，返回的也**不是空串**：容器 cacerts 为空的原因通常是
-     * `ca-certificates-java` 的 postinst 在 PRoot 下没跑成功，而它失败后不会自愈。
-     * 这种情况下会返回一段「在容器内重建 JDK cacerts」的语句，见
-     * [containerCacertsRepairClause]。
-     *
-     * 并集库必须由容器内 keytool 复检：App 进程（Conscrypt）写的 PKCS12 与 glibc
-     * OpenJDK 的读法不是同一套实现，读不动时注入只会把错误从「库为空」变成「路径非法」。
-     */
-    fun stageGuestTrustStore(serverDir: File, profile: ProotContainerProfile): String {
-        val version = profile.version
-        val repair = containerCacertsRepairClause(profile)
-        if (version == JavaVersion.Java8) return repair
-        val host = runCatching { ensureRuntimeTrustStore(version, forceUnion = true) }.getOrNull()
-            ?: return repair
-        val relative = ".mineserve/ca/java-truststore.p12"
-        val dst = File(serverDir, relative)
-        val copied = runCatching {
-            dst.parentFile?.mkdirs()
-            java.nio.file.Files.copy(
-                File(host).toPath(),
-                dst.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING
-            )
-            true
-        }.getOrDefault(false)
-        if (!copied) {
-            emitLog("[ca] 并集信任库复制到服务器目录失败（$dst），改为在容器内重建 JDK cacerts")
-            return repair
-        }
-        val guestPath = "$GUEST_SERVER_DIR/$relative"
-        emitLog("[ca] 容器 installer 并集信任库：$guestPath")
-        val pass = TrustStoreRepairer.DEFAULT_PASSWORD
-        // 类型必须跟文件头一致：宿主现在生成的是 JKS（JDK 默认读数只认 JKS），
-        // 写死 PKCS12 会让容器里的 JDK 用错解析器 → 0 张锚点。
-        val storeType = TrustStoreRepairer.detectStoreType(File(host))
-        val keytool = "${profile.javaHomeInGuest}/bin/keytool"
-        return "TS='$guestPath'; " +
-            "if [ -s \"\$TS\" ] && '$keytool' -list -keystore \"\$TS\" -storetype $storeType " +
-            "-storepass $pass 2>/dev/null | grep -q trustedCertEntry; then " +
-            "TSARGS=\"-Djavax.net.ssl.trustStore=\$TS -Djavax.net.ssl.trustStoreType=$storeType " +
-            "-Djavax.net.ssl.trustStorePassword=$pass\"; " +
-            "echo '[ca] 容器 installer 使用并集信任库'; " +
-            "else TSARGS=; echo '[ca] 并集信任库不可用，改为在容器内重建 JDK cacerts'; " +
-            repair +
-            "fi; "
-    }
-
-    /**
-     * 在容器内重建 `$JAVA_HOME/lib/security/cacerts` 的 shell 语句。
-     *
-     * 三层兜底，按代价从低到高：Debian 已经生成好的库（`ca-certificates-java` 的产物）
-     * → 触发一次 `update-ca-certificates` 再查 → 用容器自己的 keytool 逐张导入系统 CA。
-     * 顺序不能换：第三层要启动一百多次 JVM，在 PRoot 下是几十秒的量级，只在真没别的
-     * 办法时才做。任何一步失败都不中断后续步骤（`|| true`），最终以 keytool 复检为准。
-     */
-    private fun containerCacertsRepairClause(profile: ProotContainerProfile): String {
-        val pass = TrustStoreRepairer.DEFAULT_PASSWORD
-        val keytool = "${profile.javaHomeInGuest}/bin/keytool"
-        return "CAC=\"\$JAVA_HOME/lib/security/cacerts\"; " +
-            "if command -v update-ca-certificates >/dev/null 2>&1; then " +
-            "update-ca-certificates -f >/dev/null 2>&1 || true; fi; " +
-            "if [ -s /etc/ssl/certs/java/cacerts ]; then " +
-            "mkdir -p \"\$(dirname \"\$CAC\")\"; cp -f /etc/ssl/certs/java/cacerts \"\$CAC\" 2>/dev/null; " +
-            "echo '[ca] 复用 ca-certificates-java 生成的 cacerts'; " +
-            "elif [ -s /etc/ssl/certs/ca-certificates.crt ]; then " +
-            "mkdir -p \"\$(dirname \"\$CAC\")\"; rm -f \"\$CAC\"; rm -rf /tmp/mx-ca; mkdir -p /tmp/mx-ca; " +
-            "awk '/BEGIN CERTIFICATE/{n++; f=sprintf(\"/tmp/mx-ca/%04d.pem\", n)} {print >> f}' " +
-            "/etc/ssl/certs/ca-certificates.crt; " +
-            "for f in /tmp/mx-ca/*.pem; do [ -e \"\$f\" ] || continue; " +
-            "'$keytool' -importcert -noprompt -alias \"mx-\$(basename \"\$f\" .pem)\" -file \"\$f\" " +
-            "-keystore \"\$CAC\" -storepass $pass >/dev/null 2>&1 || true; done; " +
-            "rm -rf /tmp/mx-ca; echo '[ca] 已用容器 keytool 从系统 CA 重建 cacerts'; fi; " +
-            "if '$keytool' -list -keystore \"\$CAC\" -storepass $pass 2>/dev/null | grep -q trustedCertEntry; then " +
-            "echo '[ca] 容器 JDK cacerts 现在可用'; " +
-            "else echo '[ca] 容器 JDK cacerts 重建失败，installer 可能无法完成 HTTPS'; fi; "
-    }
+    fun stageGuestTrustStore(serverDir: File, profile: ProotContainerProfile): String =
+        prootManager.stageGuestTrustStore(serverDir, profile)
 
     /**
      * 用 FCL（Pojav JRE）的宿主 java 跑一次性安装命令（Forge/NeoForge/Quilt installer）。
@@ -2337,47 +806,24 @@ class TermuxRuntime(context: Context) {
      * 而并集库可能缺新根证书（ISRG / USERTrust 之类），拿它顶替自带库反而会造出新的
      * PKIX 失败 —— 所以只有自带库缺件时才回落到并集库。
      */
-    fun fclHasUsableCacerts(version: JavaVersion): Boolean {
-        val javaBin = fclJre.javaBinary(version)
-        val home = javaBin.parentFile?.parentFile ?: return false
-        // 标准 OpenJDK 是 lib/security/cacerts（Pojav 实测 ~120KB PKCS12）；
-        // 少数定制包把它放到 etc/security/cacerts，两条都看一眼再决定要不要回落。
-        return listOf("lib/security/cacerts", "etc/security/cacerts").any { relative ->
-            val cacerts = File(home, relative)
-            cacerts.isFile && cacerts.length() > 64L * 1024
-        }
-    }
+    fun fclHasUsableCacerts(version: JavaVersion): Boolean =
+        installerManager.fclHasUsableCacerts(version)
 
     fun runFclJavaCommand(
         javaVersion: JavaVersion,
         serverDir: File,
         vararg args: String,
         timeoutMs: Long = 900_000
-    ): Int = runFclJavaCommandCapturing(javaVersion, serverDir, args.toList(), timeoutMs).code
+    ): Int = installerManager.runFclJavaCommand(javaVersion, serverDir, *args, timeoutMs = timeoutMs)
 
-    /**
-     * 同 [runFclJavaCommand]，但把输出尾部一并带回，供调用方做失败归因。
-     *
-     * 为什么不是给原函数加一个可选回调：Kotlin 的 `vararg` 必须是最后一个参数，
-     * 追加任何参数都会破坏现有调用点；改用显式 List 更稳。
-     */
     fun runFclJavaCommandCapturing(
         javaVersion: JavaVersion,
         serverDir: File,
         args: List<String>,
         timeoutMs: Long = 900_000
-    ): CommandExecutor.ExecResult = runHostJavaCommandCapturing(
-        vendor = JavaVendor.Fcl,
-        javaVersion = javaVersion,
-        serverDir = serverDir,
-        args = args,
-        timeoutMs = timeoutMs
-    )
+    ): CommandExecutor.ExecResult =
+        installerManager.runFclJavaCommandCapturing(javaVersion, serverDir, args, timeoutMs)
 
-    /**
-     * 统一通过 `liblaunch.so` 启动宿主侧 JVM（支持 [JavaVendor.Fcl] 与 [JavaVendor.Termux]），
-     * 彻底摆脱 `targetSdk >= 29` 禁止对 `filesDir` 二进制 `execve` 的限制。
-     */
     fun runHostJavaCommandCapturing(
         vendor: JavaVendor,
         javaVersion: JavaVersion,
@@ -2385,106 +831,14 @@ class TermuxRuntime(context: Context) {
         args: List<String>,
         timeoutMs: Long = 900_000,
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk
-    ): CommandExecutor.ExecResult {
-        val jvmHome: File? = when (vendor) {
-            JavaVendor.Fcl -> fclJre.takeIf { it.isInstalled(javaVersion) }
-                ?.javaBinary(javaVersion)?.parentFile?.parentFile
-            JavaVendor.Termux -> jdkHome(javaVersion)
-            JavaVendor.Proot -> null
-        }
-        if (jvmHome == null || !jvmHome.isDirectory) {
-            val msg = "${vendor.logName} ${javaVersion.displayName} 未安装，无法执行命令"
-            emitLog("[install] $msg")
-            return CommandExecutor.ExecResult(127, msg)
-        }
-        val jvmTmp = serverTmpDirFor(serverDir).apply { mkdirs() }
-        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(bundledLibDir)
-        val extraLibDirs = if (vendor == JavaVendor.Termux) nativeRuntimeLibDirs() else emptyList()
-        val extraEnv = if (vendor == JavaVendor.Termux) {
-            buildHostTermuxJvmEnv(jvmFlavor)
-        } else {
-            emptyMap()
-        }
-        val pb = if (launcherBin != null) {
-            val spec = FclLaunchSpecBuilder.build(
-                launcherBinary = launcherBin,
-                jvmHome = jvmHome,
-                nativeLibDir = bundledLibDir!!,
-                serverDir = serverDir,
-                tmpDir = jvmTmp,
-                jvmArgs = args,
-                baseEnv = System.getenv(),
-                timeZoneId = systemTimeZoneId(),
-                extraLibraryDirs = extraLibDirs,
-                extraEnv = extraEnv
-            )
-            emitLog("[install] 使用 liblaunch.so 启动 ${vendor.logName} ${javaVersion.displayName}")
-            ProcessBuilder(spec.argv).apply {
-                redirectErrorStream(true)
-                redirectInput(File("/dev/null"))
-                directory(serverDir)
-                environment().clear()
-                environment().putAll(spec.env)
-            }
-        } else {
-            val resolvedHome = runCatching { jvmHome.canonicalFile }.getOrElse { jvmHome }
-            val javaBin = File(resolvedHome, "bin/java")
-            val jvmLib = File(resolvedHome, "lib")
-            val libPaths = (listOfNotNull(
-                FclLaunchSpecBuilder.findJvmLibDir(resolvedHome)?.absolutePath,
-                jvmLib.absolutePath,
-                File(jvmLib, "jli").takeIf { it.isDirectory }?.absolutePath
-            ) + extraLibDirs.map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir).absolutePath } + "/system/lib64")
-                .distinct().joinToString(":")
-            ProcessBuilder(listOf(javaBin.absolutePath, "-Djava.io.tmpdir=${jvmTmp.absolutePath}") + args).apply {
-                redirectErrorStream(true)
-                redirectInput(File("/dev/null"))
-                directory(serverDir)
-                environment().apply {
-                    put("PATH", "${javaBin.parent}:/system/bin:/system/xbin")
-                    put("LD_LIBRARY_PATH", libPaths)
-                    put("JAVA_HOME", jvmHome.absolutePath)
-                    put("TMPDIR", jvmTmp.absolutePath)
-                    put("HOME", serverDir.absolutePath)
-                    putAll(extraEnv)
-                }
-            }
-        }
-        val process = try {
-            pb.start()
-        } catch (e: Exception) {
-            emitLog("[install] 启动 ${vendor.logName} JVM 失败：${e.message}")
-            return CommandExecutor.ExecResult(127, "启动 ${vendor.logName} JVM 失败：${e.message}")
-        }
-        process.outputStream.close()
-        val tail = ArrayDeque<String>()
-        val reader = Thread {
-            runCatching {
-                process.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        emitLog(line)
-                        synchronized(tail) {
-                            tail.addLast(line)
-                            while (tail.size > 80) tail.removeFirst()
-                        }
-                    }
-                }
-            }
-        }.also { it.start() }
-        val completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-        if (!completed) {
-            emitLog("[install] ${vendor.logName} JVM 超时（${timeoutMs / 1000}s），已终止")
-            process.destroy()
-            if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
-            reader.join(2_000)
-            return CommandExecutor.ExecResult(124, synchronized(tail) { tail.joinToString("\n") })
-        }
-        reader.join(2_000)
-        return CommandExecutor.ExecResult(
-            process.exitValue(),
-            synchronized(tail) { tail.joinToString("\n") }
-        )
-    }
+    ): CommandExecutor.ExecResult = installerManager.runHostJavaCommandCapturing(
+        vendor,
+        javaVersion,
+        serverDir,
+        args,
+        timeoutMs,
+        jvmFlavor
+    )
 
     private fun buildHostTermuxJvmEnv(jvmFlavor: JvmFlavor): Map<String, String> =
         launchCommandBuilder.buildHostTermuxJvmEnv(jvmFlavor)
@@ -2495,65 +849,9 @@ class TermuxRuntime(context: Context) {
         command: String,
         timeoutMs: Long = 900_000,
         profile: ProotContainerProfile = legacyJava8Profile
-    ): Int = execProotBound(serverDir, command, timeoutMs, profile)
+    ): Int = prootManager.runProotCommand(serverDir, command, timeoutMs, profile)
 
-    private fun execProotBound(
-        serverDir: File,
-        command: String,
-        timeoutMs: Long,
-        profile: ProotContainerProfile = legacyJava8Profile
-    ): Int {
-        return runUbuntu(
-            command,
-            timeoutMs,
-            extraBinds = listOf("${serverDir.absolutePath}:$GUEST_SERVER_DIR"),
-            profile = profile
-        )
-    }
-
-    suspend fun clearAndReinstallJava(): Boolean = withContext(Dispatchers.IO) {
-        if (!isReady()) throw RuntimeException("Termux 环境未初始化")
-        val versionsToRestore = installedJavaVersions()
-        if (versionsToRestore.isEmpty()) return@withContext true
-        emitLog("[java] 正在清除并重装 ${versionsToRestore.joinToString { it.displayName }}")
-        versionsToRestore.forEach { version ->
-            if (version != JavaVersion.Java8) {
-                execOnce("apt-get", "-o", "DPkg::Lock::Timeout=60", "remove", "-y", version.packageName)
-            }
-            javaCandidates(version).forEach { File(it).deleteRecursively() }
-            if (version == JavaVersion.Java8) {
-                // Java 8 只存在于容器里，且「删除该 Java」的语义就是删掉整个 focal
-                // rootfs（首期不做容器内单个 JDK 的 apt 卸载）。
-                deleteProotContainer(ProotDistro.Focal)
-                File(installer.rootDir, "java-8-android-ready").delete()
-                File(installer.rootDir, "lib/jvm/java-8-android").deleteRecursively()
-            }
-        }
-        File(installer.rootDir, "bin/java").delete()
-        // 不能用 `all { installJava(it) }`：它在第一个 false 处短路。Java 8 排在最前
-        // （ordinal 最小），而它的容器重建要下 20MB+ rootfs 再跑 apt，是最容易失败的一步 ——
-        // 一旦失败，后面 11/17/21 的目录已经被上面删掉了却永远不会重装，
-        // 用户点「一键修复」反而把三个版本全丢了。这里逐个装、失败继续、最后汇总。
-        var allOk = true
-        versionsToRestore.sortedBy { it.ordinal }.forEach { version ->
-            if (!installJava(version)) {
-                allOk = false
-                emitLog("[java] ${version.displayName} 重装失败，其余版本继续")
-            }
-        }
-        allOk
-    }
-
-    private fun javaCandidates(version: JavaVersion): List<String> = paths.javaCandidates(version)
-
-    private fun verifyProot(): Boolean {
-        val prootExec = nativeProotBinary()?.absolutePath ?: "proot"
-        val code = execOnce(prootExec, "--version")
-        if (code == 0) {
-            emitLog("[bootstrap] proot 启动校验通过")
-        }
-        return code == 0
-    }
+    suspend fun clearAndReinstallJava(): Boolean = installerManager.clearAndReinstallJava()
 
     /** 设备内存页大小（16KB 页设备无法执行 4KB 页对齐的旧 ELF） */
     fun pageSize(): String = diagnostics.pageSize()
@@ -2699,82 +997,16 @@ class TermuxRuntime(context: Context) {
     fun ensureRootfsExecutable(): Int = 0
 
     /** 原生运行环境就地校验与刷新：确保目录、原生字体配置及 Shell 环境脚本就位。 */
-    fun fixRootfsPermissions(): Int {
-        var fixed = 0
-        runCatching {
-            nativeRuntimeDir.mkdirs()
-            TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir)
-            ensureShellRcFile()
-            fixed = 1
-        }.onFailure {
-            Log.w(TAG, "fixRootfsPermissions failed: ${it.message}")
-        }
-        return fixed
-    }
+    fun fixRootfsPermissions(): Int = installerManager.fixRootfsPermissions()
 
     /** 兼容空桩：原生组件位于 nativeLibraryDir，无需修补命令包装。 */
     fun repairInstalledCommands(): Int = 0
 
-    /**
-     * 启动服务端前的幂等环境修复，只处理缺失或损坏的运行时文件。
-     */
     suspend fun autoRepairRuntime(
         javaVersion: JavaVersion,
         needsFonts: Boolean,
         vendor: JavaVendor = JavaVendor.Termux
-    ): Int {
-        // FCL 来源不需要也不能走这套修复：它的 JRE 是一整包解压出来的完整运行时，
-        // 不存在「缺 libjli、缺字体缓存、靠 apt 补装」这些状态，跑一遍只会白折腾，
-        // 更糟的是 apt 在服务端运行时还可能把 JVM 弄崩（apt 与 MC 共用 rootfs）。
-        if (vendor == JavaVendor.Fcl) return 0
-        // 所有「来宾容器」链路（Termux+Java8、Proot 全部版本）走容器内修复
-        if (isProotGuestRuntime(vendor, javaVersion)) {
-            if (!isReady()) return 0
-            val profile = resolveProotProfile(vendor, javaVersion)
-            // 直接 await，不要 runBlocking：容器安装最长 900s，runBlocking 会新建独立
-            // Job（不继承调用方取消）并占死一个 IO 线程，用户点「停止」要等它整段跑完
-            val ready = isContainerJavaReady(profile) || installProotJava(profile)
-            if (!ready) {
-                emitLog("[repair] ${profile.displayName} 运行环境不可用")
-                return 0
-            }
-            val fontsReady = !needsFonts || runUbuntu(
-                "test -f /etc/fonts/fonts.conf && test -x /usr/bin/fc-cache",
-                60_000,
-                profile = profile
-            ) == 0
-            if (!fontsReady) {
-                emitLog("[repair] 正在补全 ${profile.displayName} 字体运行库...")
-                val code = runUbuntu(
-                    "export DEBIAN_FRONTEND=noninteractive; " +
-                        "apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 && " +
-                        "apt-get install -y ca-certificates fontconfig fonts-dejavu-core && fc-cache -f",
-                    300_000,
-                    profile = profile
-                )
-                if (code != 0) emitLog("[repair] ${profile.displayName} 字体运行库修复失败，将继续尝试无图形模式启动")
-            }
-            return 0
-        }
-
-        var repaired = ensureJvmComplete(javaVersion)
-        if (needsFonts) {
-            if (!fontRuntimeReady(javaVersion) && repairFontRuntime()) {
-                repaired++
-            }
-            val hasFontFiles = listOf(nativeRuntimeDir, installer.rootDir).any { root ->
-                listOf("share/fonts", "usr/share/fonts").any { rel ->
-                    File(root, rel).walkTopDown().any { it.isFile && it.extension.equals("ttf", ignoreCase = true) }
-                }
-            }
-            if (!hasFontFiles && installFontsNative()) {
-                repaired++
-            }
-        }
-
-        if (repaired > 0) emitLog("[repair] 自动修复完成，共处理 $repaired 项")
-        return repaired
-    }
+    ): Int = installerManager.autoRepairRuntime(javaVersion, needsFonts, vendor)
 
     fun fixDpkgWrapper(): Int = 0
 
@@ -2782,134 +1014,18 @@ class TermuxRuntime(context: Context) {
 
     fun fixAptSources(): Int = 0
 
-    /**
-     * 应用下载源偏好（bootstrap rootfs 下载用）。
-     *
-     * 非 Auto 时该源会被优先尝试，其余按枚举顺序回退；下次 bootstrap 下载生效。
-     * 真身存在 [BootstrapInstaller.preferredMirror]，这里只是给它一个带类型的方法入口。
-     */
-    fun setDownloadMirror(mirror: DownloadMirror) {
-        installer.preferredMirror = mirror
-        termuxInstaller.preferredMirror = mirror
-    }
+    fun setDownloadMirror(mirror: DownloadMirror) = installerManager.setDownloadMirror(mirror)
 
-    /** Applies the selected domestic APT mirror immediately for later Java/dependency installs. */
-    fun setAptMirror(mirror: AptMirror) {
-        val effective = if (mirror == AptMirror.Official) AptMirror.Tuna else mirror
-        preferredAptMirror = effective
-        termuxInstaller.preferredAptMirror = effective
-        if (termuxInstaller.isReady()) {
-            runCatching { termuxInstaller.postSetup() }
-        }
-        emitLog("[apt] 软件源已切换至 ${effective.displayName}")
-    }
+    fun setAptMirror(mirror: AptMirror) = installerManager.setAptMirror(mirror)
 
     fun fixUsrBin(): Int = 0
 
     fun ensureAptConfigs(): Int = 0
 
-    /**
-     * 原生运行环境刷新（幂等，毫秒级）：同步原生 Shell rc 与原生字体配置。
-     */
-    fun refreshTermux(): Int {
-        runCatching { ensureShellRcFile() }
-        runCatching { TermuxAptClient.writeNativeFontConfig(nativeRuntimeDir) }
-        return 1
-    }
+    fun refreshTermux(): Int = installerManager.refreshTermux()
 
-    /**
-     * 判断指定 Java 版本目录及关键共享运行时（`libc++_shared.so` / `libz.so.1` 等）是否完整。
-     *
-     * 缺其中任一共享库（例如仅保留旧迁移的 JDK 目录或 `zlib` 软链损坏）时 `liblaunch.so`
-     * `dlopen(libjli.so)` 会直接失败；这里按真实 `DT_NEEDED` 闭环判完整，驱动 [ensureJvmComplete] 补齐。
-     */
-    private fun isJavaComplete(version: JavaVersion): Boolean {
-        if (version == JavaVersion.Java8) return java8UbuntuReady()
-        val libDirs = nativeRuntimeLibDirs()
-        val hasAllRuntimeLibs = REQUIRED_TERMUX_JVM_SHARED_LIBS.all { libName ->
-            libDirs.any { dir -> File(dir, libName).let { it.isFile && it.length() > 0L } }
-        }
-        if (!hasAllRuntimeLibs) return false
-        return javaCandidates(version).any { path ->
-            val jvmDir = File(path)
-            FclLaunchSpecBuilder.findLibJli(jvmDir) != null ||
-                (File(jvmDir, "bin/java").isFile && File(jvmDir, "lib/libjava.so").isFile)
-        }
-    }
-
-    /**
-     * 启动时校验已安装的 JDK：不完整（如杀后台/覆盖安装后 libjli.so 缺失）时，
-     * 仅重装对应版本。未安装的 JDK 不会被隐式安装。
-     */
-    suspend fun ensureJvmComplete(version: JavaVersion): Int {
-        var repaired = 0
-        if (!isJavaInstalled(version)) return 0
-
-        if (!isJavaComplete(version)) {
-            installer.onLog?.invoke("[bootstrap] ${version.displayName} 运行环境不完整，正在通过原生 APT 修复...")
-            if (version == JavaVersion.Java8) {
-                val repairedJava8 = installProotJava(legacyJava8Profile)
-                if (repairedJava8) repaired++
-                else installer.onLog?.invoke("[bootstrap] Java 8 Ubuntu ARM64 运行时自动修复失败")
-                return repaired
-            }
-            val ok = TermuxAptClient.installPackages(
-                rootPackages = listOf(version.packageName, "ca-certificates-java"),
-                targetDir = nativeRuntimeDir,
-                cacheDir = appContext.cacheDir,
-                preferredMirror = preferredAptMirror,
-                includeTur = (version == JavaVersion.Java11),
-                excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
-                skipInstalledDeps = false,
-                onLog = { emitLog(it) }
-            ).success
-            if (ok && isJavaComplete(version)) {
-                repaired++
-                installer.onLog?.invoke("[bootstrap] ${version.displayName} 运行环境已修复")
-            } else {
-                val msg = "[bootstrap] 警告: ${version.displayName} 运行环境修复失败"
-                installer.onLog?.invoke(msg)
-                emitLog(msg)
-            }
-        }
-
-        // JVM 主体完整 ≠ 运行时可用：cacerts（根证书库）缺失/为空/残缺时，
-        // JVM 能启动但 HTTPS 全部握手失败（`trustAnchors parameter must be
-        // non-empty` / `PKIX path building failed`），用户看到的是 Forge/Fabric 安装器、
-        // 字体库补齐等统统「下载失败」且修复无效。
-        //
-        // 这里用**深度体检**而不是「文件存在就算好」：缺锚点的库能读、非空，
-        // 只判存在会把问题放到用户下一次崩溃里。修的时候先离线补齐（秒级，不动系统包），
-        // 补不好再重装 —— 反了的话弱网下一次白等一分钟还修不回来。
-        val health = cacertsHealth(version)
-        if (health == null || !health.usable) {
-            installer.onLog?.invoke(
-                "[bootstrap] ${version.displayName} 根/证书库异常（${health?.describe() ?: "未安装"}），HTTPS 下载会失败，正在修复..."
-            )
-            if (repairCacertsLocally(version)) {
-                repaired++
-                installer.onLog?.invoke("[bootstrap] ${version.displayName} 证书库已用本机证书包补齐")
-            } else if (TermuxAptClient.installPackages(
-                    rootPackages = listOf(version.packageName, "ca-certificates-java"),
-                    targetDir = nativeRuntimeDir,
-                    cacheDir = appContext.cacheDir,
-                    preferredMirror = preferredAptMirror,
-                    includeTur = (version == JavaVersion.Java11),
-                    excludedDeps = TermuxAptClient.HEADLESS_JDK_EXCLUDED_DEPS,
-                    skipInstalledDeps = false,
-                    onLog = { emitLog(it) }
-                ).success
-            ) {
-                if (cacertsHealth(version)?.usable == true) {
-                    repaired++
-                    installer.onLog?.invoke("[bootstrap] ${version.displayName} 证书库已修复")
-                } else {
-                    installer.onLog?.invoke("[bootstrap] 警告: ${version.displayName} 证书库修复失败，请在「运行环境」中卸载后重新安装该 Java")
-                }
-            }
-        }
-        return repaired
-    }
+    suspend fun ensureJvmComplete(version: JavaVersion): Int =
+        installerManager.ensureJvmComplete(version)
 
     private fun cacertsHealth(version: JavaVersion): TrustStoreHealth? =
         trustStoreManager.cacertsHealth(version)
@@ -2961,18 +1077,11 @@ class TermuxRuntime(context: Context) {
      *
      * 优化：环境已就绪时跳过，避免后台重进应用时重复初始化。
      */
-    suspend fun bootstrap(onProgress: (BootstrapInstaller.InstallPhase, Int) -> Unit): Boolean {
-        val ok = installer.ensureInstalled(onProgress)
-        if (!ok) return false
-        runCatching { ensureShellRcFile() }
-        onProgress(BootstrapInstaller.InstallPhase.DONE, 100)
-        return true
-    }
+    suspend fun bootstrap(onProgress: (BootstrapInstaller.InstallPhase, Int) -> Unit): Boolean =
+        installerManager.bootstrap(onProgress)
 
-    /** 刷新原生 shell 环境脚本，确保 java()/proot()/php() 指向最新已装版本。 */
-    fun fixJavaSymlinks(preferredVersion: JavaVersion? = null) {
-        runCatching { ensureShellRcFile() }
-    }
+    fun fixJavaSymlinks(preferredVersion: JavaVersion? = null) =
+        installerManager.fixJavaSymlinks(preferredVersion)
 
     /**
      * 清理占用指定服务器目录的孤儿 java/MC 进程（app 重启后旧 MC 进程成为孤儿，
@@ -3599,25 +1708,6 @@ class TermuxRuntime(context: Context) {
         if (code == 0) return null
         val tail = executor.lastTail?.trim()?.takeLast(300)
         return "容器内执行 box64 失败（exit=$code）" + if (tail.isNullOrBlank()) "" else "：$tail"
-    }
-
-    /** 极简 GET，只用于取 box64 的 Packages 文本（10KB 级） */
-    private fun httpGetText(url: String): String {
-        val connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Minexa/1.0")
-        }
-        try {
-            connection.connect()
-            if (connection.responseCode !in 200..299) {
-                throw RuntimeException("HTTP ${connection.responseCode}（$url）")
-            }
-            return connection.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            connection.disconnect()
-        }
     }
 
     /**
@@ -4482,12 +2572,6 @@ class TermuxRuntime(context: Context) {
 
         /** 无人值守路径（备份 / 前台服务）的兜底等待时长：超时就强杀，见 [stopMc]。 */
         private const val STOP_GRACE_FALLBACK_MS = 5_000L
-
-        /** 容器可用性探针。只判断「能进容器、shell 可执行」，不碰网络与 apt。 */
-        private const val SHELL_PROBE = "test -x /bin/sh && exit 0"
-
-        /** 探针的超时（给慢设备预留 3 分钟）。 */
-        private const val ROOTFS_PROBE_TIMEOUT_MS = 180_000L
 
         /** 强制停止后等待进程真的消失的时间；等不到也照常返回。 */
         private const val STOP_FORCE_WAIT_MS = 3_000L
