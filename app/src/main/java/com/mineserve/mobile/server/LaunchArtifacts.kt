@@ -1,7 +1,10 @@
 package com.mineserve.mobile.server
 
+import com.mineserve.mobile.data.JavaVersion
+import com.mineserve.mobile.data.ServerCore
 import java.io.File
 import java.util.jar.JarFile
+import java.util.zip.ZipFile
 
 /**
  * 把 installer 的退出码 + 输出尾部翻译成用户能照着做的原因。
@@ -180,3 +183,127 @@ internal fun coreArchiveSmokeCheck(file: File, isPhar: Boolean): String? {
     }.getOrDefault(false)
     return if (ok) null else "启动文件不是有效的 JAR（很可能是错误页或被截断），请重新下载"
 }
+
+/** 根据 MC 版本和核心类型推算推荐 Java 主版本。 */
+internal fun recommendedJavaForMinecraft(mcVersion: String, core: ServerCore): JavaVersion? {
+    if (core == ServerCore.PowerNukkitX || core == ServerCore.Unknown) return null
+    val parts = mcVersion.trim().removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
+    if (parts.isEmpty()) return null
+    val major = parts[0]
+    val minor = parts.getOrNull(1)
+    return when {
+        major >= 26 -> JavaVersion.Java25
+        major == 1 && minor != null && minor >= 21 -> JavaVersion.Java21
+        major == 1 && minor != null && minor >= 17 -> JavaVersion.Java17
+        major == 1 && minor != null -> JavaVersion.Java8
+        else -> null
+    }
+}
+
+/** Forge 1.16 及更早版本：FML 只支持 Java 8/11，Termux 无 Java 11，只能用 Java 8。 */
+internal fun isLegacyForgeMcVersion(mcVersion: String): Boolean {
+    val parts = mcVersion.trim().removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrNull(0) ?: return false
+    val minor = parts.getOrNull(1) ?: return false
+    return major == 1 && minor <= 16
+}
+
+internal fun isLegacyPowerNukkitXVersion(version: String): Boolean =
+    version.trim().removePrefix("v").removePrefix("V").contains("-r", ignoreCase = true) ||
+        version.trim().endsWith("-PNX", ignoreCase = true)
+
+/** Legacy Maven also publishes an unbundled ~7 MB JAR; it cannot run alone. */
+internal fun validateLegacyPowerNukkitXJar(jarFile: File) {
+    try {
+        JarFile(jarFile).use { jar ->
+            val hasEntryPoint = jar.getEntry("cn/nukkit/JarStart.class") != null
+            val hasBundledDependency = jar.getEntry("io/netty/channel/Channel.class") != null ||
+                jar.getEntry("com/google/gson/Gson.class") != null
+            check(hasEntryPoint && hasBundledDependency) {
+                "PowerNukkitX Legacy 当前是未打包依赖的普通 JAR（约 7MB），请删除后重新下载；应用将下载 shaded 核心（约 83MB）"
+            }
+        }
+    } catch (e: RuntimeException) {
+        throw e
+    } catch (e: Exception) {
+        throw RuntimeException("无法校验 PowerNukkitX Legacy 核心：${e.message}", e)
+    }
+}
+
+internal fun updatePowerNukkitXProperties(current: String, port: Int): String {
+    fun setProperty(text: String, key: String, value: String): String {
+        val line = "$key=$value"
+        val pattern = Regex("(?m)^${Regex.escape(key)}=.*$")
+        return if (pattern.containsMatchIn(text)) pattern.replace(text, line)
+        else "$text${if (text.isNotEmpty() && !text.endsWith("\n")) "\n" else ""}$line\n"
+    }
+    return setProperty(setProperty(current, "server-port", port.toString()), "allow-shaded", "true")
+}
+
+internal fun requireInstallerLaunchArtifacts(core: ServerCore, serverDir: File) {
+    val ready = when (core) {
+        ServerCore.Forge -> serverDir.walkTopDown().any { it.name == "unix_args.txt" } ||
+            serverDir.walkTopDown().any { it.isFile && it.name.startsWith("forge-") && it.name.endsWith(".jar") && !hasForgeInstallerMainClass(it) }
+        ServerCore.NeoForge -> File(serverDir, "libraries/net/neoforged/neoforge")
+            .walkTopDown().any { it.name == "unix_args.txt" }
+        ServerCore.Quilt -> File(serverDir, "quilt-server-launch.jar").isFile
+        else -> true
+    }
+    check(ready) { "${core.displayName} installer 未生成启动文件，请检查安装日志和网络后重试" }
+}
+
+/**
+ * 旧版 Forge（≤1.16）的可启动 jar：顶层 wrapper（Main-Class=ServerLaunchWrapper，
+ * 通过 Class-Path 清单加载 libraries）或 libraries 下的 forge-*-server.jar。
+ */
+internal fun findLegacyForgeServerJar(serverDir: File, javaVersion: JavaVersion): File? {
+    val topLevel = serverDir.listFiles()?.filter { it.isFile } ?: emptyList()
+    val libraries = File(serverDir, "libraries/net/minecraftforge/forge")
+        .takeIf { it.isDirectory }
+        ?.walkTopDown()
+        ?.filter { it.isFile }
+        ?: emptySequence()
+    return (topLevel.asSequence() + libraries)
+        .filter { file ->
+            file.name.startsWith("forge-") && file.name.endsWith(".jar") &&
+                isLegacyForgeServerJar(file, serverDir, javaVersion)
+        }
+        .maxByOrNull { it.lastModified() }
+}
+
+internal fun isLegacyForgeServerJar(file: File, serverDir: File, javaVersion: JavaVersion): Boolean {
+    val mainClass = runCatching {
+        JarFile(file).use { jar ->
+            jar.manifest?.mainAttributes?.getValue("Main-Class")
+        }
+    }.getOrNull() ?: return false
+    if (mainClass.contains("SimpleInstaller", ignoreCase = true)) return false
+    return mainClass.contains("ServerLaunchWrapper", ignoreCase = true) ||
+        mainClass.contains("FMLServerTweaker", ignoreCase = true) ||
+        mainClass.contains("net.minecraftforge.server.ServerMain", ignoreCase = true)
+}
+
+internal fun isForgeInstallerJar(file: File, serverDir: File, javaVersion: JavaVersion): Boolean {
+    if (hasForgeInstallerMainClass(file)) return true
+    return runCatching {
+        ZipFile(file).use { zip ->
+            zip.getEntry("net/minecraftforge/installer/SimpleInstaller.class") != null
+        }
+    }.getOrDefault(false)
+}
+
+/**
+ * 启动产物的结构性冒烟检查，失败时抛异常（调用方负责清理半成品目录）。
+ */
+internal fun requireDownloadedCoreLaunchable(core: ServerCore, serverDir: File, fileName: String) {
+    val file = File(serverDir, fileName)
+    val reason = coreArchiveSmokeCheck(file, isPhar = core == ServerCore.PocketMine)
+    check(reason == null) { "${core.displayName}：$reason" }
+}
+
+internal fun hasForgeInstallerMainClass(file: File): Boolean = runCatching {
+    JarFile(file).use { jar ->
+        jar.manifest?.mainAttributes?.getValue("Main-Class")
+            ?.contains("SimpleInstaller", ignoreCase = true) == true
+    }
+}.getOrDefault(false)

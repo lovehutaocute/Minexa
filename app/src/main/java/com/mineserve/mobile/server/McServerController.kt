@@ -3,27 +3,23 @@ package com.mineserve.mobile.server
 import android.util.Log
 import com.mineserve.mobile.R
 import com.mineserve.mobile.McApplication
-import com.mineserve.mobile.data.ServerEventNotifier
-import com.mineserve.mobile.data.InstallStep
-import com.mineserve.mobile.data.JavaVersion
-import com.mineserve.mobile.data.JavaVendor
-import com.mineserve.mobile.data.JvmFlavor
-import com.mineserve.mobile.data.InstalledCore
-import com.mineserve.mobile.data.McConfig
-import com.mineserve.mobile.data.RuntimeKind
-import com.mineserve.mobile.data.MultiThreadDownloader
-import com.mineserve.mobile.data.FileOps
-import com.mineserve.mobile.data.BdsDigestStore
-import com.mineserve.mobile.data.BdsVersionCatalogLoader
 import com.mineserve.mobile.data.DownloadSourceHealth
+import com.mineserve.mobile.data.FileOps
+import com.mineserve.mobile.data.InstallStep
+import com.mineserve.mobile.data.InstalledCore
+import com.mineserve.mobile.data.JavaVendor
+import com.mineserve.mobile.data.JavaVersion
+import com.mineserve.mobile.data.JvmFlavor
+import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.ProotDistro
+import com.mineserve.mobile.data.RuntimeKind
 import com.mineserve.mobile.data.ServerCore
-import com.mineserve.mobile.data.ServerStorage
-import com.mineserve.mobile.data.StorageLocation
-import com.mineserve.mobile.data.MinecraftVersionNormalizer
+import com.mineserve.mobile.data.ServerEventNotifier
 import com.mineserve.mobile.data.ServerRepository
-import com.mineserve.mobile.data.StepStatus
+import com.mineserve.mobile.data.ServerStorage
 import com.mineserve.mobile.data.StartupPhase
+import com.mineserve.mobile.data.StepStatus
+import com.mineserve.mobile.data.StorageLocation
 import com.mineserve.mobile.data.isProotGuestRuntime
 import com.mineserve.mobile.data.provides
 import com.mineserve.mobile.runtime.TermuxRuntime
@@ -33,39 +29,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.jar.JarFile
 
 /**
  * MC 服务端控制器：
@@ -82,378 +54,13 @@ class McServerController(
     val startupFailures = _startupFailures.asSharedFlow()
 
     private val versionCatalog = CoreVersionCatalog(repo.context) { termux.emitLog(it) }
+    private val downloads = CoreDownloadCoordinator(termux, repo, versionCatalog)
 
     init {
         // 源健康度需要落盘才有意义（进程重启后不该又回到「坏源优先」）。
         DownloadSourceHealth.attach(
             File(repo.context.filesDir, "download-source-health.tsv")
         )
-    }
-
-    /**
-     * Forge installer 的 maven 镜像（BMCLAPI，与官方仓同步）。
-     *
-     * Forge 的 installer 认 `--mirror <URL>` 并真正改写下载 URL（1.12.2 / 1.16.5
-     * 实测也认，不只是 1.17+），镜像不可用时它自己回落官方源。国内直连
-     * maven.minecraftforge.net / maven.neoforged.net 会被 Connection reset。
-     *
-     * ⚠ 仅对 Forge 生效。NeoForge 用的是 neoforged/LegacyInstaller，它虽然接受
-     * `--mirror`，但那个参数只喂给赞助横幅（`MirrorData`），下载器根本不读 ——
-     * 实测传 `http://127.0.0.1:9/` 仍照常访问 maven.neoforged.net。所以 NeoForge
-     * 的调用点不传本值，改走 [preDownloadInstallerLibraries] 预下依赖库。
-     */
-    private val installerMavenMirror = "https://bmclapi2.bangbang93.com/maven/"
-
-    /**
-     * 单个依赖库的下载源序列（镜像在前、官方源兜底在后）。
-     *
-     * BMCLAPI 的 maven 映射（与官方 releases、libraries 两个仓库同步）：
-     * - maven.neoforged.net/releases 下的路径 → bmclapi2.bangbang93.com/maven 下同路径
-     * - libraries.minecraft.net 下的路径      → bmclapi2.bangbang93.com/maven 下同路径
-     *
-     * typetools、guava 这类库不在 NeoForged 自家仓库而在 Maven Central，
-     * BMCLAPI 偶发限速/CDN 抖动时会拉不到（2026-11-20 真机 70 库挂 2 个），
-     * 所以再加一道阿里云 public 仓（Maven Central 全量镜像，国内稳定）：
-     * 没有该构件时返回 404，会顺位跳到下一个源，不会误命中。
-     */
-    private fun neoforgeLibraryMirrors(url: String): List<String> = buildList {
-        if (url.startsWith("https://maven.neoforged.net/releases/")) {
-            val path = url.removePrefix("https://maven.neoforged.net/releases/")
-            add("https://bmclapi2.bangbang93.com/maven/$path")
-            add("https://maven.aliyun.com/repository/public/$path")
-        }
-        if (url.startsWith("https://libraries.minecraft.net/")) {
-            val path = url.removePrefix("https://libraries.minecraft.net/")
-            add("https://bmclapi2.bangbang93.com/maven/$path")
-        }
-        add(url)
-    }
-
-    private suspend fun runInstallerWithRetry(
-        jarPath: String,
-        serverDir: File,
-        label: String,
-        tempDir: File,
-        javaVersion: JavaVersion,
-        javaVendor: JavaVendor = JavaVendor.Termux,
-        mirrorUrl: String? = null
-    ): InstallerOutcome {
-        val prootGuest = isProotGuestRuntime(javaVendor, javaVersion)
-        // Installer runs before start(), so repair the selected JDK wrapper here as well.
-        // 来宾链路没有宿主侧的 java 包装器可修，跳过（容器内的 JDK 由 apt 管）。
-        // FCL 来源整包自带运行时，autoRepairRuntime 内部直接返回，不会碰 apt。
-        // 只在循环外跑一次：这是自愈动作，重试第二轮再跑纯属浪费几十秒。
-        if (!prootGuest) {
-            termux.autoRepairRuntime(javaVersion, needsFonts = false, vendor = javaVendor)
-        }
-        // 先按 jar 本体探测参数能力，避免给老 installer 传它不认识的 --mirror：
-        // Forge 1.7.10 会直接 UnrecognizedOptionException 抛栈退出（白跑一轮 + 吓人）。
-        // 注意：只有 Forge（2.0 installer）的下载器真的读 --mirror；NeoForge 的
-        // LegacyInstaller 只把它当赞助横幅，所以 NeoForge 调用点根本不传 mirrorUrl
-        // （靠 preDownloadInstallerLibraries 预下依赖库），别在这里给它补。
-        val probe = mirrorUrl?.let { InstallerCapabilities.probe(File(jarPath)) }
-        val canMirror = probe?.supported == true
-        probe?.readFailure?.let {
-            termux.emitLog("[install] installer 包无法解析（$it），先按支持 --mirror 处理；若安装失败请重新下载核心")
-        }
-        if (mirrorUrl != null && probe != null && !probe.supported) {
-            termux.emitLog("[install] ${File(jarPath).name} 未声明 --mirror 参数，直接使用官方源")
-        }
-        // 执行序列 M → N → M → M：只在**第 1 次失败后**摘掉镜像做一次能力探测，
-        // 之后恒用镜像。不能单调降级（国内「带镜像失败」多半是 CDN 抖动，剩余重试
-        // 全打在不可达的官方源上等于白烧配额），也不能反复探测（最后一发要留在镜像上）。
-        var useMirror = canMirror
-        var probedWithoutMirror = false
-        val maxAttempts = if (canMirror) 4 else 3
-        // 信任库属性整个方法只算一次：首次可能 fork 一个 JVM 做 keytool 校验（按 mtime 缓存）。
-        // 用 installerTrustStoreProps 而不是 javaTrustStoreProps：installer 由
-        // `$PREFIX/bin/java` 包装器启动，实际 JVM 未必是「所选版本」那一套，
-        // 后者「体检健康就不注入」的短路会让 installer 跑在另一套坏库上。
-        var termuxProps: Array<String>? = null
-        fun props(): Array<String> = termuxProps ?: termux.installerTrustStoreProps(javaVersion).also {
-            termuxProps = it
-        }
-        var lastCode = 1
-        // 最后一次执行的输出尾部：失败归因全靠它（installer 只吐一个 exit code 等于没说）。
-        var lastTail = ""
-        // 总时长预算：单次 900s × 4 次 = 最坏一小时，界面全程「安装中」，体验上等于死机。
-        // 改成「总预算 20 分钟，单次仍封顶 900s，后面的尝试按剩余时间递减」：
-        // 既保留了「第一次给足时间慢慢拉库」的宽容度，又保证最坏 20 分钟必出结论。
-        val budgetStartMs = System.currentTimeMillis()
-        var lastAttemptTimeoutMs = INSTALLER_TIMEOUT_MS
-        for (attempt in 1..maxAttempts) {
-            val remainingMs = INSTALLER_TOTAL_BUDGET_MS - (System.currentTimeMillis() - budgetStartMs)
-            if (remainingMs <= 0L) {
-                termux.emitLog(
-                    "[install] $label 安装总时长已用满预算（最多 $INSTALLER_MAX_TOTAL_MINUTES 分钟），" +
-                        "停止重试（最后一次 exit=$lastCode）"
-                )
-                return InstallerOutcome(
-                    code = 124,
-                    tail = lastTail,
-                    // 报实际可能等到的上限（20 分钟预算 + 最后一次 2 分钟下限），
-                    // 写 20 会和用户掐表的结果对不上。
-                    timeoutMinutes = INSTALLER_MAX_TOTAL_MINUTES
-                )
-            }
-            // 最后一次尝试给足剩余时间；但每次都不少于 2 分钟，否则「剩余 10 秒」这种
-            // 尝试等于必然失败，白白多写一份误导人的日志。
-            val attemptTimeoutMs = remainingMs
-                .coerceAtMost(INSTALLER_TIMEOUT_MS)
-                .coerceAtLeast(INSTALLER_MIN_ATTEMPT_MS)
-            lastAttemptTimeoutMs = attemptTimeoutMs
-            val effectiveMirror = if (useMirror) mirrorUrl else null
-            // jopt 的 --mirror <URL>；镜像失效时 installer 自己会回落官方源。
-            val mirrorArgs = effectiveMirror?.let { arrayOf("--mirror", it) } ?: emptyArray<String>()
-            lastCode = when {
-                // 容器分支以前只回一个退出码，失败归因直接断在这里 —— 而 PRoot 容器
-                // 恰恰是 NeoForge 最容易「卡在拉库」的那条路。它内部已经用带捕获的
-                // exec，所以执行完把那条命令的尾部取回来即可。
-                prootGuest -> {
-                    // 先记下当前尾部。runProotInstaller 在 rootfs 修复失败时会直接返回 126、
-                    // 根本没跑 installer；这种情况下 executor.lastTail 还停在上一条命令
-                    // （甚至是上一次 attempt 的 installer 输出），拿它当归因会把方向指错。
-                    // 尾部没变 ⇒ 这次没真正执行过，就当没有尾部，让文案只报退出码。
-                    val tailBefore = termux.lastExecTail()
-                    val code = termux.runProotInstaller(
-                        jarPath,
-                        serverDir,
-                        timeoutMs = attemptTimeoutMs,
-                        profile = termux.resolveProotProfile(javaVendor, javaVersion),
-                        mirrorUrl = effectiveMirror
-                    )
-                    val tailAfter = termux.lastExecTail()
-                    lastTail = if (tailAfter != tailBefore) tailAfter else ""
-                    code
-                }
-                else -> {
-                    val injected = if (javaVendor == JavaVendor.Fcl && termux.fclHasUsableCacerts(javaVersion)) {
-                        emptyArray()
-                    } else {
-                        props().also {
-                            if (attempt == 1 && it.isNotEmpty() && javaVendor == JavaVendor.Fcl) {
-                                termux.emitLog("[install] Pojav JRE 自带证书库不可用，已注入并集信任库")
-                            }
-                        }
-                    }
-                    val result = termux.runHostJavaCommandCapturing(
-                        vendor = javaVendor,
-                        javaVersion = javaVersion,
-                        serverDir = serverDir,
-                        args = listOf(*injected, "-jar", jarPath, "--installServer", serverDir.absolutePath, *mirrorArgs),
-                        timeoutMs = attemptTimeoutMs
-                    )
-                    lastTail = result.tail
-                    result.code
-                }
-            }
-            if (lastCode == 0) return InstallerOutcome(0, lastTail)
-            if (attempt == 1 && canMirror) {
-                // 第一次失败：可能是参数不被识别，也可能是网络抖动 —— 摘一次镜像来区分
-                useMirror = false
-                probedWithoutMirror = true
-                termux.emitLog("[install] $label 带镜像安装失败（exit=$lastCode），去掉镜像验证是否是参数问题...")
-            } else if (probedWithoutMirror) {
-                // 探测轮也失败 → 不是参数问题，恢复镜像继续试
-                probedWithoutMirror = false
-                useMirror = canMirror
-            }
-            if (attempt < maxAttempts) {
-                termux.emitLog("[install] $label 安装失败，准备第 ${attempt + 1}/$maxAttempts 次尝试...")
-                delay(attempt * 2_000L)
-            }
-        }
-        return InstallerOutcome(lastCode, lastTail, lastAttemptTimeoutMs / 60_000)
-    }
-
-    /** 一次 installer 执行的结果：退出码 + 输出尾部（尾部用于失败归因）。 */
-    private data class InstallerOutcome(
-        val code: Int,
-        val tail: String,
-        /** 最后一次尝试实际允许的时长（分钟），超时文案里要报真实值而不是固定 15。 */
-        val timeoutMinutes: Long = 15
-    )
-
-    private val json = Json { ignoreUnknownKeys = true }
-
-    /** 解析 installer jar 里的依赖清单；解析失败只记日志，不阻断安装。 */
-    private fun installerLibraries(
-        installerJar: File
-    ): Pair<List<InstallerLibraryManifest.Entry>, String?> = try {
-        InstallerLibraryManifest.libraries(installerJar) to null
-    } catch (e: Exception) {
-        // 异常类型要打出来：ZipException = jar 损坏（该重新下载），
-        // 其它（JsonDecodingException 等）= 清单格式变了，两种故障方向不同。
-        val detail = "${e.javaClass.simpleName}: ${e.message}"
-        termux.emitLog("[install] 读取 installer 依赖清单失败（$detail），跳过依赖库预下载")
-        emptyList<InstallerLibraryManifest.Entry>() to detail
-    }
-
-    /**
-     * 预下载结果。[manifestError] 非空 = installer 包本身读不动（损坏/半下载），
-     * 这是与「镜像拉不到库」完全不同的故障方向，必须带回调用方写进最终异常消息里 ——
-     * 否则用户只看到 `exit=1`，不知道该重下核心还是该换网络。
-     */
-    private data class PreDownloadReport(
-        val failed: Int = 0,
-        val total: Int = 0,
-        val manifestError: String? = null
-    )
-
-    /**
-     * NeoForge 专用：跑 installer 前，把依赖库逐个预下载到 serverDir/libraries/。
-     *
-     * 为什么不能用 --mirror 解决：NeoForge 的 installer 是 neoforged/LegacyInstaller
-     * （与 MinecraftForge installer 不同源）。它虽解析 --mirror，但 Mirror 只被拿来显示
-     * 「赞助横幅」，**不重写任何下载 URL** —— 库照样从 maven.neoforged.net 拉，国内直接
-     * Connection reset/timeout（2026-11-20 的用户日志即此）。而它的 Downloader 对
-     * 「已存在且 sha1 匹配」的文件直接跳过网络，所以预下载是正解：下好之后 installer
-     * 顺带替我们复检一遍校验和。
-     *
-     * 不抛异常：单库下载失败时 installer 仍会自己重试（官方源兜底）。
-     * 安装重跑（auto-repair 路径）同样受益：已下好的库 sha1 匹配即跳过。
-     */
-    private suspend fun preDownloadInstallerLibraries(
-        installerJar: File,
-        serverDir: File,
-        mirrorsFor: (String) -> List<String>,
-        onPhase: (String) -> Unit = {}
-    ): PreDownloadReport = coroutineScope {
-        val (libraries, manifestError) = installerLibraries(installerJar)
-        if (libraries.isEmpty()) {
-            return@coroutineScope PreDownloadReport(total = 0, manifestError = manifestError)
-        }
-        termux.emitLog("[install] 依赖库清单 ${libraries.size} 个（install_profile + version json 合并）")
-        // 规范化根目录：库路径来自远端 jar 内的 JSON，必须挡住 ../ 穿越写到 libraries/ 之外
-        val libsRoot = File(serverDir, "libraries").canonicalFile
-
-        // 串行下 70+ 个小文件时，RTT 累加成主耗时（NeoForge 安装慢的真因）。
-        // 6 路并发只压小文件整档下载，每文件的重试/校验语义完全不变。
-        val parallelism = minOf(LIB_DOWNLOAD_PARALLELISM, libraries.size).coerceAtLeast(1)
-        val permits = Semaphore(parallelism)
-        val ok = AtomicInteger(0)
-        val already = AtomicInteger(0)
-        val failed = AtomicInteger(0)
-        val finished = AtomicInteger(0)
-        termux.emitLog("[install] 依赖库预下载：$parallelism 路并发")
-        onPhase("依赖库 0/${libraries.size}")
-
-        libraries.mapIndexed { _, lib ->
-            async(Dispatchers.IO) {
-                permits.withPermit {
-                    currentCoroutineContext().ensureActive() // 用户点「取消安装」必须能立刻停下
-                    // 规范化后必须仍在 libraries/ 下：path 来自远端 jar 内的 JSON，挡住 ../ 穿越
-                    val target = InstallerLibraryManifest.resolveTarget(libsRoot, lib.path)
-                    if (target == null) {
-                        termux.emitLog("[install] 跳过越界的库路径：${lib.path}")
-                    } else if (target.exists() && lib.sha1 != null && sha1Of(target) == lib.sha1) {
-                        already.incrementAndGet()
-                    } else {
-                        var done = false
-                        // 两轮重试：BMCLAPI 的短时限速/CDN 抖动是真机实测过的失败模式
-                        // （70 个库挂 2 个），单个库多试一轮就能救回来。
-                        for (round in 0 until 2) {
-                            for (candidate in mirrorsFor(lib.url)) {
-                                currentCoroutineContext().ensureActive()
-                                if (downloadSmallFile(candidate, target, expectedSha1 = lib.sha1)) {
-                                    done = true
-                                    break
-                                }
-                            }
-                            if (done) break
-                            if (round == 0) delay(3_000)
-                        }
-                        if (done) ok.incrementAndGet() else {
-                            failed.incrementAndGet()
-                            termux.emitLog("[install] 依赖库下载失败：${lib.path}")
-                        }
-                    }
-                    val n = finished.incrementAndGet()
-                    if (n % 10 == 0 || n == libraries.size) {
-                        termux.emitLog("[install] 依赖库预下载进度：$n/${libraries.size}")
-                        onPhase("依赖库 $n/${libraries.size}")
-                    }
-                }
-            }
-        }.awaitAll()
-
-        termux.emitLog(
-            "[install] 依赖库预下载：新下 ${ok.get()}、已存在 ${already.get()}" +
-                (if (failed.get() > 0) "、失败 ${failed.get()}（installer 会用官方源重试）" else "，全部就绪")
-        )
-        PreDownloadReport(failed.get(), libraries.size, manifestError)
-    }
-
-    private fun sha1Of(file: File): String? = runCatching {
-        val digest = MessageDigest.getInstance("SHA-1")
-        file.inputStream().use { input ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        digest.digest().joinToString("") { "%02x".format(it) }
-    }.getOrNull()
-
-    /**
-     * 小文件整档下载（库 jar 几百 KB～几 MB）：失败删临时文件返回 false，不抛异常。
-     * 边下边算 SHA-1（避免落盘后再次全量读盘）且在 2xx 读至 EOF 后复用 HTTP Keep-Alive 连接。
-     */
-    private fun downloadSmallFile(urlStr: String, target: File, expectedSha1: String? = null): Boolean {
-        ModpackDownloader.ensureKeepAlivePoolConfigured()
-        val tmp = File(target.parentFile, "${target.name}.${Thread.currentThread().id}.part")
-        var conn: HttpURLConnection? = null
-        var keepAlive = false
-        return try {
-            target.parentFile?.let { if (!it.isDirectory) it.mkdirs() }
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 60_000
-                setRequestProperty("User-Agent", "Minexa/1.0")
-                setRequestProperty("Connection", "keep-alive")
-                setRequestProperty("Accept-Encoding", "identity")
-            }
-            // 非 200 也走异常分支：catch 里统一删 .part，避免把 0 字节/半截文件
-            // 留在库里（下次启动被当成「已下载」）。
-            if (conn.responseCode != 200) {
-                runCatching { conn.errorStream?.close() }
-                throw RuntimeException("HTTP ${conn.responseCode}")
-            }
-            val digest = expectedSha1?.let { MessageDigest.getInstance("SHA-1") }
-            val buf = ByteArray(128 * 1024)
-            conn.inputStream.use { input ->
-                java.io.BufferedOutputStream(tmp.outputStream(), buf.size).use { output ->
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        if (n == 0) continue
-                        output.write(buf, 0, n)
-                        digest?.update(buf, 0, n)
-                    }
-                    output.flush()
-                }
-            }
-            keepAlive = true
-            if (expectedSha1 != null && digest != null) {
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actual.equals(expectedSha1, ignoreCase = true)) {
-                    throw RuntimeException("SHA-1 mismatch")
-                }
-            }
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-            }
-            true
-        } catch (e: Exception) {
-            runCatching { tmp.delete() }
-            false
-        } finally {
-            if (!keepAlive) runCatching { conn?.disconnect() }
-        }
     }
 
     /** 崩溃报告管理器：MC 进程异常退出时捕获日志生成报告 */
@@ -634,368 +241,11 @@ class McServerController(
         customName: String,
         onProgress: (Long, Long, Long) -> Unit,
         onPhase: (String) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        termux.beginInstallCapture()
-        try {
-            downloadCoreLocked(config, customName, onProgress, onPhase)
-        } catch (t: Throwable) {
-            // 用户点「取消」不是故障：既不写失败现场，也不该把它算成一次「装不上」。
-            // 判断必须放在最前面 —— CancellationException 也是 Throwable，
-            // 顺手落盘会让 crash-logs 里堆满「取消」记录，把真正的故障埋掉。
-            if (t is CancellationException) throw t
-            persistInstallFailure(config, t, termux.endInstallCapture())
-            throw t
-        } finally {
-            // 成功路径也在这里收尾：不清空的话，下一次安装会复用到这次的日志尾巴。
-            termux.endInstallCapture()
-        }
-    }
-
-    /**
-     * 安装/下载失败时把本次全程日志写成独立文件。
-     *
-     * 落点故意选 `crash-logs/`：那里的文件在「崩溃报告」页已经可以预览和导出，用户不必
-     * 学一套新的路径。文件名用 `install_` 前缀与崩溃报告区分。
-     */
-    private fun persistInstallFailure(config: McConfig, cause: Throwable, lines: List<String>) {
-        if (lines.isEmpty()) return
-        runCatching {
-            val dir = File(termux.installer.rootDir, "home/crash-logs").apply { mkdirs() }
-            val now = Date()
-            val file = File(dir, "install_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.txt")
-            val header = buildString {
-                append("=== Minexa 安装失败现场 ===\n")
-                append("时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)}\n")
-                append("核心: ${config.selectedCore.displayName} (${config.selectedCore})\n")
-                append("MC 版本: ${config.mcVersion}\n")
-                append("Java: ${config.selectedJavaVersion.displayName} / ${config.selectedJavaVendor}\n")
-                append("失败原因: ${cause.message ?: cause::class.java.simpleName}\n")
-                append("=== 日志（本次安装全程，共 ${lines.size} 行）===\n")
-            }
-            file.writeText(header + lines.joinToString("\n"))
-            termux.emitLog("[install] 安装失败现场已保存：${file.absolutePath}（崩溃报告页可导出）")
-        }
-    }
-
-    private suspend fun downloadCoreLocked(
-        config: McConfig,
-        customName: String,
-        onProgress: (Long, Long, Long) -> Unit,
-        onPhase: (String) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        val normalizedConfig = config.copy(
-            mcVersion = MinecraftVersionNormalizer.forCore(config.selectedCore, config.mcVersion)
-        )
-        if (normalizedConfig.mcVersion != config.mcVersion) {
-            termux.emitLog("[version] Minecraft target normalized from ${config.mcVersion} to ${normalizedConfig.mcVersion}")
-        }
-        // 版本为空只可能来自「刚切过核心、还没重新选版本」。这里兜底拒绝：
-        // 放行的话 resolveDownloadUrls 会拼出一个 404，报错位置离真正的原因很远。
-        if (normalizedConfig.mcVersion.isBlank()) {
-            throw RuntimeException("未选择版本号，请先在下载页选择要下载的版本")
-        }
-        // BDS 是唯一「下载的是 zip 而不是单个 jar」的核心：官方包里有主程序 + 一批
-        // 动态库 + 默认配置，必须整体解压，不能塞进 server.jar 路径当 JAR 处理。
-        if (normalizedConfig.selectedCore == ServerCore.Bds) {
-            return@withContext downloadBds(customName, normalizedConfig.mcVersion, onProgress)
-        }
-        // 统一存储目录必须先可写：没有文件权限时 mkdirs 会静默失败，
-        // 届时错误会推迟到几十秒后以「下载完成但找不到文件」的形式出现。
-        ServerStorage.requireInternalWritable(repo.context)
-        if (normalizedConfig.selectedCore.needsInstaller &&
-            !termux.isJavaInstalled(normalizedConfig.selectedJavaVersion, normalizedConfig.selectedJavaVendor)
-        ) {
-            throw RuntimeException("${normalizedConfig.selectedJavaVersion.displayName} is not installed. Install and verify it before running ${normalizedConfig.selectedCore.displayName} installer.")
-        }
-        // 目录名统一自动生成（server-日期-核心-随机串），[customName] 只做显示名。
-        // 去重仍然必要：随机串撞车或同一秒内并发创建时，追加 _2、_3 直到找到空目录。
-        val dirName = uniqueDirNameIn(autoDirName(normalizedConfig.selectedCore))
-        termux.emitLog("[install] 目录名：$dirName（显示名：$customName）")
-        val jarPath = termux.serverJarFileFor(dirName).absolutePath
-        try {
-            downloadCoreTo(jarPath, normalizedConfig, dirName, onProgress)
-        } catch (t: Throwable) {
-            // 下载失败（含用户取消）必须把这个刚创建的空壳目录整个删掉：
-            // 多线程下载器失败时**故意保留**分片以便续传（server.jar.partmeta +
-            // server.jar.part<offset>），而启动扫描的判据是「目录里有文件就算核心」，
-            // 于是下次回前台它会被登记成一台点开就报「启动文件缺失」的幽灵服务器。
-            // 这里删的是本次自动生成的新目录，不含用户数据。
-            FileOps.deleteRecursively(termux.serverDirFor(dirName))
-            throw t
-        }
-        // 新核心目录下创建 eula.txt 和 plugins/ 目录。
-        // 这里显式建目录（serverDirFor 已改成纯解析，不再顺手 mkdirs）。
-        val serverDir = termux.ensureServerDir(dirName)
-        if (normalizedConfig.selectedCore == ServerCore.PowerNukkitX) {
-            val properties = File(serverDir, "server.properties")
-            val current = if (properties.exists()) properties.readText() else ""
-            properties.writeText(updatePowerNukkitXProperties(current, normalizedConfig.localPort))
-            PowerNukkitXConfigManager(termux).updatePort(dirName, normalizedConfig.localPort)
-        }
-        // NeoForge/Quilt：下载的是 installer.jar，执行安装命令生成启动环境（首次需下载依赖）
-        if (normalizedConfig.selectedCore.needsInstaller) {
-            termux.emitLog("[install] 正在执行 ${config.selectedCore.displayName} installer，首次安装需下载依赖，请耐心等待...")
-            // 主包已下完，字节进度不会再动：从这里开始改报阶段文本，否则进度条停在 100%
-            // 而 installer 可能还要跑 3~8 分钟，用户只会认为卡死。
-            onPhase("${normalizedConfig.selectedCore.displayName} 安装中")
-            val installerTempDir = File(termux.installer.rootDir, "tmp").apply { mkdirs() }
-            when (normalizedConfig.selectedCore) {
-                ServerCore.Forge -> {
-                    val outcome = runInstallerWithRetry(
-                        jarPath, serverDir, normalizedConfig.selectedCore.displayName, installerTempDir,
-                        normalizedConfig.selectedJavaVersion, normalizedConfig.selectedJavaVendor,
-                        installerMavenMirror
-                    )
-                    if (outcome.code != 0) {
-                        // 半成品目录必须清掉：留着它，下次回前台 scanUnregisteredServers
-                        // 会因「目录里有文件」把它登记成 Forge 核心，用户看到一台
-                        // 点开就报「启动文件缺失」的幽灵服务器。BDS 路径一直这么做。
-                        FileOps.deleteRecursively(serverDir)
-                        throw RuntimeException(explainInstallerFailure(
-                            normalizedConfig.selectedCore.displayName, outcome.code, outcome.tail,
-                            outcome.timeoutMinutes
-                        ))
-                    }
-                }
-                ServerCore.NeoForge -> {
-                    // LegacyInstaller 不吃 --mirror（见 preDownloadInstallerLibraries 注释），
-                    // 先把依赖库经 BMCLAPI 预下到位，installer 再离线校验。
-                    val report = preDownloadInstallerLibraries(
-                        File(jarPath), serverDir, ::neoforgeLibraryMirrors, onPhase
-                    )
-                    if (report.failed > 0) {
-                        termux.emitLog("[install] 有 ${report.failed} 个依赖库未预下载成功，installer 将尝试官方源")
-                    }
-                    onPhase("${normalizedConfig.selectedCore.displayName} installer 运行中")
-                    val outcome = runInstallerWithRetry(
-                        jarPath, serverDir, normalizedConfig.selectedCore.displayName, installerTempDir,
-                        normalizedConfig.selectedJavaVersion, normalizedConfig.selectedJavaVendor
-                    )
-                    if (outcome.code != 0) {
-                        FileOps.deleteRecursively(serverDir)
-                        // 失败原因要写清方向：jar 损坏 → 重下核心；库拉不到 → 换网络/重试。
-                        val hint = buildString {
-                            append(explainInstallerFailure(
-                                normalizedConfig.selectedCore.displayName, outcome.code, outcome.tail,
-                                outcome.timeoutMinutes
-                            ))
-                            if (report.manifestError != null) {
-                                append("；installer 包无法解析（${report.manifestError}），请重新下载核心")
-                            } else if (report.failed > 0) {
-                                append("；${report.failed}/${report.total} 个依赖库未能预下载，多为镜像不可达")
-                            }
-                        }
-                        throw RuntimeException(hint)
-                    }
-                }
-                ServerCore.Quilt -> {
-                    val quiltOutcome = runQuiltInstaller(
-                        jarPath = jarPath,
-                        serverDir = serverDir,
-                        mcVersion = normalizedConfig.mcVersion,
-                        loaderVersion = null,
-                        vendor = normalizedConfig.selectedJavaVendor,
-                        javaVersion = normalizedConfig.selectedJavaVersion
-                    )
-                    if (quiltOutcome.code != 0) {
-                        FileOps.deleteRecursively(serverDir)
-                        throw RuntimeException(explainInstallerFailure(
-                            normalizedConfig.selectedCore.displayName, quiltOutcome.code,
-                            quiltOutcome.tail, quiltOutcome.timeoutMinutes
-                        ))
-                    }
-                }
-                else -> {}
-            }
-            // 产物复检失败同样是「装了一半」：不清理就会留下幽灵服务器
-            runCatching { requireInstallerLaunchArtifacts(normalizedConfig.selectedCore, serverDir) }
-                .onFailure { e ->
-                    FileOps.deleteRecursively(serverDir)
-                    throw e
-                }
-            termux.emitLog("[install] ${normalizedConfig.selectedCore.displayName} 安装完成")
-        }
-        val eula = File(serverDir, "eula.txt")
-        if (!eula.exists()) eula.writeText("eula=true\n")
-        File(serverDir, "plugins").mkdirs()
-        // PocketMine 的核心是 .phar（PHP 运行），Allay 保持 server.jar（Java 运行）
-        val serverFileName = if (normalizedConfig.selectedCore == ServerCore.PocketMine) {
-            val phar = File(serverDir, "PocketMine-MP.phar")
-            File(jarPath).renameTo(phar)
-            phar.name
-        } else "server.jar"
-        // 统一的「安装完成」判据：凡是**启动文件就是 server.jar** 的核心，都过一遍冒烟检查。
-        // 以前只有 installer 系（Forge/NeoForge/Quilt）检查，其余核心下完就算成功；
-        // 一旦某个 CDN 把错误页当 200 返回、或被截断的包刚好超过 1KB，
-        // 用户要等到点「启动」才看到 `Invalid or corrupt jarfile`，而那时已离开安装页。
-        //
-        // 两类核心要排除：
-        //  - installer 系：此时 server.jar 里躺的是 **installer 包本身**，检查它等于自欺欺人
-        //    （真正的产物判据是上面那次 requireInstallerLaunchArtifacts）；
-        //  - BDS：启动文件是 bedrock_server，走的是另一条下载/解压链路。
-        val serverJarIsLaunchArtifact = !normalizedConfig.selectedCore.needsInstaller &&
-            normalizedConfig.selectedCore != ServerCore.Bds
-        if (serverJarIsLaunchArtifact) {
-            runCatching { requireDownloadedCoreLaunchable(normalizedConfig.selectedCore, serverDir, serverFileName) }
-                .onFailure { e ->
-                    FileOps.deleteRecursively(serverDir)
-                    throw e
-                }
-            termux.emitLog("[install] 启动产物检查通过：$serverFileName")
-        }
-        // 添加到已安装列表。
-        //
-        // 注意：这里刻意**不使用调用方传入的 [config]** 来拼接新列表。
-        // [config] 往往是 UI 侧的快照，而下载过程可能持续几十秒甚至更久，
-        // 期间用户完全可能删除/新增别的核心。若以那份陈旧快照为基准写回，
-        // 会把用户在下载期间做的其他改动整体覆盖（症状：刚下的核心不在列表里、
-        // 已删的核心又出现）。改为在仓库的权威内存态上原子读改写。
-        val registeredEntry = if (normalizedConfig.selectedCore.needsInstaller) {
-            ServerCoreDetector.detect(serverDir).serverFile ?: serverFileName
-        } else {
-            serverFileName
-        }
-        registerDownloadedCore(
-            customName = customName,
-            core = normalizedConfig.selectedCore,
-            version = normalizedConfig.mcVersion,
-            dirName = dirName,
-            serverFile = registeredEntry
-        )
-        dirName
-    }
-
-    /**
-     * 把一个新下载的核心登记进配置（原子读改写，绝不用调用方快照覆盖）。
-     *
-     * 抽出成函数是因为 BDS 走另一条下载/解压链路，登记语义必须完全一致：
-     * 新核心一律落在 [StorageLocation.Internal]（统一存储目录）。
-     */
-    private fun registerDownloadedCore(
-        customName: String,
-        core: ServerCore,
-        version: String,
-        dirName: String,
-        serverFile: String?
-    ) {
-        val newCore = InstalledCore(
-            name = customName,
-            core = core,
-            version = version,
-            dirName = dirName,
-            serverFile = serverFile,
-            location = StorageLocation.Internal
-        )
-        repo.updateAndSaveConfig { current ->
-            current.copy(
-                installedCores = current.installedCores.filter { it.dirName != dirName } + newCore,
-                activeCoreName = customName
-            )
-        }
-    }
-
-    /**
-     * 下载并安装官方 BDS（**支持指定任意历史版本**）。
-     *
-     * 与其它核心的差别（都是官方包的客观事实，不是实现选择）：
-     *  - 下载物是 zip（含 bedrock_server + 动态库 + 默认配置），解压而不是改名；
-     *  - 版本号来自 [com.mineserve.mobile.data.BdsVersionCatalogLoader]（官方接口 +
-     *    内置历史清单 + 带摘要的远端清单），而不是只取「最新一条直链」；
-     *  - 解压前先按包的真实结构生成安装计划（[BdsCompatibility]）：老版本带 `.so`、
-     *    主程序小得多，新版本是静态单文件；
-     *  - 下载完必须通过完整性校验才解压，失败时把这个服务器目录整个删掉
-     *    （新装场景没有用户数据可保），绝不留半成品目录。
-     */
-    private suspend fun downloadBds(
-        customName: String,
-        version: String,
-        onProgress: (Long, Long, Long) -> Unit
-    ): String {
-        ServerStorage.requireInternalWritable(repo.context)
-        val requested = version.trim().ifBlank {
-            throw RuntimeException("未选择 BDS 版本，请先在版本列表里选一个历史版本")
-        }
-        termux.emitLog("[bds] 正在解析 $requested 的下载信息…")
-        val entry = BdsVersionCatalogLoader.resolve(repo.context, requested)
-            .getOrElse { e ->
-                throw RuntimeException("无法解析 BDS $requested：${e.message ?: "版本清单不可用"}", e)
-            }
-        termux.emitLog(
-            "[bds] 目标版本 ${entry.version}" +
-                "（${entry.channel.downloadType}，" +
-                (if (entry.hasDigest) "清单提供 SHA-256" else "无清单摘要，将做结构校验") + "）"
-        )
-        // 与 Java 核心同一套命名规则，核心类型位固定为 bds。
-        val dirName = uniqueDirNameIn(autoDirName(ServerCore.Bds))
-        termux.emitLog("[bds] 目录名：$dirName（显示名：$customName）")
-        val serverDir = termux.serverDirFor(dirName)
-        val safeVersion = BdsPackageDownload.safeName(entry.version)
-        val zip = File(termux.installer.tmpDir, "bds-$safeVersion.zip")
-        zip.delete()
-        try {
-            val prepared = BdsPackageDownload.download(
-                entry = entry,
-                dest = zip,
-                digests = BdsDigestStore(repo.context),
-                onProgress = { downloaded, total, speed -> onProgress(downloaded, total, speed) },
-                onAttempt = { attempt ->
-                    termux.emitLog("[bds] 下载源 ${attempt.label}：" + if (attempt.ok) "成功" else (attempt.reason ?: "失败"))
-                }
-            )
-            termux.emitLog(
-                "[bds] 下载完成 ${prepared.report.bytes / (1024 * 1024)}MB，" +
-                    "校验 ${prepared.levelLabel} 通过（sha256=${prepared.report.sha256.take(16)}…）"
-            )
-
-            val plan = BdsCompatibility.plan(zip, entry.version)
-            plan.notes.forEach { termux.emitLog("[bds] $it") }
-            val entries = BdsSupport.extractZip(zip, serverDir, plan)
-            if (!plan.hasProperties) {
-                File(serverDir, BdsSupport.PROPERTIES_NAME)
-                    .writeText(BdsCompatibility.propertiesTemplate(port = 19132))
-                termux.emitLog("[bds] 安装包未自带 ${BdsSupport.PROPERTIES_NAME}，已生成官方默认配置")
-            }
-            File(serverDir, "bds-version.txt").writeText(entry.version + "\n")
-            termux.emitLog("[bds] 已解压 $entries 个文件到 ${serverDir.absolutePath}")
-            BdsCompatibility.verifyInstalled(serverDir, plan, android.os.Build.SUPPORTED_ABIS.toList())
-                ?.let { throw RuntimeException("安装包解压后不可用：$it") }
-            val check = BdsSupport.checkLaunch(serverDir, android.os.Build.SUPPORTED_ABIS.toList())
-            termux.emitLog(
-                when {
-                    !check.ok -> "[bds] 平台限制：${check.reason}"
-                    check.needsBox64 -> "[bds] 官方发行版为 x86_64，首次启动时会自动安装 box64 转译环境"
-                    else -> "[bds] 平台检查通过（原生执行）"
-                }
-            )
-        } catch (e: Throwable) {
-            // 新装失败必须把半成品目录清掉：否则列表里会出现一个「有目录、没核心」
-            // 的幽灵服务器，启动时才报错，用户还得手动去文件管理里删。
-            runCatching { FileOps.deleteRecursively(serverDir) }
-            throw e
-        } finally {
-            zip.delete()
-        }
-        registerDownloadedCore(
-            customName = customName,
-            core = ServerCore.Bds,
-            version = entry.version,
-            dirName = dirName,
-            serverFile = BdsSupport.ENTRY_NAME
-        )
-        return dirName
-    }
-
-    // ── BDS 在线更新 ────────────────────────────────────────────────
-    //
-    // 更新逻辑单独放在 BdsUpdater 里（备份 → 下载 → 暂存校验 → 安全替换 → 回滚），
-    // 这里只做「当前活跃服务器」相关的入口与版本读取，避免把 700 行的安装细节
-    // 塞进本来就巨大的 Controller。
-
-    private val bdsUpdater by lazy { BdsUpdater(termux, repo) }
+    ) = downloads.downloadCore(config, customName, onProgress, onPhase)
 
     /** 服务器目录里实际记录的 BDS 版本（`bds-version.txt`），用户自查的包可能为 null */
     fun bdsInstalledVersion(dirName: String): String? =
-        bdsUpdater.installedVersion(termux.serverDirFor(dirName))
+        downloads.bdsInstalledVersion(dirName)
 
     /**
      * 把指定服务器的 BDS 核心换成 [target]（升级、降级、同版本重装都走这条）。
@@ -1008,71 +258,22 @@ class McServerController(
         currentVersion: String?,
         target: com.mineserve.mobile.data.BdsVersionEntry,
         onEvent: (BdsUpdater.Event) -> Unit = {}
-    ): BdsUpdater.Result = bdsUpdater.update(
-        dirName = dirName,
-        currentVersion = currentVersion,
-        target = target,
-        digests = BdsDigestStore(repo.context),
-        onEvent = onEvent
-    )
+    ): BdsUpdater.Result = downloads.updateBdsCore(dirName, currentVersion, target, onEvent)
 
-    /**
-     * 在 servers 目录下为 [base] 找一个未被占用的目录名。
-     *
-     * 判重同时看磁盘目录与已登记核心（config.installedCores），避免出现
-     * "目录空但已被登记"或"目录已被别的服务器占用"两种半边状态。
-     * 冲突时依次尝试 `base_2`、`base_3`…
-     *
-     * 注意：读取 config 需要挂起，请在协程中调用。
-     */
-    suspend fun uniqueDirNameIn(base: String): String {
-        val taken = runCatching { repo.configFlow.first() }.getOrNull()
-            ?.installedCores?.map { it.dirName }?.toHashSet() ?: hashSetOf()
-        // 判重必须跨两个根目录：`dirName` 是全应用定位服务器的键，
-        // 若新旧目录各有一个同名目录，列表/备份/文件管理会指向模糊对象。
-        taken += ServerStorage.takenDirNames(repo.context, taken)
-        return uniqueDirName(base, taken, termux.serversDir)
-    }
+    suspend fun uniqueDirNameIn(base: String): String =
+        downloads.uniqueDirNameIn(base)
 
-    /**
-     * 该显示名是否与已登记的服务器重名（用于下载前拦截）。
-     *
-     * 返回重名的核心名，未重名返回 null。目录名不同但显示名相同同样算重名：
-     * 用户在列表里看到的就是显示名，两个「111」无法区分。
-     */
-    fun duplicateNameOf(customName: String, config: McConfig): String? {
-        val name = customName.trim()
-        if (name.isEmpty()) return null
-        return config.installedCores.firstOrNull { it.name.trim() == name }?.name
-    }
+    fun duplicateNameOf(customName: String, config: McConfig): String? =
+        downloads.duplicateNameOf(customName, config)
 
-    private fun resolveDownloadUrls(core: ServerCore, version: String, loaderVersion: String? = null): List<CoreDownload> =
-        versionCatalog.resolveDownloadUrls(core, version, loaderVersion)
+    suspend fun fetchVersions(core: ServerCore): List<String> =
+        downloads.fetchVersions(core)
 
-    private fun resolvePowerNukkitXDigest(version: String): String? =
-        versionCatalog.resolvePowerNukkitXDigest(version)
+    suspend fun fetchBdsVersionOptions(): List<CoreVersionOption> =
+        downloads.fetchBdsVersionOptions()
 
-    suspend fun fetchVersions(core: ServerCore): List<String> = withContext(Dispatchers.IO) {
-        versionCatalog.fetchVersions(core)
-    }
-
-    suspend fun fetchBdsVersionOptions(): List<CoreVersionOption> = withContext(Dispatchers.IO) {
-        versionCatalog.fetchBdsVersionOptions()
-    }
-
-    suspend fun fetchVersionOptions(core: ServerCore): List<CoreVersionOption> = withContext(Dispatchers.IO) {
-        versionCatalog.fetchVersionOptions(core)
-    }
-
-    private fun updatePowerNukkitXProperties(current: String, port: Int): String {
-        fun setProperty(text: String, key: String, value: String): String {
-            val line = "$key=$value"
-            val pattern = Regex("(?m)^${Regex.escape(key)}=.*$")
-            return if (pattern.containsMatchIn(text)) pattern.replace(text, line)
-            else "$text${if (text.isNotEmpty() && !text.endsWith("\n")) "\n" else ""}$line\n"
-        }
-        return setProperty(setProperty(current, "server-port", port.toString()), "allow-shaded", "true")
-    }
+    suspend fun fetchVersionOptions(core: ServerCore): List<CoreVersionOption> =
+        downloads.fetchVersionOptions(core)
 
     /**
      * 启动前以**配置文件**为准重读端口（端口的唯一真源）。
@@ -1099,20 +300,6 @@ class McServerController(
         return config.copy(localPort = fromFile)
     }
 
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     /**
      * 下载服务端核心到指定路径（独立方法，供 DownloadScreen 调用）。
      * 使用 Java HTTP 直接下载，不依赖 Termux 的 wget 命令。
@@ -1128,89 +315,8 @@ class McServerController(
      * @param dirName 核心文件夹名（仅用于日志）
      * @param onProgress 回调参数：(已下载字节, 总字节, 速度 bytes/s)，总字节为 -1 表示未知
      */
-    suspend fun downloadCoreTo(jarPath: String, config: McConfig, dirName: String = "default", onProgress: (Long, Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-        termux.beginInstallCapture()
-        try {
-            downloadCoreToLocked(jarPath, config, dirName, onProgress)
-        } catch (t: Throwable) {
-            // 取消不是故障：不落失败现场（同 downloadCore 里的理由）。
-            if (t is CancellationException) throw t
-            persistInstallFailure(config, t, termux.endInstallCapture())
-            throw t
-        } finally {
-            termux.endInstallCapture()
-        }
-    }
-
-    /** Quilt 安装器统一执行入口（下载页安装与导入补全共用）。 */
-    private suspend fun runQuiltInstaller(
-        jarPath: String,
-        serverDir: File,
-        mcVersion: String,
-        loaderVersion: String?,
-        vendor: JavaVendor,
-        javaVersion: JavaVersion
-    ): InstallerOutcome {
-        val quiltTimeoutMs = INSTALLER_TOTAL_BUDGET_MS
-        val timeoutMinutes = quiltTimeoutMs / 60_000
-        val loaderArg = loaderVersion?.trim()?.takeIf { it.isNotBlank() }?.let { " '$it'" }.orEmpty()
-        return if (isProotGuestRuntime(vendor, javaVersion)) {
-            val profile = termux.resolveProotProfile(vendor, javaVersion)
-            val jarFile = File(jarPath)
-            val guestJar = if (jarFile.absolutePath.startsWith(serverDir.absolutePath)) {
-                "${TermuxRuntime.GUEST_SERVER_DIR}/${jarFile.relativeTo(serverDir).invariantSeparatorsPath}"
-            } else {
-                val staged = File(serverDir, ".quilt-installer-tmp.jar")
-                jarFile.copyTo(staged, overwrite = true)
-                "${TermuxRuntime.GUEST_SERVER_DIR}/${staged.name}"
-            }
-            val tailBefore = termux.lastExecTail()
-            val code = termux.runProotCommand(
-                serverDir,
-                "export JAVA_HOME=${profile.javaHomeInGuest}; " +
-                    "export PATH=\"${profile.javaHomeInGuest}/bin:\$PATH\"; " +
-                    "cd ${TermuxRuntime.GUEST_SERVER_DIR} && " +
-                    termux.stageGuestTrustStore(serverDir, profile) +
-                    "exec ${profile.guestJavaBinaryCandidates.first()} " +
-                    "-Djava.io.tmpdir=/tmp \$TSARGS -jar '$guestJar' " +
-                    "install server '$mcVersion'$loaderArg --install-dir=${TermuxRuntime.GUEST_SERVER_DIR} --download-server",
-                timeoutMs = quiltTimeoutMs,
-                profile = profile
-            )
-            File(serverDir, ".quilt-installer-tmp.jar").delete()
-            val tailAfter = termux.lastExecTail()
-            InstallerOutcome(
-                code,
-                if (tailAfter != tailBefore) tailAfter else "",
-                timeoutMinutes
-            )
-        } else {
-            val injected = if (vendor == JavaVendor.Fcl && termux.fclHasUsableCacerts(javaVersion)) {
-                emptyList()
-            } else {
-                termux.installerTrustStoreProps(javaVersion).toList()
-            }
-            val cliArgs = buildList {
-                addAll(injected)
-                add("-jar")
-                add(jarPath)
-                add("install")
-                add("server")
-                add(mcVersion)
-                loaderVersion?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
-                add("--install-dir=${serverDir.absolutePath}")
-                add("--download-server")
-            }
-            val result = termux.runHostJavaCommandCapturing(
-                vendor = vendor,
-                javaVersion = javaVersion,
-                serverDir = serverDir,
-                args = cliArgs,
-                timeoutMs = quiltTimeoutMs
-            )
-            InstallerOutcome(result.code, result.tail, timeoutMinutes)
-        }
-    }
+    suspend fun downloadCoreTo(jarPath: String, config: McConfig, dirName: String = "default", onProgress: (Long, Long, Long) -> Unit) =
+        downloads.downloadCoreTo(jarPath, config, dirName, onProgress)
 
     data class CoreProvisionResult(
         val installed: Boolean,
@@ -1230,383 +336,15 @@ class McServerController(
         existingInstallerJar: File? = null,
         onProgress: (downloaded: Long, total: Long, detail: String) -> Unit = { _, _, _ -> },
         onLog: (String) -> Unit = {}
-    ): CoreProvisionResult = withContext(Dispatchers.IO) {
-        if (core == ServerCore.Unknown || core == ServerCore.Bds || core == ServerCore.PocketMine) {
-            return@withContext CoreProvisionResult(false)
-        }
-        val normalizedMc = mcVersion?.trim()?.takeIf { it.isNotBlank() }
-            ?.let { MinecraftVersionNormalizer.forCore(core, it) }
-        if (normalizedMc == null && existingInstallerJar == null) {
-            return@withContext CoreProvisionResult(
-                installed = false,
-                warning = "已识别核心为 ${core.displayName}，但缺少 MC 版本信息，无法自动下载核心；请在「下载」页手动补充或下载核心"
-            )
-        }
-
-        val currentCfg = runCatching { repo.configFlow.first() }.getOrNull() ?: McConfig()
-
-        // 1. 直接可启动 JAR（非 installer 系：Fabric / Paper / Purpur / Leaves / Leaf / Vanilla / Velocity / Bungee / PNX / Allay）
-        if (!core.needsInstaller) {
-            val targetName = if (core == ServerCore.Fabric) "fabric-server-launch.jar" else "server.jar"
-            val outFile = File(serverDir, targetName)
-            val version = normalizedMc ?: return@withContext CoreProvisionResult(false)
-            return@withContext runCatching {
-                onLog("正在下载 ${core.displayName} $version 核心（${loaderVersion ?: "推荐版本"}）...")
-                val dlConfig = currentCfg.copy(selectedCore = core, mcVersion = version)
-                downloadCoreToLocked(
-                    jarPath = outFile.absolutePath,
-                    config = dlConfig,
-                    dirName = serverDir.name,
-                    onProgress = { d, t, _ -> onProgress(d, t, "下载 ${core.displayName} $version") },
-                    loaderVersion = loaderVersion
-                )
-                val detected = ServerCoreDetector.detect(serverDir)
-                if (detected.serverFile == null) {
-                    CoreProvisionResult(false, detected, "核心已下载，但未检测到可启动入口")
-                } else {
-                    onLog("已自动配置 ${core.displayName} 启动文件：${detected.serverFile}")
-                    CoreProvisionResult(true, detected)
-                }
-            }.getOrElse { e ->
-                onLog("自动下载 ${core.displayName} 核心失败：${e.message}")
-                CoreProvisionResult(
-                    installed = false,
-                    warning = "整合包内容已导入，但自动下载 ${core.displayName} $version 核心失败（${e.message}）；可检查网络后在「下载」页补充核心"
-                )
-            }
-        }
-
-        // 2. 需要执行安装器的核心（Forge / NeoForge / Quilt）
-        val versionForJava = normalizedMc ?: "1.20.1"
-        val runtime = pickInstalledJavaForProvision(core, versionForJava, currentCfg)
-        if (runtime == null) {
-            val needed = if (core == ServerCore.Forge && isLegacyForgeMcVersion(versionForJava)) {
-                "Java 8 或 Java 11"
-            } else {
-                recommendedJavaForMinecraft(versionForJava, core)?.displayName ?: "Java 17/21"
-            }
-            return@withContext CoreProvisionResult(
-                installed = false,
-                warning = "已导入内容并识别为 ${core.displayName} ${normalizedMc.orEmpty()}，但本机尚未安装所需的 $needed（或环境未初始化），暂无法自动生成启动文件；请在「依赖与环境管理」安装后修复或重装核心"
-            )
-        }
-
-        val (vendor, javaVer) = runtime
-        val tempDir = File(termux.installer.rootDir, "tmp").apply { mkdirs() }
-        var downloadedTempInstaller: File? = null
-        val installerFile: File = if (existingInstallerJar != null && existingInstallerJar.isFile) {
-            onLog("检测到已有安装器 ${existingInstallerJar.name}，正在使用 ${vendor.logName} ${javaVer.displayName} 安装...")
-            existingInstallerJar
-        } else {
-            val version = normalizedMc ?: return@withContext CoreProvisionResult(false)
-            val tmpInstaller = File(tempDir, "import-installer-${core.name.lowercase(Locale.US)}-${System.currentTimeMillis()}.jar")
-            try {
-                onLog("正在下载 ${core.displayName} $version 安装器（${loaderVersion ?: "推荐版本"}）...")
-                val dlConfig = currentCfg.copy(selectedCore = core, mcVersion = version)
-                downloadCoreToLocked(
-                    jarPath = tmpInstaller.absolutePath,
-                    config = dlConfig,
-                    dirName = serverDir.name,
-                    onProgress = { d, t, _ -> onProgress(d, t, "下载 ${core.displayName} 安装器") },
-                    loaderVersion = loaderVersion
-                )
-                downloadedTempInstaller = tmpInstaller
-                tmpInstaller
-            } catch (e: Exception) {
-                tmpInstaller.delete()
-                return@withContext CoreProvisionResult(
-                    installed = false,
-                    warning = "整合包内容已导入，但下载 ${core.displayName} 安装器失败（${e.message}）"
-                )
-            }
-        }
-
-        return@withContext try {
-            val outcome = when (core) {
-                ServerCore.Forge -> {
-                    onProgress(0, 0, "正在运行 Forge 安装器...")
-                    runInstallerWithRetry(
-                        installerFile.absolutePath, serverDir, core.displayName, tempDir,
-                        javaVer, vendor, installerMavenMirror
-                    )
-                }
-                ServerCore.NeoForge -> {
-                    onLog("正在预下载 NeoForge 依赖库...")
-                    val report = preDownloadInstallerLibraries(
-                        installerFile, serverDir, ::neoforgeLibraryMirrors
-                    ) { phase -> onProgress(0, 0, phase) }
-                    if (report.failed > 0) {
-                        onLog("有 ${report.failed} 个依赖库将交由安装器直连下载")
-                    }
-                    onProgress(0, 0, "正在运行 NeoForge 安装器...")
-                    runInstallerWithRetry(
-                        installerFile.absolutePath, serverDir, core.displayName, tempDir,
-                        javaVer, vendor
-                    )
-                }
-                ServerCore.Quilt -> {
-                    onProgress(0, 0, "正在运行 Quilt 安装器...")
-                    runQuiltInstaller(
-                        jarPath = installerFile.absolutePath,
-                        serverDir = serverDir,
-                        mcVersion = normalizedMc ?: "1.20.1",
-                        loaderVersion = loaderVersion,
-                        vendor = vendor,
-                        javaVersion = javaVer
-                    )
-                }
-                else -> InstallerOutcome(1, "")
-            }
-
-            if (outcome.code != 0) {
-                val reason = explainInstallerFailure(core.displayName, outcome.code, outcome.tail, outcome.timeoutMinutes)
-                CoreProvisionResult(
-                    installed = false,
-                    warning = "整合包内容已导入，但 ${core.displayName} 启动文件生成失败：$reason"
-                )
-            } else {
-                val detected = ServerCoreDetector.detect(serverDir)
-                if (detected.serverFile != null) {
-                    onLog("${core.displayName} 启动文件已生成：${detected.serverFile}")
-                    CoreProvisionResult(true, detected)
-                } else {
-                    CoreProvisionResult(
-                        installed = false,
-                        detection = detected,
-                        warning = "${core.displayName} 安装器已退出，但仍未发现启动文件（unix_args.txt / 启动 JAR）"
-                    )
-                }
-            }
-        } finally {
-            downloadedTempInstaller?.delete()
-        }
-    }
-
-    private fun pickInstalledJavaForProvision(
-        core: ServerCore,
-        mcVersion: String,
-        cfg: McConfig
-    ): Pair<JavaVendor, JavaVersion>? {
-        val termuxReady = termux.isReady()
-        fun isUsable(vendor: JavaVendor, ver: JavaVersion): Boolean {
-            if (!termuxReady && vendor != JavaVendor.Fcl) return false
-            if (!termux.isJavaInstalled(ver, vendor)) return false
-            if (vendor == JavaVendor.Proot) {
-                return termux.isJavaReadyForDistro(ver, cfg.prootDistro)
-            }
-            return true
-        }
-
-        if (core == ServerCore.Forge && isLegacyForgeMcVersion(mcVersion)) {
-            val legacyCandidates = listOf(
-                cfg.selectedJavaVendor to JavaVersion.Java8,
-                JavaVendor.Proot to JavaVersion.Java8,
-                JavaVendor.Termux to JavaVersion.Java8,
-                cfg.selectedJavaVendor to JavaVersion.Java11,
-                JavaVendor.Proot to JavaVersion.Java11,
-                JavaVendor.Termux to JavaVersion.Java11
-            ).distinct()
-            return legacyCandidates.firstOrNull { (v, j) -> isUsable(v, j) }
-        }
-
-        val minJava = recommendedJavaForMinecraft(mcVersion, core) ?: JavaVersion.Java17
-        val suitableVersions = JavaVersion.entries.filter { it.ordinal >= minJava.ordinal }
-        // 优先尝试刚好满足要求的最低版本，避免用 Java 25 跑 1.20.1 安装器触发兼容问题
-        for (ver in suitableVersions) {
-            if (isUsable(cfg.selectedJavaVendor, ver)) return cfg.selectedJavaVendor to ver
-        }
-        val otherVendors = listOf(JavaVendor.Fcl, JavaVendor.Termux, JavaVendor.Proot)
-            .filter { it != cfg.selectedJavaVendor }
-        for (ver in suitableVersions) {
-            for (vendor in otherVendors) {
-                if (isUsable(vendor, ver)) return vendor to ver
-            }
-        }
-        return null
-    }
-
-    private suspend fun downloadCoreToLocked(
-        jarPath: String,
-        config: McConfig,
-        dirName: String = "default",
-        onProgress: (Long, Long, Long) -> Unit,
-        loaderVersion: String? = null
-    ) = withContext(Dispatchers.IO) {
-        val sources = resolveDownloadUrls(config.selectedCore, config.mcVersion, loaderVersion)
-        // PNX 的摘要还有一条独立来源（release 资产），与 CoreDownload 里的一致；两者取其一即可。
-        val pnxDigest = if (config.selectedCore == ServerCore.PowerNukkitX) {
-            runCatching { resolvePowerNukkitXDigest(config.mcVersion) }.getOrNull()
-        } else null
-        Log.i(TAG, "downloadCoreTo: core=${config.selectedCore}, version=${config.mcVersion}, urls=$sources")
-        termux.emitLog("[download] 开始下载 ${config.selectedCore.displayName} ${config.mcVersion}")
-        termux.emitLog("[download] 保存路径: $jarPath")
-        sources.firstOrNull()?.digestLabel?.let {
-            termux.emitLog("[download] 官方随接口提供了 $it，下载完成后会校验")
-        }
-
-        // Spigot / CraftBukkit 的直链是「按版本号拼」出来的（getbukkit CDN），版本不存在就是 404。
-        // 下载前先探一次，把确定不存在的源剔除；全都不存在就直接给结论 ——
-        // 让用户看到「这个版本没有 Spigot 构建」，而不是三次重试后的「下载失败」。
-        val usable = if (config.selectedCore == ServerCore.Spigot ||
-            config.selectedCore == ServerCore.CraftBukkit
-        ) {
-            val probed = probeBukkitSources(sources)
-            if (probed.isEmpty()) {
-                throw RuntimeException(
-                    "MC ${config.mcVersion} 没有官方 ${config.selectedCore.displayName} 构建" +
-                        "（getbukkit 未收录该版本）。请换一个 MC 版本，或改用 Paper / Purpur。"
-                )
-            }
-            probed
-        } else sources
-
-        val outFile = File(jarPath)
-        outFile.parentFile?.mkdirs()
-
-        var lastError: Exception? = null
-        // Every candidate source is tried once before retrying the first source.
-        val maxAttempts = maxOf(3, usable.size)
-        repeat(maxAttempts) { attempt ->
-            val source = usable[attempt % usable.size]
-            try {
-                termux.emitLog("[download] 通道 ${attempt + 1}/$maxAttempts: ${source.url}")
-                MultiThreadDownloader.download(
-                    url = source.url,
-                    target = outFile,
-                    onProgress = { downloaded, totalBytes, speedBytesPerSec ->
-                        onProgress(downloaded, totalBytes, speedBytesPerSec)
-                    },
-                    onLog = { msg -> termux.emitLog("[download] $msg") }
-                )
-
-                verifyDownloadedCore(outFile, source, config.selectedCore, pnxDigest)
-                DownloadSourceHealth.recordSuccess(source.url)
-                termux.emitLog("[download] 下载完成: ${outFile.length() / 1024 / 1024}MB")
-                Log.i(TAG, "downloadCoreTo: success, saved to $jarPath (${outFile.length()} bytes)")
-                return@withContext} catch (e: Exception) {
-                // 用户取消（或协程被取消）不是「这个下载源坏了」：既不能给源记失败，
-                // 也不能在这里 sleep 重试。CancellationException 是 Exception 的子类，
-                // 不先挡掉的话，每点一次取消就把源往黑名单里推一档。
-                if (e is CancellationException) throw e
-                Log.w(TAG, "downloadCoreTo attempt ${attempt + 1} failed: ${e.message}")
-                termux.emitLog("[download] 第 ${attempt + 1} 次失败: ${e.message}")
-                lastError = e
-                // 网络中断与内容校验失败都记为「这个源此刻不可信」：下次排序会自动后置。
-                DownloadSourceHealth.recordFailure(source.url)
-                // 校验不过（内容不对）才删；网络中断留下的分片由下载层自己管，
-                // 删掉反而会让断点续传失去意义。
-                if (e is CoreVerifyException) {
-                    outFile.delete()
-                    // 分片已经完整合并过一次却校验不过，说明这份内容本身是坏的。
-                    // 留着它下次会「续传」出同一个坏文件（每个分片都判定已完成），
-                    // 三次重试全打在同一个坏结果上。
-                    MultiThreadDownloader.clearResumeState(outFile)
-                }
-                if (attempt < maxAttempts - 1) {
-                    termux.emitLog("[download] 等待 ${1500L * (attempt + 1)}ms 后重试...")
-                    delay(1500L * (attempt + 1))
-                }
-            }
-        }
-        throw RuntimeException("下载失败（已尝试 $maxAttempts 次）: ${lastError?.message}")
-    }
-
-    /** 校验失败时用这个类型，调用方据此判断「该删文件重下」而不是「该续传」。 */
-    private class CoreVerifyException(message: String) : RuntimeException(message)
-
-    /**
-     * 下载完成后的统一校验：大小 → 摘要 → 结构。
-     *
-     * 三步的顺序不能换：摘要最便宜也最确定，结构校验能在「没有摘要」的核心上
-     * 兜住最脏的一类错误 —— 运营商劫持返回的 HTML 错误页、CDN 截断的半个 jar。
-     * 这两类文件都能通过「大于 1KB」，过去要等用户点启动才暴露成
-     * `Invalid or corrupt jarfile`。
-     */
-    private fun verifyDownloadedCore(
-        file: File,
-        source: CoreDownload,
-        core: ServerCore,
-        pnxDigest: String?
-    ) {
-        val size = file.length()
-        if (size < 1024) throw CoreVerifyException("下载文件过小（$size 字节），可能下载失败")
-
-        val expectedSha256 = source.sha256 ?: pnxDigest
-        if (expectedSha256 != null) {
-            val actual = sha256(file)
-            if (!actual.equals(expectedSha256, ignoreCase = true)) {
-                throw CoreVerifyException(
-                    "SHA-256 校验失败（期望 ${expectedSha256.take(12)}…，实际 ${actual.take(12)}…），" +
-                        "下载内容不完整或源返回了错误页面"
-                )
-            }
-            termux.emitLog("[download] SHA-256 校验通过")
-        } else if (source.sha1 != null) {
-            val actual = sha1Of(file)
-            if (actual == null || !actual.equals(source.sha1, ignoreCase = true)) {
-                throw CoreVerifyException("SHA-1 校验失败，下载内容不完整或源返回了错误页面")
-            }
-            termux.emitLog("[download] SHA-1 校验通过")
-        }
-
-        if (core == ServerCore.PowerNukkitX) {
-            // 必须抛 CoreVerifyException（而不是 check 的 IllegalStateException）：
-            // 重试循环只对 CoreVerifyException 做「删文件 + 清续传状态」。类型不对的话，
-            // 坏包会留在原地，下一次重试就变成「在坏文件上再拼一遍」。
-            val ok = runCatching {
-                JarFile(file).use { jar ->
-                    jar.getEntry("org/powernukkitx/Server.class") != null ||
-                        jar.getEntry("org/powernukkitx/JarStart.class") != null ||
-                        jar.getEntry("cn/nukkit/Server.class") != null
-                }
-            }.getOrDefault(false)
-            if (!ok) throw CoreVerifyException("PowerNukkitX 下载内容不是有效核心 JAR")
-        }
-
-        // PocketMine 是 .phar（不是 zip/jar），BDS 走另一条链路，两者跳过结构校验。
-        if (core != ServerCore.PocketMine && core != ServerCore.Bds) {
-            val jarOk = runCatching { JarFile(file).use { it.manifest } }.isSuccess
-            if (!jarOk) {
-                throw CoreVerifyException("下载内容不是有效的 JAR（很可能是错误页或被截断），请重试或换源")
-            }
-        }
-    }
-
-    /**
-     * Spigot / CraftBukkit 下载前探测。
-     *
-     * 只把**确定不存在**（404/410）的源剔除：探测本身失败（超时、DNS）不代表源不可用，
-     * 一律保留交给正式下载去试，否则弱网下会把唯一可用的源也误杀。
-     */
-    private fun probeBukkitSources(sources: List<CoreDownload>): List<CoreDownload> {
-        val alive = sources.filter { source ->
-            val code = headStatus(source.url)
-            val keep = when {
-                code == null -> true
-                code in 200..299 -> true
-                code == 404 || code == 410 -> false
-                else -> true
-            }
-            if (!keep) termux.emitLog("[download] 预检 ${source.url} → HTTP $code，该源无此版本")
-            keep
-        }
-        termux.emitLog("[download] 预检结果：${alive.size}/${sources.size} 个源可用")
-        return alive
-    }
-
-    private fun headStatus(url: String): Int? = runCatching {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.requestMethod = "HEAD"
-        conn.connectTimeout = BUKKIT_PROBE_TIMEOUT_MS
-        conn.readTimeout = BUKKIT_PROBE_TIMEOUT_MS
-        conn.setRequestProperty("User-Agent", "Minexa/1.0")
-        conn.setRequestProperty("Accept-Encoding", "identity")
-        try {
-            conn.responseCode
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()
+    ): CoreProvisionResult = downloads.provisionCoreIntoImportedDir(
+        serverDir = serverDir,
+        core = core,
+        mcVersion = mcVersion,
+        loaderVersion = loaderVersion,
+        existingInstallerJar = existingInstallerJar,
+        onProgress = onProgress,
+        onLog = onLog
+    )
 
     /**
      * 启动 MC 服务
@@ -1978,54 +716,6 @@ class McServerController(
      *  - MC 1.21+ → Java 21；MC 1.17–1.20.4 → Java 17；MC ≤ 1.16 → Java 8
      * 解析失败返回 null（沿用用户选择）。
      */
-    private fun recommendedJavaForMinecraft(mcVersion: String, core: ServerCore): JavaVersion? {
-        if (core == ServerCore.PowerNukkitX || core == ServerCore.Unknown) return null
-        val parts = mcVersion.trim().removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
-        if (parts.isEmpty()) return null
-        val major = parts[0]
-        val minor = parts.getOrNull(1)
-        return when {
-            major >= 26 -> JavaVersion.Java25
-            major == 1 && minor != null && minor >= 21 -> JavaVersion.Java21
-            major == 1 && minor != null && minor >= 17 -> JavaVersion.Java17
-            major == 1 && minor != null -> JavaVersion.Java8
-            else -> null
-        }
-    }
-
-    /** Forge 1.16 及更早版本：FML 只支持 Java 8/11，Termux 无 Java 11，只能用 Java 8。 */
-    private fun isLegacyForgeMcVersion(mcVersion: String): Boolean {
-        val parts = mcVersion.trim().removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
-        val major = parts.getOrNull(0) ?: return false
-        val minor = parts.getOrNull(1) ?: return false
-        return major == 1 && minor <= 16
-    }
-
-    private fun isLegacyPowerNukkitXVersion(version: String): Boolean =
-        version.trim().removePrefix("v").removePrefix("V").contains("-r", ignoreCase = true) ||
-            version.trim().endsWith("-PNX", ignoreCase = true)
-
-    /** Legacy Maven also publishes an unbundled ~7 MB JAR; it cannot run alone. */
-    private fun validateLegacyPowerNukkitXJar(jarFile: File) {
-        try {
-            JarFile(jarFile).use { jar ->
-                val hasEntryPoint = jar.getEntry("cn/nukkit/JarStart.class") != null
-                val hasBundledDependency = jar.getEntry("io/netty/channel/Channel.class") != null ||
-                    jar.getEntry("com/google/gson/Gson.class") != null
-                check(hasEntryPoint && hasBundledDependency) {
-                    "PowerNukkitX Legacy 当前是未打包依赖的普通 JAR（约 7MB），请删除后重新下载；应用将下载 shaded 核心（约 83MB）"
-                }
-            }
-        } catch (e: RuntimeException) {
-            throw e
-        } catch (e: Exception) {
-            throw RuntimeException("无法校验 PowerNukkitX Legacy 核心：${e.message}", e)
-        }
-    }
-
-    /**
-     * @param startGeneration 本次启动的代际号（非用户发起时为 0，表示不做取消检查）
-     */
     private suspend fun launchMc(config: McConfig, dirName: String, jarPath: String?, startGeneration: Long = 0L) {
         val serverDir = termux.serverDirFor(dirName)
         val activeCore = config.installedCores.find { it.name == config.activeCoreName }
@@ -2262,7 +952,7 @@ class McServerController(
                 bukkitLaunchArguments(serverDir, coreJar)
             }
             ServerCore.Forge -> forgeLaunchArguments(
-                serverDir, effectiveLaunchJava, launchVendor, installerMavenMirror, jarPath
+                serverDir, effectiveLaunchJava, launchVendor, downloads.installerMavenMirror, jarPath
             )
             ServerCore.NeoForge -> neoforgeLaunchArguments(
                 serverDir, finalLaunchJava, launchVendor, jarPath
@@ -2530,7 +1220,7 @@ class McServerController(
         }
         if (installerJar != null) {
             termux.emitLog("[startMc] Forge 安装产物不完整，正在自动执行安装器补全启动文件...")
-            val outcome = runInstallerWithRetry(
+            val outcome = downloads.runInstallerWithRetry(
                 installerJar.absolutePath,
                 serverDir,
                 "Forge",
@@ -2591,8 +1281,8 @@ class McServerController(
             ?.firstOrNull { ServerCoreDetector.inspectInstallerJar(it)?.core == ServerCore.NeoForge }
         if (installerJar != null) {
             termux.emitLog("[startMc] NeoForge 启动文件缺失，正在执行安装器 ${installerJar.name}...")
-            preDownloadInstallerLibraries(installerJar, serverDir, ::neoforgeLibraryMirrors)
-            val outcome = runInstallerWithRetry(
+            downloads.prepareNeoForgeLibraries(installerJar, serverDir)
+            val outcome = downloads.runInstallerWithRetry(
                 installerJar.absolutePath,
                 serverDir,
                 "NeoForge",
@@ -2608,86 +1298,6 @@ class McServerController(
         }
         throw RuntimeException("NeoForge 启动文件缺失，请重新下载安装核心")
     }
-
-    private fun requireInstallerLaunchArtifacts(core: ServerCore, serverDir: File) {
-        val ready = when (core) {
-            ServerCore.Forge -> serverDir.walkTopDown().any { it.name == "unix_args.txt" } ||
-                serverDir.walkTopDown().any { it.isFile && it.name.startsWith("forge-") && it.name.endsWith(".jar") && !hasForgeInstallerMainClass(it) }
-            ServerCore.NeoForge -> File(serverDir, "libraries/net/neoforged/neoforge")
-                .walkTopDown().any { it.name == "unix_args.txt" }
-            ServerCore.Quilt -> File(serverDir, "quilt-server-launch.jar").isFile
-            else -> true
-        }
-        check(ready) { "${core.displayName} installer 未生成启动文件，请检查安装日志和网络后重试" }
-    }
-
-    /**
-     * 旧版 Forge（≤1.16）的可启动 jar：顶层 wrapper（Main-Class=ServerLaunchWrapper，
-     * 通过 Class-Path 清单加载 libraries）或 libraries 下的 forge-*-server.jar。
-     * Forge 1.16.5 的安装产物在 libraries 子目录，顶层查找会漏判。
-     */
-    private fun findLegacyForgeServerJar(serverDir: File, javaVersion: JavaVersion): File? {
-        val topLevel = serverDir.listFiles()?.filter { it.isFile } ?: emptyList()
-        val libraries = File(serverDir, "libraries/net/minecraftforge/forge")
-            .takeIf { it.isDirectory }
-            ?.walkTopDown()
-            ?.filter { it.isFile }
-            ?: emptySequence()
-        return (topLevel.asSequence() + libraries)
-            .filter { file ->
-                file.name.startsWith("forge-") && file.name.endsWith(".jar") &&
-                    isLegacyForgeServerJar(file, serverDir, javaVersion)
-            }
-            .maxByOrNull { it.lastModified() }
-    }
-
-    private fun isLegacyForgeServerJar(file: File, serverDir: File, javaVersion: JavaVersion): Boolean {
-        val mainClass = runCatching {
-            JarFile(file).use { jar ->
-                jar.manifest?.mainAttributes?.getValue("Main-Class")
-            }
-        }.getOrNull() ?: return false
-        // 安装器入口是 SimpleInstaller。可启动入口按版本分四类：
-        // 1.12- 的 universal 是 fml.relauncher.ServerLaunchWrapper；
-        // 1.16 顶层 wrapper 与安装器同包（installer.ServerLaunchWrapper）；
-        // 1.13-1.16 新版安装器的 forge-*-server.jar 入口是 fml.loading.FMLServerTweaker（无 Main-Class 的变体也存在）；
-        // 1.16.5（36.x）的顶层 launcher 是 net.minecraftforge.server.ServerMain（设备 MANIFEST 实测）。
-        if (mainClass.contains("SimpleInstaller", ignoreCase = true)) return false
-        return mainClass.contains("ServerLaunchWrapper", ignoreCase = true) ||
-            mainClass.contains("FMLServerTweaker", ignoreCase = true) ||
-            mainClass.contains("net.minecraftforge.server.ServerMain", ignoreCase = true)
-    }
-
-    private fun isForgeInstallerJar(file: File, serverDir: File, javaVersion: JavaVersion): Boolean {
-        if (hasForgeInstallerMainClass(file)) return true
-        return runCatching {
-            java.util.zip.ZipFile(file).use { zip ->
-                zip.getEntry("net/minecraftforge/installer/SimpleInstaller.class") != null
-            }
-        }.getOrDefault(false)
-    }
-
-    /**
-     * 启动产物的结构性冒烟检查，失败时抛异常（调用方负责清理半成品目录）。
-     *
-     * 只做「能不能被 JVM 打开」这一层：真正的健康度要看启动日志，但「文件根本不是
-     * 一个 jar」「jar 里连 class 都没有」这两类是安装期就能确定失败的，
-     * 留到启动期暴露只会让报错位置离真因更远。
-     */
-    private fun requireDownloadedCoreLaunchable(core: ServerCore, serverDir: File, fileName: String) {
-        val file = File(serverDir, fileName)
-        val reason = coreArchiveSmokeCheck(file, isPhar = core == ServerCore.PocketMine)
-        check(reason == null) { "${core.displayName}：$reason" }
-    }
-
-    private fun hasForgeInstallerMainClass(file: File): Boolean = runCatching {
-        JarFile(file).use { jar ->
-            // 安装器的入口精确为 SimpleInstaller；1.16 顶层 wrapper 与安装器同包
-            // （net.minecraftforge.installer.ServerLaunchWrapper），不能按包名误判。
-            jar.manifest?.mainAttributes?.getValue("Main-Class")
-                ?.contains("SimpleInstaller", ignoreCase = true) == true
-        }
-    }.getOrDefault(false)
 
     suspend fun stop() = withContext(Dispatchers.IO) {
         cancelAutoRestart()
@@ -2770,58 +1380,6 @@ class McServerController(
 
         /** 进程存活超过 5 分钟即视为启动成功，下次崩溃重启从最短间隔重新开始。 */
         private const val RESTART_BACKOFF_RESET_MS = 5 * 60_000L
-
-        /**
-         * installer 单次执行的硬超时。
-         *
-         * 与 PRoot / FCL 两条分支一直使用的 900s 对齐：Forge/NeoForge installer 首次要
-         * 拉几十个库，正常 3~8 分钟；超过 15 分钟基本可以判定为「卡在某个不可达的源上」，
-         * 继续等只会让用户以为 App 死了。超时后按 exit=124 处理并给出可执行建议。
-         */
-        private const val INSTALLER_TIMEOUT_MS = 900_000L
-
-        /**
-         * installer 重试的**总**时长预算（20 分钟）。
-         *
-         * 单次 900s 是对的（首次要拉几十个库），但重试是把 900s 乘上去的：带镜像的
-         * Forge 路径最多 4 次，最坏一小时都在「安装中」，用户只会认为 App 挂了。
-         * 这里给整次安装一个总预算，超出就直接按超时收尾并告诉他该换网络。
-         */
-        private const val INSTALLER_TOTAL_BUDGET_MS = 20 * 60_000L
-
-        /**
-         * 单次尝试的最小时间窗（2 分钟）。
-         *
-         * 预算只剩十几秒时再起一次 installer 是纯浪费：必然超时，还会把「总预算耗尽」
-         * 掩盖成「installer 超时」。给个下限，让最后一次尝试至少有意义。
-         */
-        private const val INSTALLER_MIN_ATTEMPT_MS = 120_000L
-
-        /**
-         * 用户实际可能等到的上限（分钟）= 总预算 + 最后一次的最小时间窗。
-         *
-         * 预算只剩 10 秒时仍会给最后一次 2 分钟（见上），所以真实最坏值是 22 分钟。
-         * 超时文案必须报这个数：写 20 会和用户掐表的结果对不上。
-         */
-        private const val INSTALLER_MAX_TOTAL_MINUTES =
-            (INSTALLER_TOTAL_BUDGET_MS + INSTALLER_MIN_ATTEMPT_MS) / 60_000L
-
-        /**
-         * 依赖库预下载的并发路数。
-         *
-         * 70+ 个小文件串行时，每个 0.2~1s 的 RTT 会累加成几十秒到一两分钟，是 NeoForge
-         * 安装慢的主因。6 路既能吃掉大部分等待，又不会让镜像把我方当爬虫（真机实测
-         * BMCLAPI 在 8 路以上开始出现 429）。
-         */
-        private const val LIB_DOWNLOAD_PARALLELISM = 6
-
-        /**
-         * Spigot / CraftBukkit 的下载前置探测超时。
-         *
-         * 这两个核心没有版本 API，只能按「MC 版本号拼 getbukkit 直链」猜。猜错的代价
-         * 是白跑三次重试，所以下载前先用一次极短的 GET 确认该文件存在。
-         */
-        private const val BUKKIT_PROBE_TIMEOUT_MS = 12_000
 
         /**
          * 在 servers 目录下为 [base] 找一个未被占用的目录名（静态版，需自行传入已占用集合）。
