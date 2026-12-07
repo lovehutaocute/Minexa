@@ -28,6 +28,7 @@ enum class AppLanguage(
     SimplifiedChinese("zh-CN", "简体中文"),
     TraditionalChinese("zh-TW", "繁體中文"),
     English("en", "English"),
+    German("de", "Deutsch"),
     Persian("fa", "فارسی");
 
     val isSystem: Boolean get() = this == System
