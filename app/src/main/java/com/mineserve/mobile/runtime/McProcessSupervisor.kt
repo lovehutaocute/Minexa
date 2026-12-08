@@ -6,7 +6,6 @@ import com.mineserve.mobile.data.JavaVendor
 import com.mineserve.mobile.data.JavaVersion
 import com.mineserve.mobile.data.JvmFlavor
 import com.mineserve.mobile.data.ProotContainerProfile
-import com.mineserve.mobile.data.isProotGuestRuntime
 import com.mineserve.mobile.ui.TerminalContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -140,6 +139,16 @@ internal class McProcessSupervisor(
         startManagedProcess = ::launchManagedServerProcess
     )
 
+    private val jvmLauncher = JvmProcessLauncher(
+        paths = paths,
+        executor = executor,
+        logger = logger,
+        launchCommandBuilder = launchCommandBuilder,
+        trustStoreManager = trustStoreManager,
+        prootManager = prootManager,
+        startManagedProcess = ::launchManagedServerProcess
+    )
+
     fun sendMcRawBytes(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
         val proc = mcProcess
@@ -257,136 +266,6 @@ internal class McProcessSupervisor(
         )
     )
 
-    private fun startMcInProot(
-        javaVersion: JavaVersion,
-        javaVendor: JavaVendor,
-        jarPath: String,
-        maxHeapMb: Int,
-        serverDir: File,
-        onExit: (Int) -> Unit,
-        launchArgs: String?,
-        logFile: File,
-        appendNogui: Boolean
-    ): Process {
-        val profile = if (javaVendor == JavaVendor.Proot) {
-            prootManager.awaitProotProfile(javaVersion)
-        } else {
-            prootManager.legacyJava8Profile
-        }
-        if (!prootManager.isContainerJavaReady(profile)) {
-            logger.emitLog("[startMc] ${profile.displayName} 运行环境未安装或不完整")
-            throw RuntimeException("${profile.displayName} runtime is not ready")
-        }
-        val guestDir = GUEST_SERVER_DIR
-        val guestJar = prootManager.guestJarPath(jarPath, serverDir)
-        val guestLaunchArgs = launchArgs?.replace(serverDir.absolutePath, guestDir)
-        val isLegacyForgeLaunch = launchArgs?.trim()?.startsWith("-jar") == true &&
-            launchArgs.contains("forge-")
-        val launchesVerifiedLibraryJar = isLegacyForgeLaunch &&
-            launchArgs?.contains("libraries/", ignoreCase = true) == true
-        val forgeServerClasspath = if (launchesVerifiedLibraryJar) {
-            "forge_jar=\"${'$'}(find libraries/net/minecraftforge/forge -type f -name 'forge-*.jar' -print -quit 2>/dev/null)\"; " +
-                "if [ -z \"${'$'}forge_jar\" ]; then echo '[startMc] ${javaVersion.displayName} Forge: launch jar not found in libraries'; exit 1; fi; " +
-                "if jar tf \"${'$'}forge_jar\" 2>/dev/null | grep -q 'net/minecraftforge/fml/relauncher/ServerLaunchWrapper.class'; then " +
-                "forge_classpath=\"${'$'}(find libraries -type f -name '*.jar' -printf '%p:' 2>/dev/null)${'$'}(find . -maxdepth 1 -type f -name 'minecraft_server.*.jar' -printf '%p:' 2>/dev/null)\"; " +
-                "LAUNCH_LEGACY_CP=1; else LAUNCH_LEGACY_CP=0; fi; "
-        } else ""
-        val forgeLibraryRepair = ""
-        val javaArguments = if (launchesVerifiedLibraryJar) {
-            "if [ \"${'$'}LAUNCH_LEGACY_CP\" = 1 ]; then " +
-                "-cp \"${'$'}forge_classpath\" net.minecraftforge.fml.relauncher.ServerLaunchWrapper; " +
-                "else -jar \"${'$'}forge_jar\"; fi"
-        } else if (!guestLaunchArgs.isNullOrBlank()) {
-            guestLaunchArgs
-        } else if (guestJar.isNotEmpty()) {
-            "-jar '$guestJar'"
-        } else {
-            logger.emitLog(
-                "[startMc] 未找到可启动入口：目录里既没有入口 JAR，" +
-                    "也没有 unix_args.txt / 启动脚本；请重新下载核心或补充入口文件"
-            )
-            throw RuntimeException("未找到可启动入口（无入口 JAR，也无 unix_args.txt）")
-        }
-        val javaBin = profile.guestJavaBinaryCandidates.first()
-        val command = "export JAVA_HOME=${profile.javaHomeInGuest}; " +
-            "export PATH=\"${profile.javaHomeInGuest}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"; " +
-            "export TMPDIR=/tmp; export HOME=/root; export FONTCONFIG_PATH=/etc/fonts; " +
-            "cd '$guestDir' && $forgeLibraryRepair$forgeServerClasspath exec $javaBin " +
-            "-Djava.io.tmpdir=/tmp " +
-            launchCommandBuilder.baseJvmProperties(maxHeapMb) +
-            "-Xmx${maxHeapMb}m $javaArguments" + if (appendNogui) " nogui" else ""
-        val rootfs = prootManager.containerRootfs(profile)
-        val prootTmp = profile.prootTmpDir(paths.installer.rootDir).apply {
-            mkdirs()
-            setReadable(true, false)
-            setWritable(true, false)
-            setExecutable(true, false)
-        }
-        val sharedMemory = File(rootfs, "tmp").apply {
-            mkdirs()
-            setReadable(true, false)
-            setWritable(true, false)
-            setExecutable(true, false)
-        }
-        val resolver = prootManager.prepareUbuntuDns(
-            rootfs,
-            profile.hostResolvConf(paths.installer.rootDir),
-            "${profile.distro.dirName}-resolv.conf"
-        )
-        val proot = ProotCommandBuilder.resolveProot(paths.installer.rootDir, paths.bundledLibDir)
-        val shellArgs = ProotCommandBuilder.build(
-            ProotCommandBuilder.Spec(
-                prootPath = proot.absolutePath,
-                rootfs = rootfs.absolutePath,
-                sharedMemoryPath = sharedMemory.absolutePath,
-                resolvConfPath = resolver.absolutePath,
-                workDir = "/root",
-                killOnExit = true,
-                sysvipc = true,
-                extraBinds = listOf("${serverDir.absolutePath}:$guestDir"),
-                includeDebianFrontend = true,
-                includeTimeZone = true,
-                shellMode = ProotCommandBuilder.ShellMode.LOGIN,
-                command = command,
-                equalsStyle = false,
-            ),
-            timeZoneId = paths.systemTimeZoneId(),
-        )
-        logger.emitLog("[startMc] ${profile.displayName} PRoot 临时目录: ${prootTmp.absolutePath}")
-        Log.i(TAG, "startMc ${profile.displayName} command: $command")
-        launchCommandBuilder.assertLaunchCommandComplete(command, "startMcInProot")
-        if (isLegacyForgeLaunch) {
-            logger.emitLog("[startMc] ${javaVersion.displayName} Forge: validating launch jar from verified library")
-        }
-        if (launchesVerifiedLibraryJar) {
-            logger.emitLog("[startMc] ${javaVersion.displayName} Forge: using ServerLaunchWrapper classpath mode")
-        }
-        logger.emitLog("[startMc] java 路径: ${profile.displayName} → $javaBin")
-        logger.emitLog("[startMc] 正在启动 ${profile.displayName} 服务端...")
-        val env = LinkedHashMap(executor.termuxEnv()).apply {
-            putAll(prootManager.prootEnvironment())
-            put("PROOT_TMP_DIR", prootTmp.absolutePath)
-            put("TMPDIR", prootTmp.absolutePath)
-        }
-        val useDirectProot = paths.nativeProotBinary()?.absolutePath == proot.absolutePath
-        return launchManagedServerProcess(
-            label = "mc-ubuntu",
-            command = if (useDirectProot) shellArgs else listOf(
-                "/system/bin/sh",
-                "-c",
-                ProotCommandBuilder.toShellScript(shellArgs, prootTmp.absolutePath) { paths.shellQuote(it) }
-            ),
-            env = env,
-            serverDir = serverDir,
-            logFile = logFile,
-            onExit = { code ->
-                Log.w(TAG, "${profile.displayName} MC process exited code=$code")
-                logger.emitLog("[startMc] ${profile.displayName} 服务端已退出 (exit=$code)")
-                onExit(code)
-            }
-        )
-    }
-
     /**
      * 直接用 ProcessBuilder 启动 MC 服务（不再依赖 tmux）。
      */
@@ -400,141 +279,22 @@ internal class McProcessSupervisor(
         appendNogui: Boolean = true,
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk,
         javaVendor: JavaVendor = JavaVendor.Termux
-    ): Process = withLaunchLock {
-        startMcImpl(jarPath, maxHeapMb, dirName, javaVersion, onExit, launchArgs, appendNogui, jvmFlavor, javaVendor)
-    }
-
-    private fun resolveJavaPath(
-        version: JavaVersion? = null,
-        vendor: JavaVendor = JavaVendor.Termux
-    ): String? {
-        val resolved = paths.resolveJavaPath(version, vendor)
-        if (resolved == null && vendor == JavaVendor.Termux) {
-            logger.emitLog("[startMc] 错误: 未找到 ${version?.displayName ?: "OpenJDK"} 安装目录")
-        }
-        return resolved
-    }
-
-    /** [startMc] 的实际实现；由 [withLaunchLock] 持锁调用。 */
-    private fun startMcImpl(
-        jarPath: String,
-        maxHeapMb: Int,
-        dirName: String,
-        javaVersion: JavaVersion,
-        onExit: (Int) -> Unit,
-        launchArgs: String?,
-        appendNogui: Boolean,
-        jvmFlavor: JvmFlavor,
-        javaVendor: JavaVendor
     ): Process {
         Log.i(TAG, "startMc: jar=$jarPath heap=${maxHeapMb}m dirName=$dirName vendor=$javaVendor")
-
-        reuseLiveMcProcess(dirName)?.let { return it }
-
-        val serverDir = paths.serverDirFor(dirName)
-        val logFile = logger.prepareMcLogFile(serverDir)
-        diagnostics.killOrphanMcProcess(serverDir)
-        logger.lastNativeAbortDiagnostics = null
-
-        if (isProotGuestRuntime(javaVendor, javaVersion)) {
-            if (jvmFlavor == JvmFlavor.PatchedJdk) {
-                logger.emitLog(
-                    "[startMc] 提示: ${javaVersion.displayName} 运行在 proot 容器内，" +
-                        "${NativeLibraryBundler.IPV6_FIX_LIB} 无法注入，IPv6 监听仍不可用"
-                )
-            }
-            return startMcInProot(javaVersion, javaVendor, jarPath, maxHeapMb, serverDir, onExit, launchArgs, logFile, appendNogui)
-        }
-
-        val javaPath = resolveJavaPath(javaVersion, javaVendor) ?: run {
-            logger.emitLog(
-                "[startMc] 错误: 找不到 ${javaVendor.logName} 的 ${javaVersion.displayName}，" +
-                    "请先在「依赖与环境管理」里安装该运行环境"
-            )
-            throw RuntimeException("java not found: vendor=$javaVendor version=$javaVersion")
-        }
-        Log.i(TAG, "startMc: resolved java path = $javaPath")
-        logger.emitLog("[startMc] java 路径: $javaPath")
-        when (javaVendor) {
-            JavaVendor.Fcl -> logger.emitLog(
-                "[startMc] JVM 实现: FCL 原生 JRE（自带 IPv6 支持，server-ip 可写 ::）"
-            )
-            JavaVendor.Termux -> when (jvmFlavor) {
-                JvmFlavor.TermuxJdk -> logger.emitLog(
-                    "[startMc] JVM 实现: Termux JDK（IPv6 监听不可用，server-ip 请留空或 0.0.0.0）"
-                )
-                JvmFlavor.PatchedJdk -> logger.emitLog(
-                    if (paths.ipv6FixLibPath() != null) {
-                        "[startMc] JVM 实现: Termux JDK + IPv6 兼容层（${NativeLibraryBundler.IPV6_FIX_LIB} 已注入）"
-                    } else {
-                        "[startMc] 警告: 缺少 ${NativeLibraryBundler.IPV6_FIX_LIB}（未随 APK 打包），本次 IPv6 监听不可用"
-                    }
-                )
-            }
-            JavaVendor.Proot -> logger.emitLog(
-                "[startMc] 警告: PRoot 来源不应走宿主 JVM 分支，请检查启动分派"
+        return runExclusiveServerLaunch(dirName, clearNativeAbort = true) { serverDir, logFile ->
+            jvmLauncher.launchMc(
+                jarPath = jarPath,
+                maxHeapMb = maxHeapMb,
+                javaVersion = javaVersion,
+                serverDir = serverDir,
+                logFile = logFile,
+                onExit = onExit,
+                launchArgs = launchArgs,
+                appendNogui = appendNogui,
+                jvmFlavor = jvmFlavor,
+                javaVendor = javaVendor
             )
         }
-
-        val jvmTmpDir = paths.serverTmpDirFor(serverDir).apply { mkdirs() }
-        val nativeAccessArg = if (javaVersion == JavaVersion.Java25) "--enable-native-access=ALL-UNNAMED " else ""
-        val trustStoreArgs = if (javaVendor == JavaVendor.Termux) {
-            val decision = trustStoreManager.javaTrustStoreDecision(javaVersion)
-            if (decision.injected) {
-                logger.emitLog("[startMc] 使用并集信任库：${decision.args.joinToString(" ")}")
-            } else {
-                logger.emitLog("[startMc] 未注入并集信任库：${decision.note}（本次 HTTPS 走 JDK 自带 cacerts）")
-            }
-            decision.args.joinToString(" ") { "'$it'" }
-        } else ""
-
-        val launcherBin = FclLaunchSpecBuilder.findLauncherBinary(paths.bundledLibDir)
-            ?: throw RuntimeException("缺少原生 JVM 启动器 (${NativeLibraryBundler.LAUNCHER_LIB})，请重新安装应用")
-        val hostJvmHome = if (javaVendor == JavaVendor.Termux) {
-            paths.jdkHome(javaVersion) ?: File(javaPath).parentFile?.parentFile
-        } else {
-            File(javaPath).parentFile?.parentFile
-        } ?: throw RuntimeException("无法解析 ${javaVendor.logName} JRE 根目录: $javaPath")
-        val rawTokens = buildList {
-            if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
-            if (trustStoreArgs.isNotBlank()) {
-                addAll(JvmArgfileExpander.splitCommandTokens(trustStoreArgs))
-            }
-            addAll(JvmArgfileExpander.splitCommandTokens(launchCommandBuilder.baseJvmProperties(maxHeapMb)))
-            add("-Xmx${maxHeapMb}m")
-            val tail = launchArgs ?: "-jar $jarPath"
-            addAll(JvmArgfileExpander.splitCommandTokens(tail))
-            if (appendNogui) add("nogui")
-        }
-        val extraLibDirs = if (javaVendor == JavaVendor.Termux) paths.nativeRuntimeLibDirs() else emptyList()
-        val extraEnv = if (javaVendor == JavaVendor.Termux) launchCommandBuilder.buildHostTermuxJvmEnv(jvmFlavor) else emptyMap()
-        val spec = FclLaunchSpecBuilder.build(
-            launcherBinary = launcherBin,
-            jvmHome = hostJvmHome,
-            nativeLibDir = paths.bundledLibDir!!,
-            serverDir = serverDir,
-            tmpDir = jvmTmpDir,
-            jvmArgs = rawTokens,
-            baseEnv = executor.termuxEnv(),
-            timeZoneId = paths.systemTimeZoneId(),
-            extraLibraryDirs = extraLibDirs,
-            extraEnv = extraEnv
-        )
-        val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=LibLaunch($jvmFlavor) " +
-            "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt " +
-            "LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
-        logger.lastLaunchEnvSummary = envSummary
-        logger.emitLog(envSummary)
-        Log.i(TAG, envSummary)
-        return launchManagedServerProcess(
-            label = if (javaVendor == JavaVendor.Fcl) "mc-fcl" else "mc-termux-native",
-            command = spec.argv,
-            env = spec.env,
-            serverDir = serverDir,
-            logFile = logFile,
-            captureNativeAbort = true,
-            onExit = onExit
-        )
     }
 
     /** 用 PocketMine 专用 PHP 运行 PocketMine-MP。 */
@@ -544,46 +304,31 @@ internal class McProcessSupervisor(
         pharPath: String,
         dirName: String,
         onExit: (Int) -> Unit
-    ): Process = withLaunchLock {
-        startPhpImpl(phpBinaryPath, phpIniPath, pharPath, dirName, onExit)
-    }
-
-    /** [startPhp] 的实际实现；由 [withLaunchLock] 持锁调用。 */
-    private fun startPhpImpl(
-        phpBinaryPath: String,
-        phpIniPath: String,
-        pharPath: String,
-        dirName: String,
-        onExit: (Int) -> Unit
     ): Process {
         Log.i(TAG, "startPhp: php=$phpBinaryPath phar=$pharPath dirName=$dirName")
-        reuseLiveMcProcess(dirName)?.let { return it }
-
-        val serverDir = paths.serverDirFor(dirName)
-        val logFile = logger.prepareMcLogFile(serverDir)
-        diagnostics.killOrphanMcProcess(serverDir)
-
-        val phpLoader = paths.nativePhpLoader()
-            ?: throw RuntimeException("缺少原生 PHP 加载器 (${NativeLibraryBundler.PHP_LOADER_LIB})，请重新安装应用")
-        File(phpBinaryPath).let { phpFile ->
-            if (phpFile.isFile && phpFile.canWrite()) {
-                runCatching { Os.chmod(phpFile.absolutePath, 0b100_100_100) }
+        return runExclusiveServerLaunch(dirName) { serverDir, logFile ->
+            val phpLoader = paths.nativePhpLoader()
+                ?: throw RuntimeException("缺少原生 PHP 加载器 (${NativeLibraryBundler.PHP_LOADER_LIB})，请重新安装应用")
+            File(phpBinaryPath).let { phpFile ->
+                if (phpFile.isFile && phpFile.canWrite()) {
+                    runCatching { Os.chmod(phpFile.absolutePath, 0b100_100_100) }
+                }
             }
+            val env = LinkedHashMap(executor.termuxEnv()).apply {
+                put("PHPRC", phpIniPath)
+                put("HOME", File(paths.appContext.filesDir, "home").apply { mkdirs() }.absolutePath)
+                put("TMPDIR", File(paths.appContext.cacheDir, "tmp").apply { mkdirs() }.absolutePath)
+            }
+            Log.i(TAG, "startPhp via libphploader.so: $phpBinaryPath ${File(pharPath).name}")
+            launchManagedServerProcess(
+                label = "php-native",
+                command = listOf(phpLoader.absolutePath, phpBinaryPath, File(pharPath).name, "--no-wizard"),
+                env = env,
+                serverDir = serverDir,
+                logFile = logFile,
+                onExit = onExit
+            )
         }
-        val env = LinkedHashMap(executor.termuxEnv()).apply {
-            put("PHPRC", phpIniPath)
-            put("HOME", File(paths.appContext.filesDir, "home").apply { mkdirs() }.absolutePath)
-            put("TMPDIR", File(paths.appContext.cacheDir, "tmp").apply { mkdirs() }.absolutePath)
-        }
-        Log.i(TAG, "startPhp via libphploader.so: $phpBinaryPath ${File(pharPath).name}")
-        return launchManagedServerProcess(
-            label = "php-native",
-            command = listOf(phpLoader.absolutePath, phpBinaryPath, File(pharPath).name, "--no-wizard"),
-            env = env,
-            serverDir = serverDir,
-            logFile = logFile,
-            onExit = onExit
-        )
     }
 
     /** 启动官方基岩版 BDS。 */
@@ -619,53 +364,36 @@ internal class McProcessSupervisor(
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk,
         javaVendor: JavaVendor = JavaVendor.Termux,
         javaVersion: JavaVersion? = null
-    ): Process = withLaunchLock {
-        startMcCustomImpl(command, dirName, onExit, jvmFlavor, javaVendor, javaVersion)
-    }
-
-    /** [startMcCustom] 的实际实现；由 [withLaunchLock] 持锁调用。 */
-    private fun startMcCustomImpl(
-        command: String,
-        dirName: String,
-        onExit: (Int) -> Unit,
-        jvmFlavor: JvmFlavor,
-        javaVendor: JavaVendor,
-        javaVersion: JavaVersion?
     ): Process {
         Log.i(TAG, "startMcCustom: command=$command dirName=$dirName vendor=$javaVendor version=$javaVersion")
-
-        reuseLiveMcProcess(dirName)?.let { return it }
-
-        val serverDir = paths.serverDirFor(dirName)
-        val logFile = logger.prepareMcLogFile(serverDir)
-        diagnostics.killOrphanMcProcess(serverDir)
-
-        val rcFile = runCatching { paths.ensureShellRcFile(javaVersion, javaVendor, jvmFlavor) }.getOrNull()
-        val nativeShell = paths.nativeShellBinary()
-            ?: File("/system/bin/sh")
-        val customCmd = if (rcFile != null) {
-            listOf(
-                nativeShell.absolutePath,
-                "-c",
-                ". ${paths.shellQuote(rcFile.absolutePath)}; cd '$serverDir' && $command"
-            )
-        } else {
-            listOf(
-                nativeShell.absolutePath,
-                "-c",
-                "cd '$serverDir' && $command"
+        return runExclusiveServerLaunch(dirName) { serverDir, logFile ->
+            val rcFile = runCatching { paths.ensureShellRcFile(javaVersion, javaVendor, jvmFlavor) }.getOrNull()
+            val nativeShell = paths.nativeShellBinary()
+                ?: File("/system/bin/sh")
+            val customCmd = if (rcFile != null) {
+                listOf(
+                    nativeShell.absolutePath,
+                    "-c",
+                    ". ${paths.shellQuote(rcFile.absolutePath)}; cd '$serverDir' && $command"
+                )
+            } else {
+                listOf(
+                    nativeShell.absolutePath,
+                    "-c",
+                    "cd '$serverDir' && $command"
+                )
+            }
+            logger.emitLog("[startMc] 自定义启动命令: $command")
+            launchManagedServerProcess(
+                label = "mc-custom",
+                command = customCmd,
+                env = executor.termuxEnv(),
+                serverDir = serverDir,
+                logFile = logFile,
+                watchBdsQuitGuard = true,
+                onExit = onExit
             )
         }
-        logger.emitLog("[startMc] 自定义启动命令: $command")
-        return launchManagedServerProcess(
-            label = "mc-custom",
-            command = customCmd,
-            env = executor.termuxEnv(),
-            serverDir = serverDir,
-            logFile = logFile,
-            watchBdsQuitGuard = true,
-            onExit = onExit
-        )
     }
 
     /** 标记"用户主动请求停止"，供崩溃判定区分「主动停」与「真崩溃」。 */
