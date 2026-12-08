@@ -171,6 +171,48 @@ class McProcessSupervisorTest {
             assertTrue(stopped)
             assertTrue(supervisor.lastUserStopRequestAtMs > 0L)
             assertFalse(supervisor.isMcRunning())
+            assertFalse(supervisor.sendMcRawBytes(byteArrayOf(0x03)))
+            assertFalse(supervisor.sendMcRawBytes(ByteArray(0)))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `sendMcRawBytes and stopMcGraceful operate on snapshotted process cleanly`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("proc-sup-stop").toFile()
+        try {
+            val (supervisor, paths) = buildSupervisor(testContext(tempRoot))
+            val alphaDir = paths.ensureServerDir("alpha")
+            val proc = object : Process() {
+                @Volatile var alive = true
+                val stdinCapture = ByteArrayOutputStream()
+                private val wrapper = object : OutputStream() {
+                    override fun write(b: Int) { stdinCapture.write(b) }
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        stdinCapture.write(b, off, len)
+                        if (stdinCapture.toString(Charsets.UTF_8.name()).contains("stop\n")) {
+                            alive = false
+                        }
+                    }
+                }
+                override fun getOutputStream(): OutputStream = wrapper
+                override fun getInputStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+                override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+                override fun waitFor(): Int = 0
+                override fun exitValue(): Int = 0
+                override fun destroy() { alive = false }
+                override fun isAlive(): Boolean = alive
+            }
+
+            supervisor.trackMcProcess(proc, alphaDir)
+            assertTrue(supervisor.sendMcRawBytes("hi".toByteArray()))
+            assertEquals("hi", proc.stdinCapture.toString(Charsets.UTF_8.name()))
+
+            val stopped = runBlocking { supervisor.stopMcGraceful(500L) }
+            assertTrue(stopped)
+            assertFalse(supervisor.isMcRunning())
+            assertTrue(proc.stdinCapture.toString(Charsets.UTF_8.name()).endsWith("stop\n"))
         } finally {
             tempRoot.deleteRecursively()
         }

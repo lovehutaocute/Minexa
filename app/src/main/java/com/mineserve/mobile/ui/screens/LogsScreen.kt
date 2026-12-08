@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.TerminalLogTranslator
@@ -96,12 +97,16 @@ fun LogsScreen(vm: McViewModel, onBack: () -> Unit) {
     var termuxExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appContext = context.applicationContext
+    val persistScope = (appContext as? McApplication)?.scope() ?: scope
     // 日志汉化开关（prefs，默认开启）；仅中文系统语言下生效
     var logLocalized by remember { mutableStateOf(true) }
+    var logLocalizedTouched by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
-        logLocalized = withContext(Dispatchers.IO) {
-            context.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).getBoolean("localize", true)
+        val saved = withContext(Dispatchers.IO) {
+            appContext.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).getBoolean("localize", true)
         }
+        if (!logLocalizedTouched) logLocalized = saved
     }
     var showLogSettings by remember { mutableStateOf(false) }
     val isChineseLocale = java.util.Locale.getDefault().language == "zh"
@@ -235,9 +240,10 @@ fun LogsScreen(vm: McViewModel, onBack: () -> Unit) {
                     McSwitch(
                         checked = logLocalized,
                         onCheckedChange = {
+                            logLocalizedTouched = true
                             logLocalized = it
-                            scope.launch(Dispatchers.IO) {
-                                context.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).edit()
+                            persistScope.launch(Dispatchers.IO) {
+                                appContext.getSharedPreferences("log_prefs", Context.MODE_PRIVATE).edit()
                                     .putBoolean("localize", it).apply()
                             }
                             vm.setLogTranslationEnabled(it && isChineseLocale)

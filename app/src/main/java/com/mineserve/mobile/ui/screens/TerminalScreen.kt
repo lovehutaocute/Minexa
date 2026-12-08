@@ -91,6 +91,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.ui.ConfirmDialog
 import com.mineserve.mobile.ui.McSwitch
@@ -154,11 +155,15 @@ fun TerminalScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appContext = context.applicationContext
+    val persistScope = (appContext as? McApplication)?.scope() ?: scope
     var lightTheme by remember { mutableStateOf(false) }
+    var lightThemeTouched by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
-        lightTheme = withContext(Dispatchers.IO) {
-            context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_TERMINAL_LIGHT, false)
+        val saved = withContext(Dispatchers.IO) {
+            appContext.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_TERMINAL_LIGHT, false)
         }
+        if (!lightThemeTouched) lightTheme = saved
     }
     // 终端页拥有独立的深/浅色背景（默认深色），进入时同步状态栏图标亮暗色，
     // 避免系统浅色模式下在深色终端顶部出现「黑底黑字」不可见的状态栏时间与信号图标。
@@ -188,9 +193,10 @@ fun TerminalScreen(
             vm = vm,
             lightTheme = lightTheme,
             onLightThemeChange = { on ->
+                lightThemeTouched = true
                 lightTheme = on
-                scope.launch(Dispatchers.IO) {
-                    context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
+                persistScope.launch(Dispatchers.IO) {
+                    appContext.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
                         .putBoolean(KEY_TERMINAL_LIGHT, on).apply()
                 }
             },
@@ -242,13 +248,17 @@ private fun TerminalPane(
     var histStash by remember(active.id) { mutableStateOf("") }
 
     var translateLogs by remember { mutableStateOf(true) }
+    var translateLogsTouched by remember { mutableStateOf(false) }
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val persistScope = (appContext as? McApplication)?.scope() ?: scope
     LaunchedEffect(context) {
-        translateLogs = withContext(Dispatchers.IO) {
-            context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+        val saved = withContext(Dispatchers.IO) {
+            appContext.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
                 .getBoolean("localize", true)
         }
+        if (!translateLogsTouched) translateLogs = saved
     }
-    val scope = rememberCoroutineScope()
     var showSettings by remember { mutableStateOf(false) }
     var showContainerPicker by remember { mutableStateOf(false) }
     var containerGuidanceTarget by remember { mutableStateOf<TerminalContainer?>(null) }
@@ -418,8 +428,8 @@ private fun TerminalPane(
                     val next = !rawMode
                     rawMode = next
                     if (active.type == TerminalSessionType.Minecraft) {
-                        scope.launch(Dispatchers.IO) {
-                            context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
+                        persistScope.launch(Dispatchers.IO) {
+                            appContext.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
                                 .putBoolean(KEY_TERMINAL_RAW_MODE, next).apply()
                         }
                     }
@@ -576,9 +586,10 @@ private fun TerminalPane(
                             subtitle = localizeParts.getOrNull(1).orEmpty(),
                             checked = translateLogs,
                             onCheckedChange = {
+                                translateLogsTouched = true
                                 translateLogs = it
-                                scope.launch(Dispatchers.IO) {
-                                    context.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
+                                persistScope.launch(Dispatchers.IO) {
+                                    appContext.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).edit()
                                         .putBoolean("localize", it).apply()
                                 }
                                 vm.setLogTranslationEnabled(it && isChineseUi)

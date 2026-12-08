@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.ftp.FtpServerManager
 import com.mineserve.mobile.ui.BackBar
@@ -74,6 +75,14 @@ private const val KEY_USER = "username"
 private const val KEY_PASSWORD = "password"
 private const val DEFAULT_PORT = 2121
 
+private data class FtpPrefsSnapshot(
+    val portText: String,
+    val anonymous: Boolean,
+    val writable: Boolean,
+    val username: String,
+    val password: String
+)
+
 /**
  * FTP 文件管理：在局域网内通过 FTP 客户端（资源管理器 / MT 管理器等）
  * 直接访问应用的服务器目录，支持匿名访问与可写开关。
@@ -92,29 +101,34 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
     var writable by remember { mutableStateOf(true) }
     var username by remember { mutableStateOf("mc") }
     var password by remember { mutableStateOf("") }
+    var userEdited by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
         val loaded = withContext(Dispatchers.IO) {
             val prefs = context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE)
-            listOf(
-                prefs.getInt(KEY_PORT, DEFAULT_PORT).toString(),
-                prefs.getBoolean(KEY_ANONYMOUS, false),
-                prefs.getBoolean(KEY_WRITABLE, true),
-                prefs.getString(KEY_USER, "mc") ?: "mc",
-                prefs.getString(KEY_PASSWORD, "") ?: ""
+            FtpPrefsSnapshot(
+                portText = prefs.getInt(KEY_PORT, DEFAULT_PORT).toString(),
+                anonymous = prefs.getBoolean(KEY_ANONYMOUS, false),
+                writable = prefs.getBoolean(KEY_WRITABLE, true),
+                username = prefs.getString(KEY_USER, "mc") ?: "mc",
+                password = prefs.getString(KEY_PASSWORD, "") ?: ""
             )
         }
-        portText = loaded[0] as String
-        anonymous = loaded[1] as Boolean
-        writable = loaded[2] as Boolean
-        username = loaded[3] as String
-        password = loaded[4] as String
+        if (!userEdited) {
+            portText = loaded.portText
+            anonymous = loaded.anonymous
+            writable = loaded.writable
+            username = loaded.username
+            password = loaded.password
+        }
     }
 
     LaunchedEffect(Unit) { vm.refreshLanIp() }
 
     val port = portText.toIntOrNull()?.takeIf { it in 1024..65535 }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val appContext = context.applicationContext
+    val persistScope = (appContext as? McApplication)?.scope() ?: scope
     val notify: (String) -> Unit = { msg ->
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
@@ -124,8 +138,8 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
         val canWrite = writable
         val user = username
         val pass = password
-        scope.launch(Dispatchers.IO) {
-            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+        persistScope.launch(Dispatchers.IO) {
+            appContext.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
                 .putInt(KEY_PORT, p)
                 .putBoolean(KEY_ANONYMOUS, anon)
                 .putBoolean(KEY_WRITABLE, canWrite)
@@ -173,8 +187,8 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
     fun commitCredentialsAndRestart() {
         val user = username
         val pass = password
-        scope.launch(Dispatchers.IO) {
-            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+        persistScope.launch(Dispatchers.IO) {
+            appContext.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
                 .putString(KEY_USER, user)
                 .putString(KEY_PASSWORD, pass)
                 .apply()
@@ -279,9 +293,10 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
                         checked = anonymous,
                         enabled = true
                     ) {
+                        userEdited = true
                         anonymous = it
-                        scope.launch(Dispatchers.IO) {
-                            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+                        persistScope.launch(Dispatchers.IO) {
+                            appContext.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
                                 .putBoolean(KEY_ANONYMOUS, it).apply()
                         }
                         restartIfRunning()
@@ -297,7 +312,7 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
                     if (!anonymous) {
                         OutlinedTextField(
                             value = username,
-                            onValueChange = { username = it },
+                            onValueChange = { userEdited = true; username = it },
                             label = { Text(stringResource(R.string.ftp_username)) },
                             singleLine = true,
                             modifier = Modifier
@@ -309,7 +324,7 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
                                 }.skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.Row))
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it },
+                            onValueChange = { userEdited = true; password = it },
                             label = { Text(stringResource(R.string.ftp_password)) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
@@ -330,16 +345,17 @@ fun FtpScreen(vm: McViewModel, onBack: () -> Unit) {
                         checked = writable,
                         enabled = true
                     ) {
+                        userEdited = true
                         writable = it
-                        scope.launch(Dispatchers.IO) {
-                            context.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
+                        persistScope.launch(Dispatchers.IO) {
+                            appContext.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE).edit()
                                 .putBoolean(KEY_WRITABLE, it).apply()
                         }
                         restartIfRunning()
                     }
                     OutlinedTextField(
                         value = portText,
-                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                        onValueChange = { userEdited = true; portText = it.filter(Char::isDigit).take(5) },
                         label = { Text(stringResource(R.string.ftp_port)) },
                         isError = portText.isNotEmpty() && port == null,
                         singleLine = true,

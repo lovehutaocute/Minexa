@@ -151,7 +151,7 @@ internal class McProcessSupervisor(
 
     fun sendMcRawBytes(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
-        val proc = mcProcess
+        val (proc, stdin) = synchronized(mcProcessLock) { mcProcess to mcStdin }
         if (proc is PtyProcess) {
             return runCatching {
                 proc.writeRaw(bytes)
@@ -159,7 +159,7 @@ internal class McProcessSupervisor(
             }.getOrDefault(false)
         }
         return runCatching {
-            mcStdin?.let { out ->
+            stdin?.let { out ->
                 synchronized(out) {
                     out.write(bytes)
                     out.flush()
@@ -175,7 +175,8 @@ internal class McProcessSupervisor(
         mcTerminalCols = c
         mcTerminalRows = r
         logger.mcTerminalBuffer.resize(c, r)
-        (mcProcess as? PtyProcess)?.resize(c, r)
+        val pty = synchronized(mcProcessLock) { mcProcess as? PtyProcess }
+        pty?.resize(c, r)
         logger.notifyTerminalUpdated()
     }
 
@@ -446,15 +447,17 @@ internal class McProcessSupervisor(
     /** 优雅停止：只向 stdin 发 `stop`，轮询等进程自己退出，不做任何强杀。 */
     suspend fun stopMcGraceful(waitMs: Long = STOP_GRACE_DEFAULT_MS): Boolean = withContext(Dispatchers.IO) {
         markUserStopRequested()
-        val proc = mcProcess ?: return@withContext true
-        val serverDir = mcServerDir
+        val (proc, serverDir, stdin) = synchronized(mcProcessLock) {
+            Triple(mcProcess, mcServerDir, mcStdin)
+        }
+        if (proc == null) return@withContext true
         if (!proc.isAlive) {
             if (clearMcProcessIfCurrent(proc)) diagnostics.killOrphanMcProcess(serverDir)
             return@withContext true
         }
         try {
-            mcStdin?.write("stop\n".toByteArray())
-            mcStdin?.flush()
+            stdin?.write("stop\n".toByteArray())
+            stdin?.flush()
         } catch (e: Exception) {
             Log.w(TAG, "stopMcGraceful: stdin write failed: ${e.message}")
         }
@@ -478,8 +481,9 @@ internal class McProcessSupervisor(
     /** 强制停止：立刻 `destroyForcibly()` 并清掉残留子进程。 */
     suspend fun forceStopMc(): Boolean = withContext(Dispatchers.IO) {
         markUserStopRequested()
-        val proc = mcProcess
-        val serverDir = mcServerDir
+        val (proc, serverDir) = synchronized(mcProcessLock) {
+            mcProcess to mcServerDir
+        }
         if (proc != null && proc.isAlive) {
             Log.w(TAG, "forceStopMc: destroyForcibly")
             logger.emitLog("[stopMc] 执行强制停止")
@@ -553,7 +557,6 @@ internal class McProcessSupervisor(
 
     companion object {
         private const val TAG = "TermuxRuntime"
-        private const val GUEST_SERVER_DIR = TermuxRuntime.GUEST_SERVER_DIR
         internal const val STOP_GRACE_DEFAULT_MS = 180_000L
         private const val STOP_GRACE_FALLBACK_MS = 5_000L
         private const val STOP_FORCE_WAIT_MS = 3_000L

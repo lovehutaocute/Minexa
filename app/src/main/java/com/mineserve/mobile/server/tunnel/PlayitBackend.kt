@@ -185,7 +185,24 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
     private var tunnelJob: Job? = null
 
     @Volatile
-    private var process: Process? = null
+    internal var process: Process? = null
+
+    /** 在持有 [stateLock] 下登记当前进程；若期间已停止则返回 false。 */
+    internal fun trackProcess(proc: Process): Boolean = synchronized(stateLock) {
+        if (isExplicitlyStopped.get()) {
+            false
+        } else {
+            process = proc
+            true
+        }
+    }
+
+    /** 仅当当前登记的进程仍是 [owned] 时才清空引用，防止旧重连协程的 finally 误伤新启动的进程。 */
+    internal fun releaseOwnedProcess(owned: Process): Boolean = synchronized(stateLock) {
+        if (process !== owned) return@synchronized false
+        process = null
+        true
+    }
 
     private val isExplicitlyStopped = AtomicBoolean(false)
 
@@ -286,6 +303,7 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
 
         while (isActive && !isExplicitlyStopped.get()) {
             var apiPollJob: Job? = null
+            var launchedProc: Process? = null
             try {
                 if (isExplicitlyStopped.get()) break
 
@@ -316,16 +334,10 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
                 )
 
                 val proc = pb.start()
-                val abortedBeforeTrack = synchronized(stateLock) {
-                    if (isExplicitlyStopped.get()) {
-                        true
-                    } else {
-                        process = proc
-                        false
-                    }
-                }
-                if (abortedBeforeTrack) {
+                launchedProc = proc
+                if (!trackProcess(proc)) {
                     destroyProcessSafely(proc)
+                    launchedProc = null
                     break
                 }
 
@@ -526,12 +538,11 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
                 }
             } finally {
                 apiPollJob?.cancel()
-                val procToDestroy = synchronized(stateLock) {
-                    val p = process
-                    process = null
-                    p
+                val ownedProc = launchedProc
+                if (ownedProc != null) {
+                    releaseOwnedProcess(ownedProc)
+                    destroyProcessSafely(ownedProc)
                 }
-                destroyProcessSafely(procToDestroy)
             }
 
             if (!isActive || isExplicitlyStopped.get()) break
