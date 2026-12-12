@@ -2362,7 +2362,7 @@
     <string name="mt_health_recover">重新打开访问入口</string>
     <string name="mt_legacy_dir">旧版目录（迁移源）：%1$s</string>
     <string name="dl_desc_bds">官方基岩版专用服务器，原生可执行文件，不依赖 Java</string>
-    <string name="dl_bds_platform_warning">官方 BDS 只提供 Linux x86_64 构建，本机是 arm64：需要 PRoot 容器 + box64 转译才能运行。请先在「依赖与环境管理 → BDS」初始化 BDS 专属运行环境（首次约 32MB 下载，box64 已内置在应用里、无需联网），完成后再启动；转译启动较慢、性能约为原生的一半，属正常现象。</string>
+    <string name="dl_bds_platform_warning">官方 BDS 只提供 Linux x86_64 构建，本机是 arm64：需要 PRoot 容器 + box64 转译才能运行。请先在「依赖与环境管理 → BDS」初始化 BDS 专属运行环境（首次约 36MB 按需下载），完成后再启动；转译启动较慢、性能约为原生的一半，属正常现象。</string>
     <string name="dl_bds_version_note">BDS 版本可选任意历史版本：下载页的版本抽屉列出内置存档清单 + 官方接口 + 远端版本库的全部版本，安装后会做 SHA-256 或结构校验；实际版本号写进服务器目录的 bds-version.txt。</string>
 
     <!-- 旧版目录迁移 -->
@@ -2412,7 +2412,7 @@
     <string name="bds_env_remove_confirm">只删除 box64 与就绪标记，PRoot 容器会保留（Java 版可能仍在用）。确定移除？</string>
     <string name="bds_env_ready_hint">环境已就绪：回到概览页选中 BDS 服务端即可直接启动，不需要再次初始化。</string>
     <string name="bds_env_upgrade_hint">运行环境已升级（新增 1.18 及更早版本所需的兼容运行库），需要重新初始化一次。已装好的容器与运行库会被复用，不会重复下载。</string>
-    <string name="bds_env_missing_hint">首次初始化只需下载 PRoot 容器（约 32MB，6 个镜像可自动切换）；box64 已随应用内置。总占用约 380MB 磁盘（容器 + box64 + 244MB 运行副本）。</string>
+    <string name="bds_env_missing_hint">首次初始化将按需下载 PRoot 容器（约 32MB）与 box64 转译运行包（约 4.3MB，5 个镜像源可自动切换并校验 SHA-256）。总占用约 380MB 磁盘（容器 + box64 + 244MB 运行副本）。</string>
     <string name="bds_env_need_bootstrap">Termux 运行环境尚未初始化，请先在「依赖」页完成安装，再初始化 BDS 运行环境</string>
     <string name="bds_env_source">来源：%1$s</string>
     <string name="bds_env_attempts">下载尝试记录</string>
@@ -3140,4 +3140,13 @@
     <string name="ai_agent_title">AI 智能体</string>
     <string name="ai_agent_desc">自带 API Key 自主规划并真实操作服务器全功能</string>
     <string name="ai_agent_entry_desc">打开 AI 智能体</string>
+    <string name="dash_battery_opt_warn">未豁免电池优化：熄屏后系统将冻结服务端进程，导致唤醒锁与定时任务失效</string>
+    <string name="dash_battery_opt_btn">去豁免</string>
+    <string name="dash_battery_opt_dialog_title">电池优化未豁免</string>
+    <string name="dash_battery_opt_dialog_msg">当前未加入系统电池优化白名单。熄屏后系统会冻结后台服务端进程并禁用唤醒锁与保活闹钟，建议先允许忽略电池优化后再启动。</string>
+    <string name="dash_battery_opt_dialog_allow">立即豁免</string>
+    <string name="dash_battery_opt_dialog_continue">仍直接启动</string>
+    <string name="dash_oem_bg_warn">厂商系统可能仍会在熄屏后冻结后台，建议在系统权限页同时允许自启动与后台高耗电</string>
+    <string name="dash_oem_bg_btn">去设置</string>
+    <string name="dash_oem_bg_done">已开启</string>
 </resources>

@@ -61,8 +61,13 @@ class McForegroundService : Service() {
     /** 锁偏好缓存：由 configFlow 订阅更新，避免每次同步锁都读一次 DataStore。 */
     @Volatile private var keepCpuWakelock = true
     @Volatile private var keepWifiLock = true
-    /** 最近一次探测到的 MC 进程存活状态，供配置变更时重新同步锁。 */
+    /** 最近一次探测到的 MC 进程存活与启动在途状态，供配置/隧道/玩家变化时重新同步锁。 */
     @Volatile private var mcAlive = false
+    @Volatile private var mcStarting = false
+    @Volatile private var hasOnlinePlayers = false
+    @Volatile private var hasActiveTunnel = false
+    @Volatile private var standbyActiveCached = false
+    @Volatile private var heartbeatArmed: Boolean? = null
     // ponytail: one active server process, so one service-wide backup lock is enough.
     @Volatile private var autoBackupRunning = false
     @Volatile private var cachedDirName: String? = null
@@ -117,14 +122,41 @@ class McForegroundService : Service() {
                 .collect { (enabled, state) -> if (enabled) StatusOverlay.update(state.cpuPercent, state.usedMemoryMb) }
         }
         scope.launch {
-            McApplication.get(this@McForegroundService).repository.configFlow
+            val app = McApplication.get(this@McForegroundService)
+            app.repository.configFlow
                 .map { it.keepCpuWakelock to it.keepWifiLock }
                 .distinctUntilChanged()
                 .collect { (cpu, wifi) ->
                     keepCpuWakelock = cpu
                     keepWifiLock = wifi
                     // 配置变更立即生效：按当前 MC 存活状态重新同步锁。
-                    syncLocks(mcAlive)
+                    syncLocks(mcAlive, mcStarting)
+                }
+        }
+        scope.launch {
+            McApplication.get(this@McForegroundService).repository.serverState
+                .map { it.onlinePlayers > 0 }
+                .distinctUntilChanged()
+                .collect { hasPlayers ->
+                    hasOnlinePlayers = hasPlayers
+                    syncLocks(mcAlive, mcStarting)
+                }
+        }
+        scope.launch {
+            val tm = McApplication.get(this@McForegroundService).tunnelManager
+            combine(
+                tm.frpState,
+                tm.playitState,
+                tm.stunState,
+                tm.easyTierState,
+                tm.frpProfileStates
+            ) { frp, playit, stun, easyTier, profiles ->
+                KeepAliveLockPolicy.hasAnyActiveTunnel(frp, playit, stun, easyTier, profiles.values)
+            }
+                .distinctUntilChanged()
+                .collect { activeTunnel ->
+                    hasActiveTunnel = activeTunnel
+                    syncLocks(mcAlive, mcStarting)
                 }
         }
         scope.launch {
@@ -190,6 +222,7 @@ class McForegroundService : Service() {
         joinRegex.find(line)?.let {
             val player = it.groupValues[1]
             EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
+            markPlayerOnlineOnJoin(context)
             AutomationEventCoordinator.onPlayerJoined(context, player)
         }
         leaveRegex.find(line)?.let {
@@ -198,6 +231,7 @@ class McForegroundService : Service() {
         pnxJoinRegex.find(line)?.let {
             val player = it.groupValues[1]
             EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
+            markPlayerOnlineOnJoin(context)
             AutomationEventCoordinator.onPlayerJoined(context, player)
         }
         pnxLeaveRegex.find(line)?.let {
@@ -205,8 +239,16 @@ class McForegroundService : Service() {
         }
         if (line.contains("Player connected", ignoreCase = true)) {
             bdsJoinRegex.find(line)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { player ->
+                markPlayerOnlineOnJoin(context)
                 AutomationEventCoordinator.onPlayerJoined(context, player)
             }
+        }
+    }
+
+    /** 玩家进服时立即标记至少 1 人在线，使 McWifi 按需锁无需等待下一次 list 轮询即可就位。 */
+    private fun markPlayerOnlineOnJoin(context: Context) {
+        McApplication.get(context).repository.updateServerState { st ->
+            if (st.onlinePlayers > 0) st else st.copy(onlinePlayers = 1)
         }
     }
 
@@ -219,6 +261,10 @@ class McForegroundService : Service() {
             ACTION_START -> {
                 stopRequestedByUser = false
                 StandbyPingManager.stopAll()
+                scope.launch {
+                    syncLocksFromConfig()
+                    refreshServerStatusNow()
+                }
             }
             ACTION_SYNC_STANDBY -> {
                 stopRequestedByUser = false
@@ -246,10 +292,17 @@ class McForegroundService : Service() {
                 } else {
                     // 必须在这里显式续排：ensureForeground 只做一次副作用（已经在前面统一调用过），
                     // 不补这一句心跳链走完一次就断了。
-                    KeepAliveWatchdog.schedule(this)
                     scope.launch {
                         syncLocksFromConfig()
                         refreshServerStatusNow()
+                        val standby = standbyActiveCached || StandbyPingManager.activeTarget() != null
+                        if (KeepAliveLockPolicy.shouldScheduleHeartbeat(true, mcAlive || mcStarting, standby)) {
+                            heartbeatArmed = true
+                            KeepAliveWatchdog.schedule(this@McForegroundService)
+                        } else {
+                            heartbeatArmed = false
+                            KeepAliveWatchdog.cancel(this@McForegroundService)
+                        }
                     }
                 }
             }
@@ -330,10 +383,8 @@ class McForegroundService : Service() {
         }
         if (alreadyForeground) return
         foregroundStarted = true
-        // 续上保活心跳。放在这里而不是只在启动入口：心跳自己、桌面组件动作、开机自启、
-        // 系统重启（START_STICKY 的 null intent）都会经过 ensureForeground，
-        // 任何一条路径都能把闹钟链接上，不会因为漏排一处而整条链路失效。
-        if (KeepAliveWatchdog.isEnabled(this)) KeepAliveWatchdog.schedule(this)
+        // 保活心跳闹钟改为按服务器/待机存活态按需挂载，不再在空闲期无条件定时唤醒 CPU。
+        // detectSurvivingProcess() 与 syncLocks() 会在完成探测后按实际状态挂载或撤消闹钟。
         // 配置读取（DataStore）移到 IO 线程，避免主线程磁盘 I/O。
         // 注意：这里只按「MC 是否在跑」决定是否持锁，没有服务器时不再空持唤醒锁。
         scope.launch { syncLocksFromConfig() }
@@ -438,8 +489,9 @@ class McForegroundService : Service() {
      */
     private fun detectSurvivingProcess() {
         val running = try { termux.isMcRunning() } catch (e: Exception) { false }
-        // 只有确实有 MC 进程存活时才持锁：避免「没跑服务器也长期占用 CPU/Wi-Fi 锁」。
-        syncLocks(running)
+        val startupPending = termux.isStartupPending()
+        // 只有确实有 MC 进程存活或启动在途时才持锁：避免「没跑服务器也长期占用 CPU/Wi-Fi 锁」。
+        syncLocks(running, startupPending)
         if (running) {
             Log.i(TAG, "Detected surviving MC process, will reattach to log stream")
             McApplication.get(this).repository.updateServerState {
@@ -474,7 +526,7 @@ class McForegroundService : Service() {
         // 启动尚未落地（还在装依赖/修环境/下载核心，或刚 spawn 的几百毫秒里）时，
         // 「进程不在」不能作为「已停止」的依据 —— 否则 UI 会在启动中/已停止之间闪跳。
         val startupPending = termux.isStartupPending()
-        syncLocks(alive || startupPending)
+        syncLocks(alive, startupPending)
         val app = McApplication.get(this@McForegroundService)
         app.repository.updateServerState {
             when {
@@ -503,8 +555,10 @@ class McForegroundService : Service() {
                 Log.w(TAG, "refreshServerStatusNow query failed: ${e.message}")
             }
         }
-        // 状态可能没变化（diff 钩子不触发），这里主动补刷组件。
-        com.mineserve.mobile.data.WidgetUpdater.refresh(this@McForegroundService)
+        // 状态可能没变化（diff 钩子不触发），仅亮屏且桌面存在组件时补刷组件。
+        if (isDeviceInteractive()) {
+            com.mineserve.mobile.data.WidgetUpdater.refresh(this@McForegroundService)
+        }
     }
 
     /**
@@ -536,8 +590,8 @@ class McForegroundService : Service() {
                         // 「启动在途」期间（装依赖 / 修 rootfs / 下载核心 / 刚 spawn 的缓冲期）
                         // 进程本来就不在，不能据此判停止，也不该释放唤醒锁。
                         val startupPending = termux.isStartupPending()
-                        // 锁跟随 MC 实际存活状态：没在跑就释放，跑起来（或正在启动）再拿。
-                        syncLocks(alive || startupPending)
+                        // 锁跟随 MC 实际存活状态：CPU 锁按进程/启动持锁，Wi-Fi 低延迟锁按需在有玩家或穿透时升级。
+                        syncLocks(alive, startupPending)
                         app.repository.updateServerState {
                             when {
                                 alive -> {
@@ -554,29 +608,32 @@ class McForegroundService : Service() {
                         val readyNow = app.repository.serverState.value.let {
                             it.isRunning && (it.runningSinceMs > 0L || it.startupPhase == StartupPhase.Ready)
                         }
-                        if (alive && readyNow && tick % 2 == 0) {
+                        val interactive = isDeviceInteractive()
+                        val pollConsole = KeepAliveLockPolicy.shouldPollConsoleStatus(tick, interactive)
+                        if (alive && readyNow && (pollConsole || tick % 2 == 0)) {
                             try {
                                 val config = runCatching {
                                     app.repository.configFlow.first()
                                 }.getOrNull()
                                 if (config != null) {
-                                    maybeAutoBackup(config)
-                                    // list 命令获取在线玩家数（所有核心支持）
-                                    termux.sendCommand("list")
-                                    // Paper 核心额外发送 tps 命令
-                                    if (config.selectedCore == com.mineserve.mobile.data.ServerCore.Paper) {
-                                        termux.sendCommand("tps")
+                                    if (tick % 2 == 0) maybeAutoBackup(config)
+                                    if (pollConsole) {
+                                        // list 命令获取在线玩家数（所有核心支持）
+                                        termux.sendCommand("list")
+                                        // Paper 核心仅在亮屏交互态额外发送 tps 命令
+                                        if (KeepAliveLockPolicy.shouldQueryTps(interactive) &&
+                                            config.selectedCore == com.mineserve.mobile.data.ServerCore.Paper
+                                        ) {
+                                            termux.sendCommand("tps")
+                                        }
                                     }
                                 }
                             } catch (e: Exception) {
                                 Log.w(TAG, "watchdog query failed: ${e.message}")
                             }
                         }
-                        // 仅在服务器运行中周期刷新组件：组件展示的是 TPS/内存/在线人数等运行时数据，
-                        // 停止状态下这些值不会变，盲刷只是白白重建 4 个 RemoteViews。
-                        // 停止、崩溃、状态切换等事件已由 ServerRepository.updateServerState 的
-                        // 字段 diff 钩子驱动刷新，这里不刷新也不会漏掉状态变化。
-                        if (alive) {
+                        // 仅在服务器运行中且处于亮屏交互态时触发组件刷新（WidgetUpdater 内部同时校验桌面是否存在组件）。
+                        if (alive && interactive) {
                             com.mineserve.mobile.data.WidgetUpdater.refresh(this@McForegroundService)
                         }
                         val st = app.repository.serverState.value
@@ -697,10 +754,19 @@ class McForegroundService : Service() {
      */
     private val lockGuard = Any()
 
-    private fun syncLocks(alive: Boolean): Unit = synchronized(lockGuard) {
+    private fun syncLocks(alive: Boolean, starting: Boolean = false): Unit = synchronized(lockGuard) {
         mcAlive = alive
+        mcStarting = starting
+        val decision = KeepAliveLockPolicy.decideLocks(
+            mcAlive = alive,
+            startupPending = starting,
+            keepCpuWakelock = keepCpuWakelock,
+            keepWifiLock = keepWifiLock,
+            onlinePlayers = if (hasOnlinePlayers) 1 else 0,
+            hasActiveTunnel = hasActiveTunnel
+        )
 
-        if (alive && keepCpuWakelock) {
+        if (decision.holdWakeLock) {
             if (wakeLock?.isHeld != true) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(
@@ -713,7 +779,7 @@ class McForegroundService : Service() {
             wakeLock = null
         }
 
-        if (alive && keepWifiLock) {
+        if (decision.holdWifiLock) {
             if (wifiLock?.isHeld != true) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
                 val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
@@ -726,7 +792,28 @@ class McForegroundService : Service() {
             wifiLock?.let { if (it.isHeld) it.release() }
             wifiLock = null
         }
+
+        syncHeartbeatSchedule(alive || starting, standbyActiveCached)
     }
+
+    private fun syncHeartbeatSchedule(aliveOrStarting: Boolean, standbyActive: Boolean) {
+        val wantArmed = KeepAliveLockPolicy.shouldScheduleHeartbeat(
+            keepAliveEnabled = KeepAliveWatchdog.isEnabled(this),
+            mcAliveOrStarting = aliveOrStarting,
+            standbyActive = standbyActive
+        )
+        if (wantArmed == heartbeatArmed) return
+        heartbeatArmed = wantArmed
+        if (wantArmed) {
+            KeepAliveWatchdog.schedule(this)
+        } else {
+            KeepAliveWatchdog.cancel(this)
+        }
+    }
+
+    private fun isDeviceInteractive(): Boolean = runCatching {
+        (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+    }.getOrDefault(true)
 
     /** 首次同步锁状态：读一次配置（缓存偏好）并按当前 MC 存活情况加/放锁。 */
     private suspend fun syncLocksFromConfig() {
@@ -736,7 +823,8 @@ class McForegroundService : Service() {
             keepWifiLock = config.keepWifiLock
         }
         val alive = try { termux.isMcRunning() } catch (e: Exception) { false }
-        syncLocks(alive)
+        val starting = termux.isStartupPending()
+        syncLocks(alive, starting)
     }
 
     private fun releaseLocks(): Unit = synchronized(lockGuard) {
@@ -815,6 +903,8 @@ class McForegroundService : Service() {
 
         if (isAlive || pending || !config.standbyAutoWakeEnabled || stopRequestedByUser) {
             StandbyPingManager.stopAll()
+            standbyActiveCached = false
+            syncHeartbeatSchedule(isAlive || pending, false)
             repo.updateServerState { st ->
                 if (!st.standbyActive && st.standbyPort == null) st
                 else st.copy(standbyActive = false, standbyPort = null)
@@ -826,6 +916,8 @@ class McForegroundService : Service() {
         val target = StandbyPingManager.targetFor(config, termux)
         if (target == null) {
             StandbyPingManager.stopAll()
+            standbyActiveCached = false
+            syncHeartbeatSchedule(isAlive || pending, false)
             repo.updateServerState { st ->
                 if (!st.standbyActive && st.standbyPort == null) st
                 else st.copy(standbyActive = false, standbyPort = null)
@@ -835,16 +927,21 @@ class McForegroundService : Service() {
         }
 
         if (StandbyPingManager.isStandbyActive(target.dirName) && StandbyPingManager.activeTarget() == target) {
+            standbyActiveCached = true
+            syncHeartbeatSchedule(isAlive || pending, true)
             return
         }
 
         // Low-power standby keeps WakeLock & WifiLock released while listening lightly on port.
-        syncLocks(false)
+        standbyActiveCached = true
+        syncLocks(false, false)
         StandbyPingManager.startStandby(
             target = target,
             onLog = { termux.emitLog(it) },
             onBindFailed = { failedTarget, e ->
                 Log.w(TAG, "Standby bind failed on ${failedTarget.port}: ${e.message}")
+                standbyActiveCached = false
+                syncHeartbeatSchedule(mcAlive || mcStarting, false)
                 repo.updateServerState { it.copy(standbyActive = false, standbyPort = null) }
                 updateStandbyNotification(null)
             },

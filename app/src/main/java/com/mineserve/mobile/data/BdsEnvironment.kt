@@ -106,20 +106,36 @@ data class BdsEnvStatus(
  */
 object BdsSources {
 
+    const val PINNED_TAG = "v0.4.5-20261024"
+    const val PINNED_VERSION = "0.4.5+20261024"
+    const val PINNED_BOX64_FILE = "box64.xz"
+    const val PINNED_BOX64_SHA256 = "b0843f9bc4d00e67fd2c744d681115d3044490061afba8e1ca0f2db5671cf81b"
+    const val PINNED_X86LIBS_FILE = "x86libs.tar.xz"
+    const val PINNED_X86LIBS_SHA256 = "7215d0946b4af1b60a9cdeb5e019708728bfa358bfe2bafbc28edc4dc0fac2da"
+    const val PINNED_RC_FILE = "box64.box64rc"
+    const val PINNED_RC_SHA256 = "148f6f8aea0dcac9710a601c8d0267bcb4baef657b7bcd5e6b0b9bf7b7661cd0"
+
+    private const val PINNED_REPO = "lovehutaocute/minexa-bds-assets"
+    private const val PINNED_TREE_PATH = "box64/$PINNED_TAG/"
     private const val DEB_PATH = "/box64-debs/debian/"
 
     /**
-     * box64 的 `.deb` 来源。
-     *
-     * 前两条是 rfort.net 的两个协议入口（TLS 被中间盒打断时用 HTTP 明文），
-     * 后三条走 jsDelivr —— 那个仓库本身托管在 GitHub 上，jsDelivr 是**另一个
-     * 独立的 CDN**（有国内节点），rfort.net 在国内移动网络下经常连不上或极慢，
-     * 此时换到 jsDelivr 通常几秒就下完。三组 jsDelivr 子域是各自独立的边缘，
-     * 某一个被污染时换另一个仍然可用。
-     *
-     * 所有入口都是同一个仓库的镜像，因此下载后一律按索引里的 SHA-256 校验：
-     * 哈希对上才说明内容确实一致。
+     * 固定版本（glibc >= 2.35）的 `box64.xz` + `x86libs.tar.xz` 多镜像清单。
+     * 所有源均指向同一个不可变 Tag (`PINNED_TAG`)，下载后强制校验硬编码 SHA-256，
+     * 避免动态拉取上游 `.deb` 导致 glibc 符号漂移或 SoC 变体包错配。
      */
+    val pinnedBundles: List<DownloadSource>
+        get() = listOf(
+            DownloadSource("jsDelivr CDN", "https://cdn.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TAG/$PINNED_TREE_PATH"),
+            DownloadSource("jsDelivr (fastly)", "https://fastly.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TAG/$PINNED_TREE_PATH"),
+            DownloadSource("jsDelivr (gcore)", "https://gcore.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TAG/$PINNED_TREE_PATH"),
+            DownloadSource("GitHub Release", "https://github.com/$PINNED_REPO/releases/download/$PINNED_TAG/"),
+            DownloadSource("GitHub Raw", "https://raw.githubusercontent.com/$PINNED_REPO/$PINNED_TAG/$PINNED_TREE_PATH")
+        )
+
+    fun artifactUrl(source: DownloadSource, fileName: String): String = source.url + fileName
+
+    /** 历史第三方 `.deb` 源清单（保留供源码诊断对照） */
     val box64Deb: List<DownloadSource>
         get() = listOf(
             DownloadSource("rfort.net", "https://rfort.net$DEB_PATH"),

@@ -21,6 +21,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.mineserve.mobile.data.skin.AppearanceConfig
 import com.mineserve.mobile.data.skin.SkinRuntime
 import kotlinx.coroutines.Dispatchers
@@ -65,18 +68,17 @@ fun MineServeMobileTheme(
     }
     // 位图解码绝不放在主线程组合阶段：未预热时先用纯色彩/形状令牌完成首帧绘制，
     // 由 IO 协程异步 prewarm 后递增版本号无感补齐背景与贴图。
+    val lifecycleOwner = LocalLifecycleOwner.current
     var assetPrewarmTick by remember(runtime, widthPx) { mutableIntStateOf(0) }
-    val assetsReady = runtime.isPrewarmed(widthPx) || assetPrewarmTick > 0
-    LaunchedEffect(runtime, widthPx, assetsPrewarmed) {
-        if (!runtime.isPrewarmed(widthPx)) {
-            withContext(Dispatchers.IO) {
-                runCatching { runtime.prewarm(widthPx) }
+    val assetsReady = runtime.isPrewarmed(widthPx)
+    LaunchedEffect(lifecycleOwner, runtime, widthPx, assetsPrewarmed) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!runtime.isPrewarmed(widthPx)) {
+                withContext(Dispatchers.IO) {
+                    runCatching { runtime.prewarm(widthPx) }
+                }
+                assetPrewarmTick++
             }
-            assetPrewarmTick++
-        } else if (!assetsReady) {
-            // 仓库后台预热在「首次组合 → LaunchedEffect 启动」之间抢先完成时，
-            // 仍须推进 tick，避免 resolved 永久停留在无图片的首帧缓存。
-            assetPrewarmTick++
         }
     }
     val resolved = remember(
@@ -84,6 +86,7 @@ fun MineServeMobileTheme(
         darkTheme,
         widthPx,
         assetsReady,
+        assetPrewarmTick,
         appearance,
         customBackdrop,
         customBlurredBackdrop

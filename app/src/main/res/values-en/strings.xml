@@ -2343,7 +2343,7 @@
     <string name="mt_health_recover">Reopen access entry</string>
     <string name="mt_legacy_dir">Legacy folder (migration source): %1$s</string>
     <string name="dl_desc_bds">Official Bedrock Dedicated Server: a native binary, no Java required</string>
-    <string name="dl_bds_platform_warning">Official BDS ships only a Linux x86_64 build while this device is arm64, so it needs a PRoot container plus box64 translation. Initialize the BDS runtime on the "Dependencies &amp; environment" page first (about 32MB download; box64 is bundled in the app and needs no network), then start the server. Translated startup is slow and runs at roughly half native speed; that is expected.</string>
+    <string name="dl_bds_platform_warning">Official BDS ships only a Linux x86_64 build while this device is arm64, so it needs a PRoot container plus box64 translation. Initialize the BDS runtime on the "Dependencies &amp; environment" page first (about 36MB on-demand download), then start the server. Translated startup is slow and runs at roughly half native speed; that is expected.</string>
     <string name="dl_bds_version_note">Any historical BDS version can be picked: the version sheet lists the bundled archive list, the official endpoint and the remote registry. Each download is verified with SHA-256 (or structural checks for older builds) before install, and the real version is written into bds-version.txt in the server folder.</string>
 
     <!-- 旧版目录迁移 -->
@@ -2393,7 +2393,7 @@
     <string name="bds_env_remove_confirm">Only box64 and the ready marker are deleted; the PRoot container is kept because the Java runtime may still use it. Continue?</string>
     <string name="bds_env_ready_hint">Runtime ready: select the BDS server on the overview page and start it directly. No re-initialization needed.</string>
     <string name="bds_env_upgrade_hint">The runtime environment was upgraded (it now ships the compatibility libraries that BDS 1.18 and older need), so it must be initialized once more. Existing container files and libraries are reused — nothing is downloaded twice.</string>
-    <string name="bds_env_missing_hint">First initialization only downloads the PRoot container (about 32MB, six mirrors with automatic failover); box64 ships inside the app. Total disk use is about 380MB (container + box64 + a 244MB runtime copy).</string>
+    <string name="bds_env_missing_hint">First initialization downloads the PRoot container (about 32MB) plus the pinned box64 runtime bundle (about 4.3MB, five mirrors with SHA-256 verification). Total disk use is about 380MB (container + box64 + a 244MB runtime copy).</string>
     <string name="bds_env_need_bootstrap">The Termux runtime is not initialized yet. Finish installing dependencies on the Dependencies tab before initializing the BDS runtime</string>
     <string name="bds_env_source">Source: %1$s</string>
     <string name="bds_env_attempts">Download attempts</string>
@@ -3111,4 +3111,13 @@
     <string name="ai_agent_title">AI Agent</string>
     <string name="ai_agent_desc">Bring your own API key to plan and operate server tools autonomously</string>
     <string name="ai_agent_entry_desc">Open AI Agent</string>
+    <string name="dash_battery_opt_warn">Battery optimization is active: screen-off will freeze the server and disable wake locks</string>
+    <string name="dash_battery_opt_btn">Exempt</string>
+    <string name="dash_battery_opt_dialog_title">Battery Optimization Active</string>
+    <string name="dash_battery_opt_dialog_msg">Battery optimization is not exempted for Minexa. After screen-off, the system may freeze the server process and disable wake locks and keep-alive alarms. Allow unrestricted battery usage before starting.</string>
+    <string name="dash_battery_opt_dialog_allow">Exempt Now</string>
+    <string name="dash_battery_opt_dialog_continue">Start Anyway</string>
+    <string name="dash_oem_bg_warn">OEM power savers may still freeze background apps on screen-off; also allow autostart and high background usage</string>
+    <string name="dash_oem_bg_btn">Settings</string>
+    <string name="dash_oem_bg_done">Done</string>
 </resources>

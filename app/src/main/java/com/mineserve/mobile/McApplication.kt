@@ -357,7 +357,9 @@ class McApplication : Application(), Configuration.Provider {
             if (prefs.getBoolean(BootReceiver.KEY_KEEP_ALIVE, true)) {
                 // 先排心跳闹钟再拉服务：即便这一次 startForegroundService 因厂商限制失败，
                 // 10 分钟后的心跳仍会重试，不会出现「开了一次没起来就再也没起来」。
-                runCatching { com.mineserve.mobile.service.KeepAliveWatchdog.schedule(this@McApplication) }
+                if (runCatching { termuxRuntime.isMcRunning() || termuxRuntime.isStartupPending() }.getOrDefault(false)) {
+                    runCatching { com.mineserve.mobile.service.KeepAliveWatchdog.schedule(this@McApplication) }
+                }
                 try {
                     startForegroundService(
                         android.content.Intent(this@McApplication, McForegroundService::class.java)
@@ -657,6 +659,13 @@ class McApplication : Application(), Configuration.Provider {
         get() = Configuration.Builder()
             .setMinimumLoggingLevel(android.util.Log.INFO)
             .build()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::skinRepository.isInitialized) {
+            skinRepository.trimImageCaches()
+        }
+    }
 
     /**
      * 语言切换后需要手动补刷的两处「不随 Activity 重建自动更新」的界面：

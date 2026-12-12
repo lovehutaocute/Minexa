@@ -566,6 +566,48 @@ class SkinRepository(
         if (_state.value.message != null) _state.value = _state.value.copy(message = null)
     }
 
+    /** Release cached backdrop/theme bitmaps when UI is backgrounded to lower idle PSS. */
+    fun trimImageCaches() {
+        val current = _state.value
+        current.active?.clearAssetCache()
+        cachedBackdropVersion = 0L
+        cachedBackdrop = null
+        cachedBlurredBackdrop = null
+        if (current.activeAssetsReady || current.customBackdrop != null ||
+            current.customBlurredBackdrop != null || current.extractedPalette != null
+        ) {
+            _state.value = current.copy(
+                activeAssetsReady = false,
+                customBackdrop = null,
+                customBlurredBackdrop = null,
+                extractedPalette = null
+            )
+        }
+    }
+
+    /** Asynchronously restore trimmed theme/backdrop bitmaps when UI returns to foreground. */
+    suspend fun restoreTrimmedAssetsIfNeeded() = withContext(Dispatchers.IO) {
+        val current = _state.value
+        val active = current.active
+        val needsPackAssets = active != null && !active.isFallback && !active.isPrewarmed(targetDisplayWidthPx())
+        val needsBackdrop = current.appearance.hasCustomBackdrop && current.customBackdrop == null
+        if (!needsPackAssets && !needsBackdrop) return@withContext
+
+        if (needsPackAssets) {
+            runCatching { active.prewarm(targetDisplayWidthPx()) }
+        }
+        val (bmp, blur) = if (needsBackdrop) {
+            loadCustomBackdropIfNeeded(current.appearance.customBackdropVersion)
+        } else {
+            current.customBackdrop to current.customBlurredBackdrop
+        }
+        _state.value = _state.value.copy(
+            activeAssetsReady = active == null || active.isFallback || active.isPrewarmed(targetDisplayWidthPx()),
+            customBackdrop = bmp,
+            customBlurredBackdrop = blur
+        )
+    }
+
     private suspend fun clearCustomOverridesOnPackSwitch() {
         runCatching { customBackdropFile().delete() }
         cachedBackdropVersion = 0L

@@ -296,116 +296,119 @@ class BdsEnvironmentManager(
     private suspend fun installBox64(): Boolean {
         emitStage(BdsEnvStage.Box64, 0)
 
-        // ① 内置 box64：随 APK 分发的 aarch64 可执行文件，复制即用。
-        //    这一条把「网络 + 索引解析 + zstd 解包」三重依赖全绕开了，
-        //    也是 Android 14+ 上唯一可靠的路（系统删掉了 zstd 库依赖的 Unsafe 字段）。
-        log("正在安装内置 box64（无需下载）")
-        if (BdsRuntime.installBundledBox64(context, prefix)) {
+        // ① 仅当磁盘已就绪或离线变体包内含完整 assets/box64 时本地部署
+        if ((BdsRuntime.box64Binary(prefix).isFile && BdsRuntime.hasX86Libs(prefix)) ||
+            BdsRuntime.hasBundledArchives(context)
+        ) {
+            if (BdsRuntime.installBundledBox64(context, prefix)) {
+                _status.update {
+                    it.copy(
+                        source = "本地缓存",
+                        detail = BdsRuntime.installedBox64Version(prefix) ?: BdsSources.PINNED_VERSION,
+                        box64Version = BdsRuntime.installedBox64Version(prefix) ?: BdsSources.PINNED_VERSION
+                    )
+                }
+                emitStage(BdsEnvStage.Box64, 100)
+                log(
+                    "box64 ${BdsRuntime.installedBox64Version(prefix) ?: BdsSources.PINNED_VERSION} 与 " +
+                        "${BdsRuntime.REQUIRED_X86_LIBS.size} 个 x86_64 运行库已就位"
+                )
+                return true
+            }
+        }
+
+        // ② 精简包标准路径：从受控托管仓 (minexa-bds-assets) 下载固定 glibc>=2.35 产物并硬校验 SHA-256
+        val mirrors = BdsSources.pinnedBundles
+        val tmpDir = termux.installer.tmpDir.apply { mkdirs() }
+        val box64Xz = File(tmpDir, "${BdsSources.PINNED_BOX64_FILE}.part")
+        val x86LibsXz = File(tmpDir, "${BdsSources.PINNED_X86LIBS_FILE}.part")
+        try {
+            log("正在下载 box64 ${BdsSources.PINNED_VERSION}（约 3.2MB，${mirrors.size} 个镜像）")
+            _status.update { it.copy(detail = BdsSources.PINNED_VERSION) }
+            val box64Sources = mirrors.map {
+                DownloadSource(it.label, BdsSources.artifactUrl(it, BdsSources.PINNED_BOX64_FILE))
+            }
+            val usedBoxSource = try {
+                val (used, _) = MultiSourceDownload.download(
+                    sources = box64Sources,
+                    target = box64Xz,
+                    onAttempt = { attempt ->
+                        recordAttempt("box64 · ${attempt.label}", attempt.ok, attempt.reason)
+                    },
+                    onProgress = { done, total, _ ->
+                        if (total > 0) emitStage(BdsEnvStage.Box64, (done * 60 / total).toInt())
+                    },
+                    validate = { file -> validatePinnedSha256(file, BdsSources.PINNED_BOX64_SHA256) }
+                )
+                used
+            } catch (e: MultiSourceDownload.AllSourcesFailed) {
+                fail(BdsEnvError.Download, "所有 box64 镜像源均不可用", e.message)
+                return false
+            }
+
+            log("正在下载 x86_64 基础运行库（约 1.1MB）")
+            val x86Sources = mirrors.map {
+                DownloadSource(it.label, BdsSources.artifactUrl(it, BdsSources.PINNED_X86LIBS_FILE))
+            }
+            try {
+                MultiSourceDownload.download(
+                    sources = x86Sources,
+                    target = x86LibsXz,
+                    onAttempt = { attempt ->
+                        recordAttempt("x86libs · ${attempt.label}", attempt.ok, attempt.reason)
+                    },
+                    onProgress = { done, total, _ ->
+                        if (total > 0) emitStage(BdsEnvStage.Box64, 60 + (done * 30 / total).toInt())
+                    },
+                    validate = { file -> validatePinnedSha256(file, BdsSources.PINNED_X86LIBS_SHA256) }
+                )
+            } catch (e: MultiSourceDownload.AllSourcesFailed) {
+                fail(BdsEnvError.Download, "所有 x86_64 运行库镜像源均不可用", e.message)
+                return false
+            }
+
+            emitStage(BdsEnvStage.Box64, 92)
+            val boxOk = BdsRuntime.installBox64FromXzFile(box64Xz, prefix, BdsSources.PINNED_VERSION)
+            if (!boxOk) {
+                fail(BdsEnvError.Unpack, "下载的 box64.xz 解压或架构校验失败")
+                return false
+            }
+            val libsOk = BdsRuntime.installX86LibsFromTarXzFile(x86LibsXz, prefix)
+            if (!libsOk) {
+                fail(BdsEnvError.Unpack, "下载的 x86libs.tar.xz 解压或架构校验失败")
+                return false
+            }
+            BdsRuntime.installBundledBox64RcIfMissing(context, prefix)
+
             _status.update {
                 it.copy(
-                    source = "内置",
-                    detail = BdsRuntime.BUNDLED_VERSION,
-                    box64Version = BdsRuntime.BUNDLED_VERSION
+                    source = usedBoxSource.label,
+                    detail = BdsSources.PINNED_VERSION,
+                    box64Version = BdsSources.PINNED_VERSION
                 )
             }
             emitStage(BdsEnvStage.Box64, 100)
             log(
-                "内置 box64 ${BdsRuntime.BUNDLED_VERSION} 与 " +
-                    "${BdsRuntime.REQUIRED_X86_LIBS.size} 个 x86_64 运行库已就位"
+                "box64 ${BdsSources.PINNED_VERSION} 与 " +
+                    "${BdsRuntime.REQUIRED_X86_LIBS.size} 个 x86_64 运行库安装完成（来源：${usedBoxSource.label}）"
             )
-            return true
-        }
-        log("内置 box64 不可用，改为从网络获取")
-
-        val mirrors = BdsSources.box64Deb
-
-        // ① 索引
-        log("正在获取 box64 安装索引（${mirrors.size} 个来源，单源超时 ${MultiSourceDownload.TEXT_TIMEOUT_MS / 1000} 秒）")
-        val indexSources = mirrors.map { DownloadSource(it.label, BdsSources.indexUrl(it)) }
-        val indexText: String
-        try {
-            val (text, _) = MultiSourceDownload.fetchText(
-                sources = indexSources,
-                tempDir = termux.installer.tmpDir,
-                onAttempt = { attempt ->
-                    recordAttempt("索引 · ${attempt.label}", attempt.ok, attempt.reason)
-                },
-                validate = { text ->
-                    if (text.contains("Package:") && text.contains("Filename:")) null
-                    else "不是 box64 的 apt 索引"
-                }
-            )
-            indexText = text
-        } catch (e: MultiSourceDownload.AllSourcesFailed) {
-            fail(BdsEnvError.Download, "所有 box64 索引源都不可用", e.message)
-            return false
-        }
-
-        val ref = BdsRuntime.parseLatestDeb(indexText)
-        if (ref == null) {
-            fail(BdsEnvError.Corrupt, "box64 索引里没有可用的 arm64 包（接口内容可能已变更）")
-            return false
-        }
-        _status.update { it.copy(detail = ref.version) }
-
-        // ② .deb
-        log("正在下载 box64 ${ref.version}（${ref.fileName}，单源超时 ${MultiSourceDownload.BINARY_TIMEOUT_MS / 1000} 秒）")
-        val deb = File(termux.installer.tmpDir, ref.fileName)
-        val debSources = mirrors.map { DownloadSource(it.label, BdsSources.debUrl(it, ref.fileName)) }
-        try {
-            val (used, _) = MultiSourceDownload.download(
-                sources = debSources,
-                target = deb,
-                onAttempt = { attempt ->
-                    recordAttempt("box64 · ${attempt.label}", attempt.ok, attempt.reason)
-                },
-                onProgress = { done, total, _ ->
-                    if (total > 0) emitStage(BdsEnvStage.Box64, 10 + (done * 100 / total).toInt() * 70 / 100)
-                },
-                validate = { file -> validateDeb(file, ref.sha256) }
-            )
-            _status.update { it.copy(source = used.label) }
-        } catch (e: MultiSourceDownload.AllSourcesFailed) {
-            fail(BdsEnvError.Download, "所有 box64 下载源都不可用", e.message)
-            return false
-        }
-
-        // ③ 解包 + 架构自证
-        emitStage(BdsEnvStage.Box64, 85)
-        val binary = BdsRuntime.box64Binary(prefix)
-        try {
-            // 这里必须接 Throwable：解包链路会抛 NoSuchFieldError 这类 Error
-            // （zstd 在新版 Android 上就是如此），只 catch Exception 会直接闪退。
-            val unpacked = try {
-                BdsRuntime.unpackBox64Deb(
-                    deb = deb,
-                    targetBinary = binary,
-                    keepConfig = BdsRuntime.box64rcFile(prefix)
-                )
-            } catch (e: Throwable) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                binary.delete()
-                fail(BdsEnvError.Unpack, e.message ?: "${e.javaClass.simpleName}：安装包无法解压", e.toString())
-                return false
-            }
-            if (!unpacked) {
-                binary.delete()
-                fail(BdsEnvError.Unpack, "box64 安装包里没有 usr/local/bin/box64")
-                return false
-            }
-            val arch = BdsSupport.elfArch(binary)
-            if (arch != BdsSupport.ElfArch.AARCH64) {
-                // 拿到别的架构说明源换了产物，装上只会 Exec format error
-                binary.delete()
-                fail(BdsEnvError.Corrupt, "下载到的 box64 是 ${arch?.displayName ?: "未知"} 构建，本机无法执行")
-                return false
-            }
-            BdsRuntime.box64VersionFile(prefix).writeText("${ref.version}\n")
-            emitStage(BdsEnvStage.Box64, 100)
             return true
         } finally {
-            deb.delete()
+            box64Xz.delete()
+            x86LibsXz.delete()
         }
+    }
+
+    private fun validatePinnedSha256(file: File, expectedSha: String): String? {
+        if (!file.isFile || file.length() < 4096) {
+            return "文件过小（${file.length()} 字节），可能是错误页"
+        }
+        val actual = runCatching { MultiSourceDownload.sha256(file) }.getOrNull()
+            ?: return "无法计算 SHA-256"
+        if (!actual.equals(expectedSha, ignoreCase = true)) {
+            return "SHA-256 不匹配（期望 ${expectedSha.take(12)}…，实际 ${actual.take(12)}…）"
+        }
+        return null
     }
 
     /**
@@ -448,33 +451,6 @@ class BdsEnvironmentManager(
         }
         emitStage(BdsEnvStage.Compat, 100)
         return report
-    }
-
-    /**
-     * .deb 的内容校验。
-     *
-     * 顺序有意为之：**先看长度与哈希**，再谈能不能解开。
-     * 镜像返回 HTML 错误页时长度只有几 KB，哈希对不上则说明传输被截断。
-     */
-    private fun validateDeb(file: File, expectedSha: String?): String? {
-        if (!file.isFile || file.length() < 1024) {
-            return "文件过小（${file.length()} 字节），可能是错误页"
-        }
-        val header = ByteArray(8)
-        val read = runCatching {
-            file.inputStream().use { it.read(header) }
-        }.getOrDefault(0)
-        if (read != 8 || !header.contentEquals("!<arch>\n".toByteArray())) {
-            return "不是 deb（ar）归档"
-        }
-        if (expectedSha != null) {
-            val actual = runCatching { MultiSourceDownload.sha256(file) }.getOrNull()
-                ?: return "无法计算 SHA-256"
-            if (!actual.equals(expectedSha, ignoreCase = true)) {
-                return "SHA-256 不匹配（下载不完整或镜像文件已损坏）"
-            }
-        }
-        return null
     }
 
     // ── 状态工具 ─────────────────────────────────────────────────

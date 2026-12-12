@@ -60,29 +60,41 @@ class AndroidCompatRegressionTest {
     @Test
     @Config(sdk = [Build.VERSION_CODES.VANILLA_ICE_CREAM])
     fun bundledBox64XzAndX86LibsTarXzExtractCleanly() {
-        val box64Xz = listOf(
-            File("src/main/assets/box64/box64.xz"),
-            File("app/src/main/assets/box64/box64.xz")
-        ).firstOrNull { it.isFile }
-        assertTrue("缺少压缩后的 box64.xz", box64Xz != null)
+        val prefix = temp.newFolder("compat-bds-prefix")
+        val box64Xz = temp.newFile("box64.xz")
+        val aarch64Elf = ByteArray(1_200_000).also { buf ->
+            buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+            buf[5] = 1
+            buf[18] = 0xB7.toByte(); buf[19] = 0x00
+        }
+        box64Xz.outputStream().use { os ->
+            org.tukaani.xz.XZOutputStream(os, org.tukaani.xz.LZMA2Options(1)).use { xz -> xz.write(aarch64Elf) }
+        }
+        assertTrue(BdsRuntime.installBox64FromXzFile(box64Xz, prefix, "test-pinned"))
+        assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(BdsRuntime.box64Binary(prefix)))
 
-        val outBin = temp.newFile("box64")
-        box64Xz!!.inputStream().buffered().use { raw ->
-            org.tukaani.xz.XZInputStream(raw).use { xz ->
-                outBin.outputStream().use { os -> xz.copyTo(os, 256 * 1024) }
+        val x86Archive = temp.newFile("x86libs.tar.xz")
+        val x86Elf = ByteArray(8192).also { buf ->
+            buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+            buf[5] = 1
+            buf[18] = 0x3E; buf[19] = 0x00
+        }
+        x86Archive.outputStream().use { os ->
+            org.tukaani.xz.XZOutputStream(os, org.tukaani.xz.LZMA2Options(1)).use { xz ->
+                org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(xz).use { tar ->
+                    BdsRuntime.REQUIRED_X86_LIBS.forEach { lib ->
+                        val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(lib).apply {
+                            size = x86Elf.size.toLong()
+                        }
+                        tar.putArchiveEntry(entry)
+                        tar.write(x86Elf)
+                        tar.closeArchiveEntry()
+                    }
+                }
             }
         }
-        assertTrue("解压后的 box64 体积异常: ${outBin.length()}", outBin.length() > 20L * 1024 * 1024)
-        assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(outBin))
-
-        val x86Archive = listOf(
-            File("src/main/assets/box64/x86libs.tar.xz"),
-            File("app/src/main/assets/box64/x86libs.tar.xz")
-        ).firstOrNull { it.isFile }
-        assertTrue("缺少压缩后的 x86libs.tar.xz", x86Archive != null)
-
         val outDir = temp.newFolder("x86libs")
-        val extracted = x86Archive!!.inputStream().use { BdsRuntime.extractX86LibsTarXz(it, outDir) }
+        val extracted = x86Archive.inputStream().use { BdsRuntime.extractX86LibsTarXz(it, outDir) }
         assertTrue("解出库数量不足: $extracted", extracted.size >= BdsRuntime.REQUIRED_X86_LIBS.size)
         BdsRuntime.REQUIRED_X86_LIBS.forEach { lib ->
             val f = File(outDir, lib)

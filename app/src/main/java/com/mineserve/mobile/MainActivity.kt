@@ -196,6 +196,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch {
+            runCatching { McApplication.get(this@MainActivity).skinRepository.restoreTrimmedAssetsIfNeeded() }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // 文件管理权限只能在设置页里给（Android 11+ 没有运行时对话框），

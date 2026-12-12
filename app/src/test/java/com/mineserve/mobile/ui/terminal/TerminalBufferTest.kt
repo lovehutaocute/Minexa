@@ -30,6 +30,34 @@ class TerminalBufferTest {
     }
 
     @Test
+    fun preservesScrollbackIdsAndReusesUnchangedScreenLinesAcrossEviction() {
+        val buf = TerminalBuffer(initialCols = 40, initialRows = 6, maxScrollback = 5)
+        for (i in 1..12) {
+            buf.feedText("line-$i\r\n")
+        }
+        val firstSnap = buf.snapshot()
+        // 5 scrollback lines (line-3..line-7) + 6 screen rows (line-8..line-12 + cursor row)
+        assertEquals(5 + 6, firstSnap.lines.size)
+        val retainedLines = firstSnap.lines.drop(1).dropLast(1)
+        val retainedIds = retainedLines.map { it.id }
+
+        buf.feedText("line-13\r\n")
+        val secondSnap = buf.snapshot()
+        assertEquals(retainedIds, secondSnap.lines.subList(0, retainedIds.size).map { it.id })
+        assertEquals(retainedLines.first(), secondSnap.lines.first())
+    }
+
+    @Test
+    fun clearsLinesWithAnsiEraseSequencesAndKeepsColors() {
+        val buf = TerminalBuffer(initialCols = 30, initialRows = 4)
+        buf.feedText("\u001B[31mabcde\u001B[3G\u001B[K")
+        val snap = buf.snapshot()
+        assertEquals("ab", snap.lines[0].plainText)
+        assertEquals(1, snap.lines[0].spans.size)
+        assertNotNull(snap.lines[0].spans[0].fgArgb)
+    }
+
+    @Test
     fun encodesCtrlAndArrowModifiers() {
         assertArrayEquals(byteArrayOf(0x03), TerminalKeyMap.encodeText("c", ctrl = true, alt = false))
         assertArrayEquals(byteArrayOf(0x1B, 'b'.code.toByte()), TerminalKeyMap.encodeText("b", ctrl = false, alt = true))

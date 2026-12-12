@@ -39,8 +39,17 @@ class KeepAliveWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 Log.w("KeepAliveWorker", "拉起前台服务失败: ${e.message}")
             }
         }
-        // 重建闹钟链（幂等覆盖，不会堆叠）。
-        KeepAliveWatchdog.schedule(applicationContext)
+        val app = McApplication.get(applicationContext)
+        val mcAliveOrStarting = runCatching {
+            app.termuxRuntime.isMcRunning() || app.termuxRuntime.isStartupPending()
+        }.getOrDefault(false)
+        val standbyActive = app.repository.serverState.value.standbyActive
+        if (com.mineserve.mobile.service.KeepAliveLockPolicy.shouldScheduleHeartbeat(keepAlive, mcAliveOrStarting, standbyActive)) {
+            // 仅在服务端运行/启动或待机监听开启时重连闹钟链，空闲态不盲排唤醒闹钟。
+            KeepAliveWatchdog.schedule(applicationContext)
+        } else {
+            KeepAliveWatchdog.cancel(applicationContext)
+        }
         return Result.success()
     }
 }

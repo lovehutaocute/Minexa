@@ -2359,7 +2359,7 @@
     <string name="mt_health_recover">重新開啟存取入口</string>
     <string name="mt_legacy_dir">舊版目錄（遷移來源）：%1$s</string>
     <string name="dl_desc_bds">官方基岩版專用伺服器，原生執行檔，不依賴 Java</string>
-    <string name="dl_bds_platform_warning">官方 BDS 只提供 Linux x86_64 建置，本機是 arm64：需要 PRoot 容器 + box64 轉譯才能執行。請先在「依賴與環境管理 → BDS」初始化 BDS 專屬執行環境（首次約 32MB 下載，box64 已內建於應用程式、無需連網），完成後再啟動；轉譯啟動較慢、效能約為原生的一半，屬正常現象。</string>
+    <string name="dl_bds_platform_warning">官方 BDS 只提供 Linux x86_64 建置，本機是 arm64：需要 PRoot 容器 + box64 轉譯才能執行。請先在「依賴與環境管理 → BDS」初始化 BDS 專屬執行環境（首次約 36MB 按需下載），完成後再啟動；轉譯啟動較慢、效能約為原生的一半，屬正常現象。</string>
     <string name="dl_bds_version_note">BDS 版本可選任意歷史版本：下載頁的版本抽屜列出內建存檔清單 + 官方介面 + 遠端版本庫的全部版本，安裝後會做 SHA-256 或結構校驗；實際版本號寫進伺服器目錄的 bds-version.txt。</string>
 
     <!-- 旧版目录迁移 -->
@@ -2409,7 +2409,7 @@
     <string name="bds_env_remove_confirm">只刪除 box64 與就緒標記，PRoot 容器會保留（Java 版可能仍在使用）。確定移除？</string>
     <string name="bds_env_ready_hint">環境已就緒：回到概覽頁選中 BDS 伺服器即可直接啟動，不需要再次初始化。</string>
     <string name="bds_env_upgrade_hint">執行環境已升級（新增 1.18 及更早版本所需的相容執行期函式庫），需要重新初始化一次。已裝好的容器與函式庫會沿用，不會重複下載。</string>
-    <string name="bds_env_missing_hint">首次初始化只需下載 PRoot 容器（約 32MB，6 個鏡像可自動切換）；box64 已隨應用程式內建。總佔用約 380MB 空間（容器 + box64 + 244MB 執行副本）。</string>
+    <string name="bds_env_missing_hint">首次初始化將按需下載 PRoot 容器（約 32MB）與 box64 轉譯執行包（約 4.3MB，5 個鏡像來源可自動切換並校驗 SHA-256）。總佔用約 380MB 空間（容器 + box64 + 244MB 執行副本）。</string>
     <string name="bds_env_need_bootstrap">Termux 執行環境尚未初始化，請先在「依賴」頁完成安裝，再初始化 BDS 執行環境</string>
     <string name="bds_env_source">來源：%1$s</string>
     <string name="bds_env_attempts">下載嘗試記錄</string>
@@ -3074,4 +3074,13 @@
     <string name="ai_agent_title">AI 智慧體</string>
     <string name="ai_agent_desc">自帶 API Key 自主規劃並真實操作伺服器全功能</string>
     <string name="ai_agent_entry_desc">開啟 AI 智慧體</string>
+    <string name="dash_battery_opt_warn">未豁免電池最佳化：熄屏後系統將凍結伺服器程序，導致喚醒鎖與排程任務失效</string>
+    <string name="dash_battery_opt_btn">去豁免</string>
+    <string name="dash_battery_opt_dialog_title">電池最佳化未豁免</string>
+    <string name="dash_battery_opt_dialog_msg">目前未加入系統電池最佳化白名單。熄屏後系統會凍結背景伺服器程序並停用喚醒鎖與保活鬧鐘，建議先允許忽略電池最佳化後再啟動。</string>
+    <string name="dash_battery_opt_dialog_allow">立即豁免</string>
+    <string name="dash_battery_opt_dialog_continue">仍直接啟動</string>
+    <string name="dash_oem_bg_warn">廠商系統可能仍會在熄屏後凍結背景程序，建議在系統權限頁同時允許自啟動與背景高耗電</string>
+    <string name="dash_oem_bg_btn">去設定</string>
+    <string name="dash_oem_bg_done">已開啟</string>
 </resources>

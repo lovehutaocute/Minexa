@@ -65,6 +65,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -818,6 +819,7 @@ private fun McLineConsoleViewport(
     }
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 private fun PtyTerminalViewport(
     sessionId: String,
@@ -831,145 +833,71 @@ private fun PtyTerminalViewport(
     onTapTerminal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val charMetrics = remember(textMeasurer) {
-        val measured = textMeasurer.measure("MMMMMMMMMM", style = logTextStyle)
-        (measured.size.width / 10f).coerceAtLeast(1f) to
-            measured.size.height.toFloat().coerceAtLeast(1f)
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onTapTerminal
-            )
-    ) {
-        val horizPadPx = with(density) { 24.dp.toPx() }
-        val vertPadPx = with(density) { 20.dp.toPx() }
-        val cols = ((constraints.maxWidth - horizPadPx) / charMetrics.first).toInt().coerceIn(24, 240)
-        val rows = ((constraints.maxHeight - vertPadPx) / charMetrics.second).toInt().coerceIn(8, 120)
-
-        LaunchedEffect(sessionId, cols, rows) {
-            kotlinx.coroutines.delay(150L)
-            onResize(cols, rows)
-        }
-
-        val lines = snapshot.lines
-        val tailKey = lines.size to snapshot.cursorCol
-        var userScrolledUp by remember { mutableStateOf(false) }
-
-        LaunchedEffect(listState) {
-            snapshotFlow {
-                val layout = listState.layoutInfo
-                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-                lastVisible < layout.totalItemsCount - 2
-            }.distinctUntilChanged().collect { userScrolledUp = it }
-        }
-        LaunchedEffect(listState, autoScrollPaused, tailKey) {
-            if (autoScrollPaused || userScrolledUp || listState.isScrollInProgress) return@LaunchedEffect
-            if (lines.isEmpty()) return@LaunchedEffect
-            withFrameNanos { }
-            listState.scrollToItem(lines.lastIndex)
-        }
-        LaunchedEffect(autoScrollPaused) {
-            if (!autoScrollPaused && lines.isNotEmpty()) {
-                userScrolledUp = false
-                listState.scrollToItem(lines.lastIndex)
+    if (snapshot.lines.isEmpty()) {
+        BoxWithConstraints(
+            modifier = modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onTapTerminal
+                )
+        ) {
+            val density = LocalDensity.current
+            val textMeasurer = rememberTextMeasurer()
+            val charMetrics = remember(textMeasurer) {
+                val measured = textMeasurer.measure("MMMMMMMMMM", style = logTextStyle)
+                (measured.size.width / 10f).coerceAtLeast(1f) to
+                    measured.size.height.toFloat().coerceAtLeast(1f)
             }
-        }
-
-        if (lines.isEmpty()) {
+            val horizPadPx = with(density) { 24.dp.toPx() }
+            val vertPadPx = with(density) { 20.dp.toPx() }
+            val cols = ((constraints.maxWidth - horizPadPx) / charMetrics.first).toInt().coerceIn(24, 240)
+            val rows = ((constraints.maxHeight - vertPadPx) / charMetrics.second).toInt().coerceIn(8, 120)
+            LaunchedEffect(sessionId, cols, rows) {
+                kotlinx.coroutines.delay(150L)
+                onResize(cols, rows)
+            }
             EmptyTerminalState(message = emptyMessage, pal = pal, modifier = Modifier.fillMaxSize())
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                items(
-                    count = lines.size,
-                    key = { idx -> idx },
-                    contentType = { "pty-line" }
-                ) { idx ->
-                    val styledLine = lines[idx]
-                    val showCursor = rawMode && idx == snapshot.cursorLineIndex
-                    val cursorColKey = if (showCursor) snapshot.cursorCol else -1
-                    val annotated = remember(styledLine, showCursor, cursorColKey, pal) {
-                        buildTerminalAnnotatedLine(styledLine, showCursor, cursorColKey, pal)
-                    }
-                    Text(
-                        text = annotated,
-                        color = pal.logDefault,
-                        style = logTextStyle,
-                        softWrap = true
-                    )
-                }
-            }
         }
+        return
     }
-}
 
-private fun buildTerminalAnnotatedLine(
-    line: TerminalStyledLine,
-    showCursor: Boolean,
-    cursorCol: Int,
-    pal: TerminalPalette
-): AnnotatedString = buildAnnotatedString {
-    if (line.spans.isEmpty()) {
-        if (showCursor) {
-            withStyle(SpanStyle(background = pal.accent.copy(alpha = 0.65f), color = pal.onAccent)) {
-                append(" ")
-            }
-        }
-        return@buildAnnotatedString
+    val latestOnResize by rememberUpdatedState(onResize)
+    val latestOnTap by rememberUpdatedState(onTapTerminal)
+    var pendingGrid by remember(sessionId) { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(sessionId, pendingGrid) {
+        val grid = pendingGrid ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(150L)
+        latestOnResize(grid.first, grid.second)
     }
-    var colOffset = 0
-    for (span in line.spans) {
-        val style = SpanStyle(
-            color = span.fgArgb?.let { Color(it) } ?: Color.Unspecified,
-            background = span.bgArgb?.let { Color(it) } ?: Color.Unspecified,
-            fontWeight = if (span.bold) FontWeight.Bold else null
-        )
-        val spanCols = com.mineserve.mobile.ui.terminal.TerminalBuffer.displayWidth(span.text)
-        val startCol = colOffset
-        val endCol = colOffset + spanCols
-        if (showCursor && cursorCol in startCol until endCol) {
-            var cPos = startCol
-            var splitIdx = span.text.length - 1
-            for (idx in span.text.indices) {
-                val w = com.mineserve.mobile.ui.terminal.TerminalBuffer.charWidth(span.text[idx])
-                if (cursorCol < cPos + w) {
-                    splitIdx = idx
-                    break
-                }
-                cPos += w
+
+    val defaultColorArgb = pal.logDefault.toArgb()
+    val surfaceColorArgb = pal.surface.toArgb()
+    val cursorBgArgb = pal.accent.copy(alpha = 0.75f).toArgb()
+    val cursorTextArgb = pal.onAccent.toArgb()
+
+    AndroidView(
+        factory = { ctx ->
+            com.mineserve.mobile.ui.terminal.PtyTerminalView(ctx).apply {
+                this.onResizeGrid = { cols, rows -> pendingGrid = cols to rows }
+                this.onTapTerminal = { latestOnTap() }
             }
-            if (splitIdx > 0) {
-                withStyle(style) { append(span.text.substring(0, splitIdx)) }
-            }
-            withStyle(style.copy(background = pal.accent.copy(alpha = 0.75f), color = pal.onAccent)) {
-                append(span.text[splitIdx])
-            }
-            if (splitIdx + 1 < span.text.length) {
-                withStyle(style) { append(span.text.substring(splitIdx + 1)) }
-            }
-        } else {
-            withStyle(style) { append(span.text) }
-        }
-        colOffset = endCol
-    }
-    if (showCursor && cursorCol >= colOffset) {
-        val pad = (cursorCol - colOffset).coerceAtMost(16)
-        if (pad > 0) append(" ".repeat(pad))
-        withStyle(SpanStyle(background = pal.accent.copy(alpha = 0.75f), color = pal.onAccent)) {
-            append(" ")
-        }
-    }
+        },
+        update = { view ->
+            view.onResizeGrid = { cols, rows -> pendingGrid = cols to rows }
+            view.onTapTerminal = { latestOnTap() }
+            view.updateState(
+                snapshot = snapshot,
+                rawMode = rawMode,
+                autoScrollPaused = autoScrollPaused,
+                defaultTextColor = defaultColorArgb,
+                surfaceBgColor = surfaceColorArgb,
+                cursorBgColor = cursorBgArgb,
+                cursorTextColor = cursorTextArgb
+            )
+        },
+        modifier = modifier
+    )
 }
 
 @Composable

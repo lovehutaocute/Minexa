@@ -43,6 +43,8 @@ internal class RuntimeSessionLogger(
     private var currentSession: LaunchSession? = null
 
     val sessionLogLock = Any()
+    private var sessionLogOut: FileOutputStream? = null
+    private var sessionLogStreamOwner: LaunchSession? = null
 
     private val appLogFile: File
         get() = File(paths.installer.rootDir, "home/logs/mineserve.log")
@@ -71,9 +73,16 @@ internal class RuntimeSessionLogger(
 
     fun freezeLaunchSession(): LaunchSession? {
         val session = currentSession ?: return null
+        synchronized(sessionLogLock) { closeSessionLogStreamLocked() }
         val length = runCatching { session.logFile.length() }.getOrDefault(session.startOffset)
         session.freeze(length)
         return session
+    }
+
+    private fun closeSessionLogStreamLocked() {
+        runCatching { sessionLogOut?.close() }
+        sessionLogOut = null
+        sessionLogStreamOwner = null
     }
 
     fun beginInstallCapture() {
@@ -192,9 +201,13 @@ internal class RuntimeSessionLogger(
         if (session.isFrozen) return
         runCatching {
             synchronized(sessionLogLock) {
-                FileOutputStream(session.logFile, true).use { out ->
-                    out.write((line + "\n").toByteArray(Charsets.UTF_8))
+                if (session.isFrozen) return
+                if (sessionLogStreamOwner !== session || sessionLogOut == null) {
+                    closeSessionLogStreamLocked()
+                    sessionLogOut = FileOutputStream(session.logFile, true)
+                    sessionLogStreamOwner = session
                 }
+                sessionLogOut?.write((line + "\n").toByteArray(Charsets.UTF_8))
             }
         }
     }
@@ -206,6 +219,7 @@ internal class RuntimeSessionLogger(
     }
 
     fun prepareMcLogFile(serverDir: File): File {
+        synchronized(sessionLogLock) { closeSessionLogStreamLocked() }
         val file = File(serverDir, RuntimePaths.MC_CONSOLE_LOG_NAME)
         file.parentFile?.mkdirs()
         file.createNewFile()

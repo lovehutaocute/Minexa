@@ -1,5 +1,11 @@
 package com.mineserve.mobile.ui.terminal
 
+import java.util.concurrent.atomic.AtomicLong
+
+private val terminalLineIdSeq = AtomicLong(1L)
+
+internal fun nextTerminalLineId(): Long = terminalLineIdSeq.getAndIncrement()
+
 /** 单个样式片段：连续相同前景色/背景色/粗体属性合并为一段，减少 Compose Span 数量。 */
 data class TerminalSpan(
     val text: String,
@@ -10,7 +16,8 @@ data class TerminalSpan(
 
 data class TerminalStyledLine(
     val spans: List<TerminalSpan>,
-    val plainText: String
+    val plainText: String,
+    val id: Long = nextTerminalLineId()
 )
 
 data class TerminalSnapshot(
@@ -18,7 +25,8 @@ data class TerminalSnapshot(
     val cursorLineIndex: Int,
     val cursorCol: Int,
     val cols: Int,
-    val rows: Int
+    val rows: Int,
+    val version: Long = 0L
 )
 
 /**
@@ -29,13 +37,24 @@ internal class Utf8CarryDecoder {
     private var pendingLen = 0
 
     fun decode(chunk: ByteArray, length: Int = chunk.size): String {
-        if (length <= 0) return ""
-        val combined = ByteArray(pendingLen + length)
-        if (pendingLen > 0) System.arraycopy(pending, 0, combined, 0, pendingLen)
-        System.arraycopy(chunk, 0, combined, pendingLen, length)
+        val safeLen = length.coerceAtMost(chunk.size)
+        if (safeLen <= 0) return ""
+        if (pendingLen == 0) {
+            val tailIncomplete = incompleteTailCount(chunk, safeLen)
+            val validLen = safeLen - tailIncomplete
+            if (tailIncomplete > 0) {
+                System.arraycopy(chunk, validLen, pending, 0, tailIncomplete)
+                pendingLen = tailIncomplete
+            }
+            if (validLen <= 0) return ""
+            return String(chunk, 0, validLen, Charsets.UTF_8)
+        }
+        val combined = ByteArray(pendingLen + safeLen)
+        System.arraycopy(pending, 0, combined, 0, pendingLen)
+        System.arraycopy(chunk, 0, combined, pendingLen, safeLen)
         pendingLen = 0
 
-        val tailIncomplete = incompleteTailCount(combined)
+        val tailIncomplete = incompleteTailCount(combined, combined.size)
         val validLen = combined.size - tailIncomplete
         if (tailIncomplete > 0) {
             System.arraycopy(combined, validLen, pending, 0, tailIncomplete)
@@ -49,9 +68,8 @@ internal class Utf8CarryDecoder {
         pendingLen = 0
     }
 
-    private fun incompleteTailCount(bytes: ByteArray): Int {
-        val len = bytes.size
-        if (len == 0) return 0
+    private fun incompleteTailCount(bytes: ByteArray, len: Int): Int {
+        if (len <= 0) return 0
         // 回溯最多 3 个字节找 UTF-8 起始字节
         var cont = 0
         var idx = len - 1
@@ -88,64 +106,160 @@ class TerminalBuffer(
     initialRows: Int = 24,
     private val maxScrollback: Int = 1000
 ) {
-    private data class Cell(
-        var ch: Char = ' ',
-        var fgArgb: Int? = null,
-        var bgArgb: Int? = null,
-        var bold: Boolean = false
-    )
-
     private class MutableRow(initialCols: Int) {
-        val cells = ArrayList<Cell>(initialCols)
+        var id: Long = nextTerminalLineId()
+        private var chars = CharArray(initialCols.coerceAtLeast(1)) { ' ' }
+        private var fgColors = IntArray(chars.size)
+        private var bgColors = IntArray(chars.size)
+        private var flags = ByteArray(chars.size)
+        var size: Int = 0
+            private set
+        private var cachedLine: TerminalStyledLine? = null
+
+        private fun ensureCapacity(capacity: Int) {
+            if (capacity <= chars.size) return
+            val nextCap = maxOf(capacity, chars.size * 2)
+            val oldCap = chars.size
+            chars = chars.copyOf(nextCap).apply { fill(' ', oldCap, nextCap) }
+            fgColors = fgColors.copyOf(nextCap)
+            bgColors = bgColors.copyOf(nextCap)
+            flags = flags.copyOf(nextCap)
+        }
 
         fun ensureCol(col: Int) {
-            while (cells.size <= col) cells.add(Cell())
+            ensureCapacity(col + 1)
+            if (col + 1 > size) size = col + 1
+        }
+
+        fun charAt(col: Int): Char = if (col in 0 until size) chars[col] else ' '
+
+        fun setCell(col: Int, ch: Char, fg: Int?, bg: Int?, bold: Boolean) {
+            ensureCol(col)
+            chars[col] = ch
+            var f = 0
+            if (fg != null) {
+                fgColors[col] = fg
+                f = f or FLAG_HAS_FG
+            } else {
+                fgColors[col] = 0
+            }
+            if (bg != null) {
+                bgColors[col] = bg
+                f = f or FLAG_HAS_BG
+            } else {
+                bgColors[col] = 0
+            }
+            if (bold) f = f or FLAG_BOLD
+            flags[col] = f.toByte()
+            cachedLine = null
+        }
+
+        fun clearCell(col: Int) {
+            if (col !in 0 until size) return
+            chars[col] = ' '
+            fgColors[col] = 0
+            bgColors[col] = 0
+            flags[col] = 0
+            cachedLine = null
         }
 
         fun clearRange(from: Int, toExclusive: Int) {
-            val end = minOf(toExclusive, cells.size)
-            for (i in from.coerceAtLeast(0) until end) {
-                cells[i] = Cell()
+            val start = from.coerceAtLeast(0)
+            val end = minOf(toExclusive, size)
+            if (start >= end) return
+            chars.fill(' ', start, end)
+            fgColors.fill(0, start, end)
+            bgColors.fill(0, start, end)
+            flags.fill(0, start, end)
+            if (start == 0 && end == size) size = 0
+            cachedLine = null
+        }
+
+        fun resetForReuse(minCols: Int) {
+            if (size > 0) {
+                chars.fill(' ', 0, size)
+                fgColors.fill(0, 0, size)
+                bgColors.fill(0, 0, size)
+                flags.fill(0, 0, size)
+                size = 0
             }
+            if (chars.size < minCols) ensureCapacity(minCols)
+            id = nextTerminalLineId()
+            cachedLine = null
         }
 
         fun trimTrailingSpaces(): Int {
-            var last = cells.size - 1
-            while (last >= 0 && cells[last].ch == ' ' && cells[last].bgArgb == null) {
+            var last = size - 1
+            while (last >= 0 && chars[last] == ' ' && (flags[last].toInt() and FLAG_HAS_BG) == 0) {
                 last--
             }
             return last + 1
         }
 
         fun toStyledLine(): TerminalStyledLine {
+            cachedLine?.let { return it }
             val used = trimTrailingSpaces()
-            if (used <= 0) return TerminalStyledLine(emptyList(), "")
-            val spans = ArrayList<TerminalSpan>()
-            val plain = StringBuilder(used)
-            val run = StringBuilder()
-            var curFg: Int? = cells[0].fgArgb
-            var curBg: Int? = cells[0].bgArgb
-            var curBold = cells[0].bold
+            if (used <= 0) {
+                return TerminalStyledLine(emptyList(), "", id).also { cachedLine = it }
+            }
+            var spans: ArrayList<TerminalSpan>? = null
+            var plain: StringBuilder? = null
+            val run = StringBuilder(used)
+            var curFlags = flags[0].toInt()
+            var curFgVal = fgColors[0]
+            var curBgVal = bgColors[0]
 
             for (i in 0 until used) {
-                val c = cells[i]
-                if (c.ch == WIDE_CONTINUATION) continue
-                plain.append(c.ch)
-                if (c.fgArgb != curFg || c.bgArgb != curBg || c.bold != curBold) {
+                val c = chars[i]
+                if (c == WIDE_CONTINUATION) continue
+                plain?.append(c)
+                val f = flags[i].toInt()
+                val fgVal = fgColors[i]
+                val bgVal = bgColors[i]
+                if (f != curFlags || fgVal != curFgVal || bgVal != curBgVal) {
                     if (run.isNotEmpty()) {
-                        spans += TerminalSpan(run.toString(), curFg, curBg, curBold)
+                        if (spans == null) {
+                            spans = ArrayList(2)
+                            plain = StringBuilder(used).append(run).append(c)
+                        }
+                        spans.add(buildSpan(run.toString(), curFlags, curFgVal, curBgVal))
                         run.setLength(0)
                     }
-                    curFg = c.fgArgb
-                    curBg = c.bgArgb
-                    curBold = c.bold
+                    curFlags = f
+                    curFgVal = fgVal
+                    curBgVal = bgVal
                 }
-                run.append(c.ch)
+                run.append(c)
             }
-            if (run.isNotEmpty()) {
-                spans += TerminalSpan(run.toString(), curFg, curBg, curBold)
+            val result = if (spans == null) {
+                val text = run.toString()
+                TerminalStyledLine(
+                    spans = listOf(buildSpan(text, curFlags, curFgVal, curBgVal)),
+                    plainText = text,
+                    id = id
+                )
+            } else {
+                if (run.isNotEmpty()) {
+                    spans.add(buildSpan(run.toString(), curFlags, curFgVal, curBgVal))
+                }
+                TerminalStyledLine(spans, plain?.toString().orEmpty(), id)
             }
-            return TerminalStyledLine(spans, plain.toString())
+            cachedLine = result
+            return result
+        }
+
+        private fun buildSpan(text: String, flagBits: Int, fgVal: Int, bgVal: Int): TerminalSpan =
+            TerminalSpan(
+                text = text,
+                fgArgb = if ((flagBits and FLAG_HAS_FG) != 0) fgVal else null,
+                bgArgb = if ((flagBits and FLAG_HAS_BG) != 0) bgVal else null,
+                bold = (flagBits and FLAG_BOLD) != 0
+            )
+
+        companion object {
+            private const val FLAG_HAS_FG = 1
+            private const val FLAG_HAS_BG = 2
+            private const val FLAG_BOLD = 4
         }
     }
 
@@ -244,7 +358,8 @@ class TerminalBuffer(
             cursorLineIndex = screenStartIndex + cursorRow,
             cursorCol = cursorCol,
             cols = cols,
-            rows = rows
+            rows = rows,
+            version = version
         )
     }
 
@@ -311,18 +426,18 @@ class TerminalBuffer(
         val row = screen[cursorRow]
         row.ensureCol(cursorCol + width - 1)
         // Clear any wide glyph left/right half being overwritten
-        if (row.cells[cursorCol].ch == WIDE_CONTINUATION && cursorCol > 0) {
-            row.cells[cursorCol - 1] = Cell()
+        if (row.charAt(cursorCol) == WIDE_CONTINUATION && cursorCol > 0) {
+            row.clearCell(cursorCol - 1)
         }
-        if (cursorCol + 1 < row.cells.size && row.cells[cursorCol + 1].ch == WIDE_CONTINUATION) {
-            row.cells[cursorCol + 1] = Cell()
+        if (row.charAt(cursorCol + 1) == WIDE_CONTINUATION) {
+            row.clearCell(cursorCol + 1)
         }
-        row.cells[cursorCol] = Cell(ch, curFg, curBg, curBold)
+        row.setCell(cursorCol, ch, curFg, curBg, curBold)
         if (width == 2) {
-            if (cursorCol + 2 < row.cells.size && row.cells[cursorCol + 2].ch == WIDE_CONTINUATION) {
-                row.cells[cursorCol + 2] = Cell()
+            if (row.charAt(cursorCol + 2) == WIDE_CONTINUATION) {
+                row.clearCell(cursorCol + 2)
             }
-            row.cells[cursorCol + 1] = Cell(WIDE_CONTINUATION, curFg, curBg, curBold)
+            row.setCell(cursorCol + 1, WIDE_CONTINUATION, curFg, curBg, curBold)
         }
         cursorCol += width
     }
@@ -333,7 +448,9 @@ class TerminalBuffer(
         } else {
             val evicted = screen.removeAt(0)
             pushScrollback(evicted.toStyledLine())
-            screen.add(MutableRow(cols))
+            // Recycle evicted row buffer to avoid heap churn under high log rates.
+            evicted.resetForReuse(cols)
+            screen.add(evicted)
         }
     }
 
@@ -350,23 +467,23 @@ class TerminalBuffer(
                 val mode = param(0, 0)
                 val row = screen[cursorRow]
                 when (mode) {
-                    0 -> row.clearRange(cursorCol, row.cells.size)
+                    0 -> row.clearRange(cursorCol, row.size)
                     1 -> row.clearRange(0, cursorCol + 1)
-                    2 -> row.clearRange(0, row.cells.size)
+                    2 -> row.clearRange(0, row.size)
                 }
             }
             'J' -> {
                 when (param(0, 0)) {
                     0 -> {
-                        screen[cursorRow].clearRange(cursorCol, screen[cursorRow].cells.size)
-                        for (r in cursorRow + 1 until rows) screen[r].clearRange(0, screen[r].cells.size)
+                        screen[cursorRow].clearRange(cursorCol, screen[cursorRow].size)
+                        for (r in cursorRow + 1 until rows) screen[r].clearRange(0, screen[r].size)
                     }
                     1 -> {
-                        for (r in 0 until cursorRow) screen[r].clearRange(0, screen[r].cells.size)
+                        for (r in 0 until cursorRow) screen[r].clearRange(0, screen[r].size)
                         screen[cursorRow].clearRange(0, cursorCol + 1)
                     }
                     2, 3 -> {
-                        for (r in 0 until rows) screen[r].clearRange(0, screen[r].cells.size)
+                        for (r in 0 until rows) screen[r].clearRange(0, screen[r].size)
                         cursorRow = 0
                         cursorCol = 0
                     }

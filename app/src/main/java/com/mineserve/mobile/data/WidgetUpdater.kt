@@ -38,9 +38,26 @@ object WidgetUpdater {
     @Volatile private var pending = false
     @Volatile private var lastPushAtMs = 0L
 
+    private val ALL_WIDGET_PROVIDERS: List<Class<*>> = listOf(
+        OverviewWidget::class.java,
+        EventLogWidget::class.java,
+        ConsoleWidget::class.java,
+        ModPluginWidget::class.java
+    )
+
+    /** Returns true when at least one app widget provider has pinned instances on the launcher. */
+    fun hasInstalledWidgets(context: Context): Boolean {
+        val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return false
+        return ALL_WIDGET_PROVIDERS.any { provider ->
+            runCatching { manager.getAppWidgetIds(ComponentName(context, provider))?.isNotEmpty() == true }
+                .getOrDefault(false)
+        }
+    }
+
     /** 状态变化触发的刷新（防抖合并高频变化）。 */
     fun refresh(context: Context) {
         val appContext = context.applicationContext
+        if (!hasInstalledWidgets(appContext)) return
         if (pending) return
         pending = true
         val since = System.currentTimeMillis() - lastPushAtMs

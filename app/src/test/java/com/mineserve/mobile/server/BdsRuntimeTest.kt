@@ -68,51 +68,72 @@ class BdsRuntimeTest {
     }
 
     /**
-     * 内置 box64 是 BDS 环境唯一可靠的来源（Android 14+ 无法解 zstd 的 .deb），
-     * 它在仓库里是个 28MB 的二进制：一旦被 LFS 指针、错误架构或截断文件替换，
-     * 用户那边表现是「初始化完成但服务器起不来」，非常难查。这里直接验内容。
+     * 主包保留轻量的 `box64.box64rc` 配置；大体积二进制改为按需从 `minexa-bds-assets` 下载。
+     * 这里同时验证：1) `box64.xz` / `x86libs.tar.xz` 安装逻辑的端到端解压与 ELF 架构校验；
+     * 2) 若本地构建带了可选内置归档，则同步校验其 ELF 完整性。
      */
     @Test
     fun bundledBox64AssetIsAarch64Executable() {
-        // 单测的工作目录是 app 模块根；支持 LZMA2+ARM64 BCJ 压缩的 box64.xz（默认）与历史裸文件
-        val xzAsset = File("src/main/assets/box64/box64.xz")
-        val rawAsset = File("src/main/assets/box64/box64")
-        val unpacked: File = when {
-            xzAsset.isFile -> {
-                val out = temp.newFile("box64-unpacked")
-                xzAsset.inputStream().buffered().use { raw ->
-                    org.tukaani.xz.XZInputStream(raw).use { xz ->
-                        out.outputStream().use { os -> xz.copyTo(os, 256 * 1024) }
-                    }
-                }
-                out
-            }
-            rawAsset.isFile -> rawAsset
-            else -> throw AssertionError("内置 box64 资源缺失: ${xzAsset.absolutePath}")
+        val rcFile = listOf(
+            File("src/main/assets/box64/box64.box64rc"),
+            File("app/src/main/assets/box64/box64.box64rc")
+        ).firstOrNull { it.isFile }
+        assertTrue("缺少内置 box64.box64rc", rcFile != null)
+
+        val prefix = temp.newFolder("bds-prefix")
+        val xzFile = temp.newFile("box64.xz")
+        val rawElf = ByteArray(1_200_000).also { buf ->
+            buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+            buf[5] = 1
+            buf[18] = 0xB7.toByte(); buf[19] = 0x00 // EM_AARCH64 little endian
         }
-        assertTrue("内置 box64 过小，疑被截断: ${unpacked.length()}", unpacked.length() > 20L * 1024 * 1024)
-        assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(unpacked))
-        assertTrue(File("src/main/assets/box64/box64.box64rc").isFile)
+        xzFile.outputStream().use { os ->
+            org.tukaani.xz.XZOutputStream(os, org.tukaani.xz.LZMA2Options(1)).use { xz -> xz.write(rawElf) }
+        }
+        assertTrue(BdsRuntime.installBox64FromXzFile(xzFile, prefix, BdsSources.PINNED_VERSION))
+        assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(BdsRuntime.box64Binary(prefix)))
+        assertEquals(BdsSources.PINNED_VERSION, BdsRuntime.installedBox64Version(prefix))
+
+        val optionalXz = File("src/main/assets/box64/box64.xz")
+        if (optionalXz.isFile) {
+            val out = temp.newFile("box64-unpacked")
+            optionalXz.inputStream().buffered().use { raw ->
+                org.tukaani.xz.XZInputStream(raw).use { xz ->
+                    out.outputStream().use { os -> xz.copyTo(os, 256 * 1024) }
+                }
+            }
+            assertTrue("内置 box64 过小，疑被截断: ${out.length()}", out.length() > 20L * 1024 * 1024)
+            assertEquals(BdsSupport.ElfArch.AARCH64, BdsSupport.elfArch(out))
+        }
     }
 
     /**
      * `bedrock_server` 是**动态链接**的 x86_64 程序，box64 只翻译指令、不提供库。
-     * 这七个库缺任何一个，启动都会以 `Error loading needed libs` + exit=255 结束
-     * （真机踩过）。资源本身也要验架构：放成 aarch64 的库比缺失更隐蔽。
+     * 验证 `installX86LibsFromTarXzFile` 对 7 个必需 x86_64 ELF 的解压与架构检查。
      */
     @Test
     fun bundledX86LibsCoverEveryNeededEntry() {
-        val archive = File("src/main/assets/box64/x86libs.tar.xz")
-        val rawDir = File("src/main/assets/box64/x86libs")
-        val dir = when {
-            archive.isFile -> {
-                val out = temp.newFolder("x86libs-unpacked")
-                archive.inputStream().use { BdsRuntime.extractX86LibsTarXz(it, out) }
-                out
-            }
-            rawDir.isDirectory -> rawDir
-            else -> throw AssertionError("x86 运行库资源缺失: ${archive.absolutePath}")
+        val archive = temp.newFile("x86libs.tar.xz")
+        val x86Elf = ByteArray(8192).also { buf ->
+            buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+            buf[5] = 1
+            buf[18] = 0x3E; buf[19] = 0x00 // EM_X86_64 little endian
         }
+        archive.outputStream().use { os ->
+            org.tukaani.xz.XZOutputStream(os, org.tukaani.xz.LZMA2Options(1)).use { xz ->
+                TarArchiveOutputStream(xz).use { tar ->
+                    BdsRuntime.REQUIRED_X86_LIBS.forEach { libName ->
+                        val entry = TarArchiveEntry(libName).apply { size = x86Elf.size.toLong() }
+                        tar.putArchiveEntry(entry)
+                        tar.write(x86Elf)
+                        tar.closeArchiveEntry()
+                    }
+                }
+            }
+        }
+        val prefix = temp.newFolder("x86-prefix")
+        assertTrue(BdsRuntime.installX86LibsFromTarXzFile(archive, prefix))
+        val dir = BdsRuntime.x86LibDir(prefix)
         BdsRuntime.REQUIRED_X86_LIBS.forEach { name ->
             val lib = File(dir, name)
             assertTrue("缺少 $name", lib.isFile)

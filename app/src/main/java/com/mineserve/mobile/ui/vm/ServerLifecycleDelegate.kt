@@ -71,6 +71,8 @@ internal class ServerLifecycleDelegate(
                     )
                 }
                 reportMessage(str(R.string.s196))
+                // 立即唤醒前台服务持锁并挂载保活闹钟，避免用户在启动加载期内熄屏导致系统休眠中断开服
+                startKeepAliveService()
                 controller.start(startConfig, userInitiated = true)
                 if (repo.serverState.value.isRunning) {
                     startKeepAliveService()

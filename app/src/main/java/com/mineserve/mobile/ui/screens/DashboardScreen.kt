@@ -545,7 +545,28 @@ private fun DashboardCoreSelectionCard(
     val forceStopInFlight by vm.forceStopInFlight.collectAsState()
     var showCoreDropdown by remember { mutableStateOf(false) }
     var showForceStopConfirm by remember { mutableStateOf(false) }
+    var showBatteryOptPrompt by remember { mutableStateOf(false) }
+    var bypassBatteryPromptOnce by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryExempt by remember(context) {
+        mutableStateOf(com.mineserve.mobile.service.KeepAliveDiagnostics.isIgnoringBatteryOptimizations(context))
+    }
+    var oemBgDismissed by remember(context) {
+        mutableStateOf(com.mineserve.mobile.service.KeepAliveDiagnostics.isOemBackgroundPromptDismissed(context))
+    }
+    val requiresOemBgPrompt = remember {
+        com.mineserve.mobile.service.KeepAliveDiagnostics.requiresManufacturerBackgroundPrompt()
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryExempt = com.mineserve.mobile.service.KeepAliveDiagnostics.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val activeCore = installedCores.find { it.name == activeCoreName }
     val phpInstalled = selectedPhpVersion in installedPhp
     // BDS 的运行环境与 Java 那套无关：选中官方 BDS 时必须显示 BDS 环境，
@@ -577,6 +598,42 @@ private fun DashboardCoreSelectionCard(
             dismissButton = {
                 TextButton(onClick = { showForceStopConfirm = false }) {
                     Text(stringResource(R.string.env_cancel), color = Muted)
+                }
+            }
+        )
+    }
+
+    if (showBatteryOptPrompt) {
+        AppDialog(
+            onDismissRequest = { showBatteryOptPrompt = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Warning, contentDescription = null, tint = Coral, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.dash_battery_opt_dialog_title), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Text(stringResource(R.string.dash_battery_opt_dialog_msg), fontSize = 12.sp, color = Muted)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBatteryOptPrompt = false
+                    com.mineserve.mobile.service.KeepAliveDiagnostics.requestIgnoreBatteryOptimizations(
+                        context,
+                        toastOnAlreadyExempt = false
+                    )
+                }) {
+                    Text(stringResource(R.string.dash_battery_opt_dialog_allow), color = Indigo, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showBatteryOptPrompt = false
+                    bypassBatteryPromptOnce = true
+                    vm.startServer()
+                }) {
+                    Text(stringResource(R.string.dash_battery_opt_dialog_continue), color = Muted)
                 }
             }
         )
@@ -808,6 +865,90 @@ private fun DashboardCoreSelectionCard(
                 Text(stringResource(R.string.dash_php_not_installed_note), color = Coral, fontSize = 11.sp)
             }
         }
+        AnimatedCardVisibility(visible = !isRunning && !batteryExempt) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clip(McShape.Control)
+                    .background(CoralSoft)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Outlined.Warning,
+                    contentDescription = null,
+                    tint = Coral,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    stringResource(R.string.dash_battery_opt_warn),
+                    color = Coral,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = {
+                        com.mineserve.mobile.service.KeepAliveDiagnostics.requestIgnoreBatteryOptimizations(
+                            context,
+                            toastOnAlreadyExempt = false
+                        )
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.dash_battery_opt_btn),
+                        color = Coral,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        AnimatedCardVisibility(visible = batteryExempt && !oemBgDismissed && requiresOemBgPrompt) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .background(Indigo.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.dash_oem_bg_warn),
+                    color = Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        com.mineserve.mobile.service.KeepAliveDiagnostics.openManufacturerAutostart(context)
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.dash_oem_bg_btn),
+                        color = Indigo,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        com.mineserve.mobile.service.KeepAliveDiagnostics.dismissOemBackgroundPrompt(context)
+                        oemBgDismissed = true
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.dash_oem_bg_done),
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
         AnimatedCardVisibility(visible = !isRunning) {
             Column {
                 Spacer(Modifier.height(6.dp))
@@ -822,7 +963,13 @@ private fun DashboardCoreSelectionCard(
             startEnabled = isBootstrapped,
             stopInFlight = stopInFlight,
             forceStopInFlight = forceStopInFlight,
-            onStart = { vm.startServer() },
+            onStart = {
+                if (!batteryExempt && !bypassBatteryPromptOnce) {
+                    showBatteryOptPrompt = true
+                } else {
+                    vm.startServer()
+                }
+            },
             onStop = { vm.stopServer() },
             onForceStop = { showForceStopConfirm = true }
         )

@@ -147,22 +147,7 @@ object BdsRuntime {
     }
 
     /**
-     * 用**随 APK 内置**的 box64 安装运行环境。
-     *
-     * ## 为什么改成内置
-     *
-     * 原来是从 rfort.net / jsDelivr 下 `.deb` 再解包。但 Debian 的包是
-     * `data.tar.zst`，而安卓上唯一能用的纯 Java zstd 解压库（aircompressor）
-     * 依赖 `sun.misc.Unsafe.ARRAY_BYTE_BASE_OFFSET` —— **Android 14+ 的 ART 把这个
-     * 字段删了**，一构造就抛 `NoSuchFieldError`（是 Error 不是 Exception，
-     * 会直接杀掉进程）。也就是说这条路在新系统上根本走不通，而且它还是
-     * 三方小主机 + 10MB 下载 + 索引解析三重依赖。
-     *
-     * 内置之后：无网络、无解压、无索引，一次复制即完成，任何系统版本都一样。
-     * 网络下载路径仍保留为**兜底**（资源缺失时才会走到），见
-     * [com.mineserve.mobile.server.BdsEnvironmentManager]。
-     *
-     * 幂等：已经装过且是 aarch64 就直接返回 true，不重复写 28MB。
+     * 用随包可选内置资源安装 box64 与 x86_64 运行库（仅当 APK 带了 `assets/box64/box64.xz` 时命中）。
      */
     fun installBundledBox64(context: android.content.Context, prefix: File): Boolean {
         val target = box64Binary(prefix)
@@ -170,40 +155,24 @@ object BdsRuntime {
         return try {
             target.parentFile?.mkdirs()
             if (!binaryOk) {
-                val temp = File(target.parentFile, "$BOX64_NAME.installing")
-                temp.delete()
-                val extracted = extractBundledBox64(context, temp)
-                if (!extracted || temp.length() <= MIN_BOX64_BYTES || !elfIsAarch64(temp)) {
-                    temp.delete()
-                    runCatching { Log.w(TAG, "内置 box64 不是可用的 aarch64 可执行文件") }
+                val installed = runCatching {
+                    context.assets.open(BUNDLED_XZ_ASSET_PATH).use { raw ->
+                        installBox64FromXzStream(raw, prefix, BUNDLED_VERSION)
+                    }
+                }.getOrDefault(false) || runCatching {
+                    context.assets.open(BUNDLED_ASSET_PATH).use { raw ->
+                        installBox64RawStream(raw, prefix, BUNDLED_VERSION)
+                    }
+                }.getOrDefault(false)
+                if (!installed) {
+                    runCatching { Log.w(TAG, "APK 未内置可用的 box64 可执行文件") }
                     return false
                 }
-                BdsSupport.makeExecutable(temp)
-                if (target.exists()) target.delete()
-                if (!temp.renameTo(target)) {
-                    temp.copyTo(target, overwrite = true)
-                    temp.delete()
-                }
-                BdsSupport.makeExecutable(target)
-                box64VersionFile(prefix).writeText("$BUNDLED_VERSION\n")
             }
-            // 分支调优配置也一并装：box64 默认只读 /etc 与 ~/.box64rc，
-            // 没有它就只能用内置默认值（启动命令里会显式指 BOX64_RCFILE）。
-            if (!box64rcFile(prefix).isFile) {
-                runCatching {
-                    context.assets.open(BUNDLED_RC_ASSET_PATH).use { input ->
-                        FileOutputStream(box64rcFile(prefix)).use { out -> input.copyTo(out) }
-                    }
-                }
-            }
-            // x86_64 运行库：不给的话 bedrock_server 连库都加载不了（box64 只翻译指令）。
-            // 已经齐了就不重复写 3.4MB —— 这条路径在每次进环境页时都会走一遍。
-            val libsOk = hasX86Libs(prefix) || installX86Libs(context, prefix)
+            installBundledBox64RcIfMissing(context, prefix)
+            val libsOk = hasX86Libs(prefix) || installBundledX86Libs(context, prefix)
             runCatching {
-                Log.i(
-                    TAG,
-                    "内置 box64 $BUNDLED_VERSION 就绪（binary=$binaryOk, x86 库=$libsOk）"
-                )
+                Log.i(TAG, "内置 box64 $BUNDLED_VERSION 就绪（binary=$binaryOk, x86 库=$libsOk）")
             }
             libsOk
         } catch (e: Throwable) {
@@ -212,27 +181,69 @@ object BdsRuntime {
         }
     }
 
-    /**
-     * 解压内置 box64 二进制（优先读取 LZMA2+ARM64 BCJ 压缩的 `box64.xz`，
-     * 兼容历史未压缩的 `box64` 资源路径）。使用纯 Java `org.tukaani.xz.XZInputStream`，
-     * Android 9–17 全版本零原生库依赖，8MB 字典约 0.4s 完成。
-     */
-    private fun extractBundledBox64(context: android.content.Context, target: File): Boolean {
-        val fromXz = runCatching {
-            context.assets.open(BUNDLED_XZ_ASSET_PATH).use { raw ->
-                org.tukaani.xz.XZInputStream(raw.buffered(64 * 1024)).use { xz ->
-                    FileOutputStream(target).use { out -> xz.copyTo(out, 256 * 1024) }
-                }
-            }
-            true
-        }.getOrDefault(false)
-        if (fromXz) return true
+    /** 检查随包 assets 是否同时包含 `box64.xz` 与 `x86libs.tar.xz`。 */
+    fun hasBundledArchives(context: android.content.Context): Boolean = runCatching {
+        context.assets.open(BUNDLED_XZ_ASSET_PATH).close()
+        context.assets.open(BUNDLED_X86LIBS_ARCHIVE_PATH).close()
+        true
+    }.getOrDefault(false)
+
+    /** 若本地缺失 `box64.box64rc`，优先从随包轻资产复制（约 30KB）。 */
+    fun installBundledBox64RcIfMissing(context: android.content.Context, prefix: File): Boolean {
+        val rc = box64rcFile(prefix)
+        if (rc.isFile && rc.length() > 0L) return true
+        rc.parentFile?.mkdirs()
         return runCatching {
-            context.assets.open(BUNDLED_ASSET_PATH).use { input ->
-                FileOutputStream(target).use { out -> input.copyTo(out, 256 * 1024) }
+            context.assets.open(BUNDLED_RC_ASSET_PATH).use { input ->
+                FileOutputStream(rc).use { out -> input.copyTo(out) }
             }
             true
         }.getOrDefault(false)
+    }
+
+    /** 从远端下载验证后的 `box64.xz` 文件解压并验证为 aarch64 可执行文件。 */
+    fun installBox64FromXzFile(xzFile: File, prefix: File, versionLabel: String): Boolean {
+        if (!xzFile.isFile) return false
+        return runCatching {
+            xzFile.inputStream().use { raw -> installBox64FromXzStream(raw, prefix, versionLabel) }
+        }.getOrDefault(false)
+    }
+
+    /** 从远端下载验证后的 `x86libs.tar.xz` 归档解包并验证所有必需 x86_64 运行库。 */
+    fun installX86LibsFromTarXzFile(archive: File, prefix: File): Boolean {
+        if (!archive.isFile) return false
+        val dir = x86LibDir(prefix).apply { mkdirs() }
+        val names = runCatching {
+            archive.inputStream().use { raw -> extractX86LibsTarXz(raw, dir) }
+        }.getOrNull().orEmpty()
+        return validateAndFinalizeX86Libs(dir, names, prefix)
+    }
+
+    private fun installBox64FromXzStream(raw: InputStream, prefix: File, versionLabel: String): Boolean {
+        org.tukaani.xz.XZInputStream(raw.buffered(64 * 1024)).use { xz ->
+            return installBox64RawStream(xz, prefix, versionLabel)
+        }
+    }
+
+    private fun installBox64RawStream(input: InputStream, prefix: File, versionLabel: String): Boolean {
+        val target = box64Binary(prefix)
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, "$BOX64_NAME.installing")
+        temp.delete()
+        FileOutputStream(temp).use { out -> input.copyTo(out, 256 * 1024) }
+        if (temp.length() <= MIN_BOX64_BYTES || !elfIsAarch64(temp)) {
+            temp.delete()
+            return false
+        }
+        BdsSupport.makeExecutable(temp)
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+        BdsSupport.makeExecutable(target)
+        box64VersionFile(prefix).writeText("$versionLabel\n")
+        return true
     }
 
     /**
@@ -266,7 +277,7 @@ object BdsRuntime {
      *
      * 优先从压缩归档 `box64/x86libs.tar.xz` 解包（大幅减小 APK 体积），缺失时回退到目录逐文件拷贝。
      */
-    private fun installX86Libs(context: android.content.Context, prefix: File): Boolean {
+    private fun installBundledX86Libs(context: android.content.Context, prefix: File): Boolean {
         val dir = x86LibDir(prefix).apply { mkdirs() }
         val names: List<String> = runCatching {
             context.assets.open(BUNDLED_X86LIBS_ARCHIVE_PATH).use { raw ->
@@ -288,9 +299,11 @@ object BdsRuntime {
             }
             listed
         }
-        // 逐个验「是 x86_64 的 ELF 且不像被截断」：assets 里这些是 3MB 级的二进制，
-        // 一旦被替换成 LFS 指针或半截文件，box64 会在半分钟后的启动阶段才报一句
-        // 难懂的 needed libs 错误。这里当场判定，失败直接让初始化报错。
+        return validateAndFinalizeX86Libs(dir, names, prefix)
+    }
+
+    private fun validateAndFinalizeX86Libs(dir: File, names: List<String>, prefix: File): Boolean {
+        if (names.isEmpty()) return false
         val allValid = names.all { name ->
             val file = File(dir, name)
             file.isFile && file.length() > 4096 &&
@@ -298,10 +311,9 @@ object BdsRuntime {
                     .getOrDefault(false)
         }
         if (!allValid) {
-            runCatching { Log.w(TAG, "内置 x86_64 运行库内容异常（非 x86_64 ELF 或被截断）") }
+            runCatching { Log.w(TAG, "x86_64 运行库内容异常（非 x86_64 ELF 或被截断）") }
             return false
         }
-        // 动态库不需要可执行位；只有 x86 的 ld-linux 有可能被当程序调用，给 755 更保险
         names.forEach { name ->
             runCatching { android.system.Os.chmod(File(dir, name).absolutePath, "644".toInt(8)) }
         }
@@ -315,8 +327,8 @@ object BdsRuntime {
     private fun elfIsAarch64(file: File): Boolean =
         runCatching { BdsSupport.elfArch(file) == BdsSupport.ElfArch.AARCH64 }.getOrDefault(false)
 
-    /** 内置 box64 的版本标签（写进 box64.version，界面直接展示） */
-    const val BUNDLED_VERSION = "0.4.5+20261024（内置）"
+    /** 内置 / 固定托管 box64 版本标签 */
+    const val BUNDLED_VERSION = "0.4.5+20261024"
 
     private const val BUNDLED_XZ_ASSET_PATH = "box64/box64.xz"
 

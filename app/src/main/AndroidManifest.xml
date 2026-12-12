@@ -101,6 +101,8 @@
         android:requestLegacyExternalStorage="true"
         tools:targetApi="34">
 
+        <profileable android:shell="true" tools:targetApi="29" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

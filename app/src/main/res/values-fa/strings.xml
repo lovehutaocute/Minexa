@@ -2315,7 +2315,7 @@
     <string name="mt_health_recover">بازکردن دوبارهٔ ورودی دسترسی</string>
     <string name="mt_legacy_dir">پوشهٔ نسخهٔ قدیمی (منبع انتقال): %1$s</string>
     <string name="dl_desc_bds">سرور رسمی Bedrock با فایل اجرایی بومی، بدون نیاز به Java</string>
-    <string name="dl_bds_platform_warning">نسخهٔ رسمی BDS فقط برای Linux x86_64 منتشر می‌شود و این دستگاه arm64 است، پس به کانتینر PRoot و ترجمهٔ box64 نیاز دارد. نخست محیط BDS را در صفحهٔ «وابستگی‌ها و محیط» مقداردهی کنید (حدود ۳۲ مگابایت دانلود؛ box64 داخل برنامه است و به اینترنت نیاز ندارد)، سپس سرور را اجرا کنید. راه‌اندازی ترجمه‌شده کند است و حدود نصف سرعت بومی کار می‌کند؛ طبیعی است.</string>
+    <string name="dl_bds_platform_warning">نسخهٔ رسمی BDS فقط برای Linux x86_64 منتشر می‌شود و این دستگاه arm64 است، پس به کانتینر PRoot و ترجمهٔ box64 نیاز دارد. نخست محیط BDS را در صفحهٔ «وابستگی‌ها و محیط» مقداردهی کنید (حدود ۳۶ مگابایت دانلود درخواستی)، سپس سرور را اجرا کنید. راه‌اندازی ترجمه‌شده کند است و حدود نصف سرعت بومی کار می‌کند؛ طبیعی است.</string>
     <string name="dl_bds_version_note">هر نسخهٔ تاریخی BDS قابل انتخاب است: فهرست نسخه‌ها شامل آرشیو همراه برنامه، سرویس رسمی و مخزن راه‌دور است. هر دانلود پیش از نصب با SHA-256 (یا بررسی ساختاری برای ساخت‌های قدیمی‌تر) تأیید می‌شود و شمارهٔ واقعی در bds-version.txt پوشهٔ سرور نوشته می‌شود.</string>
 
     <!-- 旧版目录迁移 -->
@@ -2365,7 +2365,7 @@
     <string name="bds_env_remove_confirm">فقط box64 و نشانهٔ آماده‌بودن حذف می‌شوند؛ کانتینر PRoot می‌ماند چون ممکن است Java از آن استفاده کند. ادامه می‌دهید؟</string>
     <string name="bds_env_ready_hint">محیط آماده است: در صفحهٔ نمای کلی سرور BDS را انتخاب و مستقیماً اجرا کنید. نیازی به مقداردهی مجدد نیست.</string>
     <string name="bds_env_upgrade_hint">محیط اجرا ارتقا یافته است (کتابخانه‌های سازگاری موردنیاز BDS ۱٫۱۸ و قدیمی‌تر اضافه شده‌اند) و باید یک بار دیگر مقداردهی شود. فایل‌های کانتینر و کتابخانه‌های موجود دوباره استفاده می‌شوند و چیزی دوباره دانلود نمی‌شود.</string>
-    <string name="bds_env_missing_hint">مقداردهی نخست فقط کانتینر PRoot را دانلود می‌کند (حدود ۳۲ مگابایت، شش آینه با تغییر خودکار)؛ box64 همراه برنامه است. کل فضا حدود ۳۸۰ مگابایت است (کانتینر + box64 + کپی ۲۴۴ مگابایتی).</string>
+    <string name="bds_env_missing_hint">مقداردهی نخست کانتینر PRoot (حدود ۳۲ مگابایت) و بستهٔ box64 (حدود ۴٫۳ مگابایت، پنج آینه با بررسی SHA-256) را به‌صورت درخواستی دانلود می‌کند. کل فضا حدود ۳۸۰ مگابایت است (کانتینر + box64 + کپی ۲۴۴ مگابایتی).</string>
     <string name="bds_env_need_bootstrap">محیط Termux هنوز مقداردهی نشده است. ابتدا در برگهٔ وابستگی‌ها نصب را کامل کنید، سپس محیط BDS را مقداردهی کنید</string>
     <string name="bds_env_source">منبع: %1$s</string>
     <string name="bds_env_attempts">تلاش‌های دانلود</string>
@@ -3030,4 +3030,13 @@
     <string name="ai_agent_title">عامل هوشمند AI</string>
     <string name="ai_agent_desc">با کلید API خودتان سرور را به‌صورت خودکار مدیریت و عیب‌یابی کنید</string>
     <string name="ai_agent_entry_desc">باز کردن عامل هوشمند AI</string>
+    <string name="dash_battery_opt_warn">بهینه‌سازی باتری فعال است: با خاموش شدن صفحه، سرور فریز و قفل بیداری غیرفعال می‌شود</string>
+    <string name="dash_battery_opt_btn">معافیت</string>
+    <string name="dash_battery_opt_dialog_title">بهینه‌سازی باتری فعال است</string>
+    <string name="dash_battery_opt_dialog_msg">معافیت بهینه‌سازی باتری برای برنامه فعال نیست. پس از خاموش شدن صفحه، سیستم ممکن است سرور را فریز و قفل بیداری و آلارم‌ها را متوقف کند. توصیه می‌شود ابتدا معافیت را فعال کنید.</string>
+    <string name="dash_battery_opt_dialog_allow">فعالسازی معافیت</string>
+    <string name="dash_battery_opt_dialog_continue">شروع بدون تغییر</string>
+    <string name="dash_oem_bg_warn">ممکن است سیستم سازنده پس از خاموش شدن صفحه برنامه را فریز کند؛ اجرای خودکار و مصرف پس‌زمینه را نیز مجاز کنید</string>
+    <string name="dash_oem_bg_btn">تنظیمات</string>
+    <string name="dash_oem_bg_done">انجام شد</string>
 </resources>

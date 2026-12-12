@@ -213,6 +213,14 @@ class SkinRuntime private constructor(
         if (targetWidthPx > 0) assetsFor(targetWidthPx)
     }
 
+    /** Release decoded image/tile caches on background memory trim while preserving color/shape tokens. */
+    @Synchronized
+    fun clearAssetCache() {
+        cachedWidth = -1
+        cachedAssets = SkinAssets()
+        cached = null
+    }
+
     /**
      * 解析主题令牌与位图。
      *

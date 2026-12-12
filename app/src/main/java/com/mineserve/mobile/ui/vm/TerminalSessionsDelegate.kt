@@ -377,6 +377,7 @@ internal class TerminalSessionsDelegate(
 
     fun startOutputFlush() {
         scope.launch(Dispatchers.Default) {
+            var lastActiveOutputMs = 0L
             while (true) {
                 val terminalVisible = _terminalSessions.subscriptionCount.value > 0 ||
                     _activeTerminalSessionId.subscriptionCount.value > 0
@@ -384,11 +385,15 @@ internal class TerminalSessionsDelegate(
                     delay(idleLogFlushMs)
                     continue
                 }
-                delay(logFlushMs)
+                val now = android.os.SystemClock.uptimeMillis()
+                val stepMs = if (now - lastActiveOutputMs < 500L) minOf(logFlushMs, 33L) else logFlushMs
+                delay(stepMs)
+                var hadUpdate = false
                 val mcVer = termuxRuntime.mcTerminalBuffer.version
                 if (mcVer != lastMcBufferVersion) {
                     lastMcBufferVersion = mcVer
                     _mcTerminalSnapshot.value = termuxRuntime.mcTerminalBuffer.snapshot()
+                    hadUpdate = true
                 }
                 if (ptyBuffers.isNotEmpty()) {
                     var anyChanged = false
@@ -403,17 +408,24 @@ internal class TerminalSessionsDelegate(
                     }
                     if (anyChanged) {
                         _sessionSnapshots.value = nextMap
+                        hadUpdate = true
                     }
                 }
                 val batch = synchronized(terminalOutputBuffers) {
                     terminalOutputBuffers.mapValues { (_, buffer) -> buffer.snapshotAndClear() }
                         .filterValues { it.isNotEmpty() }
                 }
-                batch.forEach { (id, lines) ->
-                    updateTerminalSession(id) { session ->
-                        val additions = lines.map { TerminalLogProcessor.process(it, false) }
-                        session.copy(lines = (session.lines + additions).takeLast(maxLogLines).toImmutableList())
+                if (batch.isNotEmpty()) {
+                    hadUpdate = true
+                    batch.forEach { (id, lines) ->
+                        updateTerminalSession(id) { session ->
+                            val additions = lines.map { TerminalLogProcessor.process(it, false) }
+                            session.copy(lines = (session.lines + additions).takeLast(maxLogLines).toImmutableList())
+                        }
                     }
+                }
+                if (hadUpdate) {
+                    lastActiveOutputMs = android.os.SystemClock.uptimeMillis()
                 }
             }
         }

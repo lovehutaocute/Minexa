@@ -97,6 +97,23 @@ class BdsEnvSourcesTest {
     }
 
     @Test
+    fun pinnedBox64BundlesCoverCdnAndGithubWithValidSha256() {
+        val bundles = BdsSources.pinnedBundles
+        assertTrue("固定托管源至少需要 CDN + GitHub 多源", bundles.size >= 4)
+        bundles.forEach { source ->
+            assertTrue("${source.label} 必须是 https", source.url.startsWith("https://"))
+            assertTrue("${source.label} 未以 / 结尾", source.url.endsWith("/"))
+        }
+        val hosts = bundles.map { it.url.substringAfter("://").substringBefore("/") }
+        assertTrue(hosts.any { it.contains("jsdelivr.net") })
+        assertTrue(hosts.any { it.contains("github.com") })
+        assertEquals(64, BdsSources.PINNED_BOX64_SHA256.length)
+        assertEquals(64, BdsSources.PINNED_X86LIBS_SHA256.length)
+        assertEquals(64, BdsSources.PINNED_RC_SHA256.length)
+        assertTrue(BdsSources.artifactUrl(bundles.first(), BdsSources.PINNED_BOX64_FILE).endsWith("/box64.xz"))
+    }
+
+    @Test
     fun stageRangesAreContiguous() {
         val stages = BdsEnvStage.entries
         assertEquals(0, stages.first().range.first)
