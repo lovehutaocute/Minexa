@@ -9,6 +9,7 @@ import com.mineserve.mobile.server.BdsSupport
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /**
  * 负责运行时诊断与资源采样：页大小探测、命令环境诊断、孤儿服务端进程清理、
@@ -33,13 +34,16 @@ internal class RuntimeDiagnosticsSampler(
 
     // 进程级 CPU 采样基线：只在服务器启动/重启后建立，避免把停机时间计入使用率。
     @Volatile private var cpuBaselinePid: Int? = null
+    @Volatile private var cpuBaselineStartTime: Long = 0L
     @Volatile private var cpuBaselineJiffies: Long = 0L
     @Volatile private var cpuBaselineAtElapsedMs: Long = 0L
+    @Volatile private var lastMcCpuPercent: Int? = null
 
     // 整机 CPU 采样基线（/proc/stat 首行）。与进程级基线无关。
     @Volatile private var deviceCpuBaseline: DeviceCpuMath.Sample? = null
 
-    // cpufreq 频率比读数的短缓存：同一帧/同一秒内的重复调用直接复用。
+    // cpufreq 频率比读数的平滑状态与短缓存：同一秒内的重复调用直接复用，跨窗口做 EMA 阻尼。
+    @Volatile private var smoothedFreqCpu: Double? = null
     @Volatile private var cachedFreqCpuPercent: Int? = null
     @Volatile private var cachedFreqCpuAtMs: Long = 0L
     private var cachedCoreCount: Int = 0
@@ -224,12 +228,11 @@ internal class RuntimeDiagnosticsSampler(
             val process = mcProcessProvider()
             if (process?.isAlive != true) return 0L
             processStat(process)?.let { stat ->
-                val rssKb = procVmRssKb(statPid(stat))
+                val rssKb = procVmRssKb(stat.pid)
                 if (rssKb > 0L) return rssKb / 1024
-                val rssPages = stat.getOrNull(21)?.toLongOrNull() ?: 0L
-                if (rssPages > 0) {
+                if (stat.rssPages > 0L) {
                     val pageBytes = systemPageBytes()
-                    return rssPages * pageBytes / (1024 * 1024)
+                    return stat.rssPages * pageBytes / (1024 * 1024)
                 }
             }
             0L
@@ -244,25 +247,31 @@ internal class RuntimeDiagnosticsSampler(
         val running = process?.isAlive == true
         if (!running) {
             cpuBaselinePid = null
+            cpuBaselineStartTime = 0L
             cpuBaselineAtElapsedMs = 0L
             cpuBaselineJiffies = 0L
+            lastMcCpuPercent = null
             return null
         }
         return try {
             val stat = processStat(process) ?: return null
-            val pid = statPid(stat)
-            val jiffies = (stat.getOrNull(11)?.toLongOrNull() ?: 0L) +
-                (stat.getOrNull(12)?.toLongOrNull() ?: 0L)
+            val pid = stat.pid
+            val startTime = stat.startTime
+            val jiffies = stat.totalJiffies
             val now = SystemClock.elapsedRealtime()
-            val baselinePid = cpuBaselinePid
-            if (baselinePid != pid || cpuBaselineAtElapsedMs <= 0L) {
+            if (cpuBaselinePid != pid || cpuBaselineStartTime != startTime || cpuBaselineAtElapsedMs <= 0L) {
                 cpuBaselinePid = pid
+                cpuBaselineStartTime = startTime
                 cpuBaselineJiffies = jiffies
                 cpuBaselineAtElapsedMs = now
+                lastMcCpuPercent = null
                 return null
             }
             val deltaJiffies = jiffies - cpuBaselineJiffies
             val deltaMs = now - cpuBaselineAtElapsedMs
+            if (deltaMs < MIN_CPU_SAMPLE_WINDOW_MS && lastMcCpuPercent != null) {
+                return lastMcCpuPercent
+            }
             val percent = McProcessCpuMath.percent(
                 jiffiesNow = jiffies,
                 jiffiesPrev = cpuBaselineJiffies,
@@ -272,13 +281,16 @@ internal class RuntimeDiagnosticsSampler(
             )
             if (percent == null && deltaJiffies >= 0L && deltaMs > 0L) {
                 cpuBaselinePid = pid
+                cpuBaselineStartTime = startTime
                 cpuBaselineJiffies = jiffies
                 cpuBaselineAtElapsedMs = now
             }
             if (percent != null) {
                 cpuBaselinePid = pid
+                cpuBaselineStartTime = startTime
                 cpuBaselineJiffies = jiffies
                 cpuBaselineAtElapsedMs = now
+                lastMcCpuPercent = percent
             }
             percent
         } catch (_: Exception) {
@@ -286,7 +298,7 @@ internal class RuntimeDiagnosticsSampler(
         }
     }
 
-    /** 整机 CPU 总使用率（%），0..100；主路径读 `/proc/stat`，不可用时回退 cpufreq。 */
+    /** 整机 CPU 总使用率（%），0..100；主路径读 `/proc/stat`，不可用时回退算力加权 + 平滑 cpufreq。 */
     fun deviceCpuPercent(): Int? {
         runCatching { deviceCpuPercentFromProcStat() }.getOrNull()?.let { return it }
         return runCatching { deviceCpuPercentFromFreqs() }.getOrNull()
@@ -313,17 +325,44 @@ internal class RuntimeDiagnosticsSampler(
         } ?: return null
         if (coreDirs.isEmpty()) return null
         val freqs = coreDirs.mapNotNull { dir ->
+            val onlineFile = File(dir, "online")
+            val online = if (onlineFile.isFile) {
+                readLongFromFile(onlineFile) != 0L
+            } else {
+                true
+            }
+            val capacity = readLongFromFile(File(dir, "cpu_capacity")).coerceAtLeast(0L)
             val freqDir = File(dir, "cpufreq")
-            val cur = readLongFromFile(File(freqDir, "scaling_cur_freq"))
             val min = readLongFromFile(File(freqDir, "cpuinfo_min_freq"))
             val max = readLongFromFile(File(freqDir, "cpuinfo_max_freq"))
-            if (cur < 0L || min < 0L || max < 0L) null
-            else DeviceCpuMath.CoreFreq(curKhz = cur, minKhz = min, maxKhz = max)
+            if (!online) {
+                if (max <= 0L && capacity <= 0L) null
+                else DeviceCpuMath.CoreFreq(
+                    curKhz = 0L,
+                    minKhz = min.coerceAtLeast(0L),
+                    maxKhz = max.coerceAtLeast(0L),
+                    capacityWeight = capacity,
+                    online = false
+                )
+            } else {
+                val cur = readLongFromFile(File(freqDir, "scaling_cur_freq"))
+                if (cur < 0L || min < 0L || max < 0L) null
+                else DeviceCpuMath.CoreFreq(
+                    curKhz = cur,
+                    minKhz = min,
+                    maxKhz = max,
+                    capacityWeight = capacity,
+                    online = true
+                )
+            }
         }
-        val percent = DeviceCpuMath.percentFromFreqs(freqs) ?: return null
-        cachedFreqCpuPercent = percent
+        val rawPercent = DeviceCpuMath.percentFromFreqs(freqs) ?: return null
+        val smoothed = DeviceCpuMath.smoothFreqPercent(rawPercent, smoothedFreqCpu)
+        smoothedFreqCpu = smoothed
+        val result = smoothed.roundToInt().coerceIn(0, 100)
+        cachedFreqCpuPercent = result
         cachedFreqCpuAtMs = now
-        return percent
+        return result
     }
 
     private fun readLongFromFile(file: File): Long = try {
@@ -341,15 +380,13 @@ internal class RuntimeDiagnosticsSampler(
 
     private fun availableProcessorCount(): Int {
         if (cachedCoreCount <= 0) {
-            cachedCoreCount = runCatching {
-                Runtime.getRuntime().availableProcessors()
-            }.getOrDefault(1).coerceAtLeast(1)
+            val conf = runCatching { Os.sysconf(OsConstants._SC_NPROCESSORS_CONF).toInt() }.getOrDefault(0)
+            cachedCoreCount = if (conf > 0) conf else {
+                runCatching { Runtime.getRuntime().availableProcessors() }.getOrDefault(1).coerceAtLeast(1)
+            }
         }
         return cachedCoreCount
     }
-
-    private fun statPid(stat: List<String>): Int =
-        stat.getOrNull(0)?.toIntOrNull() ?: 0
 
     private fun procVmRssKb(pid: Int): Long = runCatching {
         if (pid <= 0) return@runCatching 0L
@@ -367,7 +404,7 @@ internal class RuntimeDiagnosticsSampler(
         Os.sysconf(OsConstants._SC_CLK_TCK)
     }.getOrDefault(100L)
 
-    private fun processStat(process: Process?): List<String>? {
+    private fun processStat(process: Process?): McProcessCpuMath.ProcPidStat? {
         if (process?.isAlive != true) return null
         return try {
             val knownServerPid = mcServerPidProvider()
@@ -391,10 +428,9 @@ internal class RuntimeDiagnosticsSampler(
         }
     }
 
-    private fun readProcStat(pid: Int): List<String>? {
+    private fun readProcStat(pid: Int): McProcessCpuMath.ProcPidStat? {
         val stat = File("/proc/$pid/stat").readText()
-        val end = stat.lastIndexOf(')')
-        return if (end < 0) null else stat.substring(end + 1).trim().split(Regex("\\s+"))
+        return McProcessCpuMath.parseProcPidStat(stat)
     }
 
     private fun processPid(process: Process): Int? {
@@ -440,6 +476,7 @@ internal class RuntimeDiagnosticsSampler(
             .filter { entry ->
                 val base = entry.cmdline.substringBefore('\u0000').substringAfterLast('/')
                 entry.comm == "java" || base == "java" ||
+                    entry.comm == "liblaunch.so" || base == "liblaunch.so" ||
                     entry.comm == "bedrock_server" || base == "bedrock_server" ||
                     entry.comm == "box64" || base == "box64"
             }
@@ -477,6 +514,7 @@ internal class RuntimeDiagnosticsSampler(
     companion object {
         private const val TAG = "RuntimeDiagnostics"
         private const val FREQ_CPU_CACHE_MS = 1_000L
+        private const val MIN_CPU_SAMPLE_WINDOW_MS = 200L
         private val NATIVE_ABORT_EXIT_CODES = setOf(134, 135, 136, 139)
         private val NATIVE_ABORT_MARKERS = listOf(
             "Abort message", "Fatal signal", "signal 6", "signal 11", "SIGABRT", "SIGSEGV",

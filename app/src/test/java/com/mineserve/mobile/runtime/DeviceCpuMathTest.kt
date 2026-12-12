@@ -117,11 +117,10 @@ class DeviceCpuMathTest {
         assertEquals(100, DeviceCpuMath.percent(now, prev))
     }
 
-    // ── cpufreq 频率比方案 ──────────────────────────────────────
+    // ── cpufreq 频率比方案（算力加权 + 平滑） ─────────────────────
 
     @Test
     fun freqAllCoresAtMinimumIsZero() {
-        // 所有核都降到最低频 = 空载。
         val cores = listOf(
             DeviceCpuMath.CoreFreq(curKhz = 300_000, minKhz = 300_000, maxKhz = 2_000_000),
             DeviceCpuMath.CoreFreq(curKhz = 300_000, minKhz = 300_000, maxKhz = 2_000_000)
@@ -140,7 +139,6 @@ class DeviceCpuMathTest {
 
     @Test
     fun freqMidpointIsFifty() {
-        // (1_150_000 - 300_000) / (2_000_000 - 300_000) = 0.5
         val cores = listOf(
             DeviceCpuMath.CoreFreq(curKhz = 1_150_000, minKhz = 300_000, maxKhz = 2_000_000)
         )
@@ -148,8 +146,7 @@ class DeviceCpuMathTest {
     }
 
     @Test
-    fun freqAveragesAcrossCores() {
-        // 一个核满载、一个核空载 -> 平均 50%
+    fun freqAveragesAcrossEqualCores() {
         val cores = listOf(
             DeviceCpuMath.CoreFreq(curKhz = 2_000_000, minKhz = 300_000, maxKhz = 2_000_000),
             DeviceCpuMath.CoreFreq(curKhz = 300_000, minKhz = 300_000, maxKhz = 2_000_000)
@@ -158,8 +155,47 @@ class DeviceCpuMathTest {
     }
 
     @Test
+    fun freqWeightsByCpuCapacityInHeterogeneousCluster() {
+        // 小核权重 256 满载，大核权重 1024 空载 -> 256 / (256 + 1024) = 20%
+        val cores = listOf(
+            DeviceCpuMath.CoreFreq(
+                curKhz = 1_800_000,
+                minKhz = 300_000,
+                maxKhz = 1_800_000,
+                capacityWeight = 256L
+            ),
+            DeviceCpuMath.CoreFreq(
+                curKhz = 600_000,
+                minKhz = 600_000,
+                maxKhz = 3_000_000,
+                capacityWeight = 1024L
+            )
+        )
+        assertEquals(20, DeviceCpuMath.percentFromFreqs(cores))
+    }
+
+    @Test
+    fun freqWeightsByMaxFreqWhenCapacityMissing() {
+        // 缺少 cpu_capacity 时按 maxKhz 加权：1000MHz 满载 + 3000MHz 空载 -> 1000 / 4000 = 25%
+        val cores = listOf(
+            DeviceCpuMath.CoreFreq(curKhz = 1_000_000, minKhz = 300_000, maxKhz = 1_000_000),
+            DeviceCpuMath.CoreFreq(curKhz = 500_000, minKhz = 500_000, maxKhz = 3_000_000)
+        )
+        assertEquals(25, DeviceCpuMath.percentFromFreqs(cores))
+    }
+
+    @Test
+    fun freqCountsOfflineCoresAsZeroLoad() {
+        // 1 个核在线满载，1 个同规格核离线 -> 50%
+        val cores = listOf(
+            DeviceCpuMath.CoreFreq(curKhz = 2_000_000, minKhz = 300_000, maxKhz = 2_000_000, online = true),
+            DeviceCpuMath.CoreFreq(curKhz = 0L, minKhz = 300_000, maxKhz = 2_000_000, online = false)
+        )
+        assertEquals(50, DeviceCpuMath.percentFromFreqs(cores))
+    }
+
+    @Test
     fun freqFixedFrequencyCoreUsesFullOrIdle() {
-        // max == min：固定频率核，按是否达到最高频记 100% / 0%。
         assertEquals(
             100,
             DeviceCpuMath.percentFromFreqs(
@@ -170,7 +206,6 @@ class DeviceCpuMathTest {
 
     @Test
     fun freqSkipsInvalidCoresAndUsesRemaining() {
-        // 非法核（max<=0、cur<=0、min>max）被跳过，只用合法核计算。
         val cores = listOf(
             DeviceCpuMath.CoreFreq(curKhz = 0, minKhz = 0, maxKhz = 0),
             DeviceCpuMath.CoreFreq(curKhz = 2_000_000, minKhz = 300_000, maxKhz = 2_000_000),
@@ -181,14 +216,18 @@ class DeviceCpuMathTest {
     }
 
     @Test
-    fun freqWithNoValidCoreReturnsNull() {
+    fun freqWithNoValidOnlineCoreReturnsNull() {
         assertNull(DeviceCpuMath.percentFromFreqs(emptyList()))
         assertNull(DeviceCpuMath.percentFromFreqs(listOf(DeviceCpuMath.CoreFreq(0, 0, 0))))
+        assertNull(
+            DeviceCpuMath.percentFromFreqs(
+                listOf(DeviceCpuMath.CoreFreq(0L, 300_000, 2_000_000, online = false))
+            )
+        )
     }
 
     @Test
     fun freqClampsOutOfRangeCurrent() {
-        // cur 高于 max 或低于 min（读数是脏数据）时夹取，不产生越界百分比。
         assertEquals(
             100,
             DeviceCpuMath.percentFromFreqs(
@@ -201,5 +240,14 @@ class DeviceCpuMathTest {
                 listOf(DeviceCpuMath.CoreFreq(curKhz = 1, minKhz = 300_000, maxKhz = 2_000_000))
             )
         )
+    }
+
+    @Test
+    fun smoothFreqPercentDampsTransientSpikes() {
+        val first = DeviceCpuMath.smoothFreqPercent(rawPercent = 30, prevSmoothed = null, alpha = 0.35)
+        assertEquals(30.0, first, 0.01)
+        val spiked = DeviceCpuMath.smoothFreqPercent(rawPercent = 95, prevSmoothed = first, alpha = 0.35)
+        // 0.35 * 95 + 0.65 * 30 = 52.75，不会瞬间跳到 95
+        assertEquals(52.75, spiked, 0.01)
     }
 }

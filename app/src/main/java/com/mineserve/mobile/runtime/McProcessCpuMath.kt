@@ -7,6 +7,47 @@ package com.mineserve.mobile.runtime
  */
 internal object McProcessCpuMath {
 
+    /** 从 `/proc/<pid>/stat` 解析出的关键进程指标。 */
+    data class ProcPidStat(
+        val pid: Int,
+        val utime: Long,
+        val stime: Long,
+        val startTime: Long,
+        val rssPages: Long
+    ) {
+        val totalJiffies: Long get() = utime + stime
+    }
+
+    /**
+     * 解析 `/proc/<pid>/stat` 单行文本。
+     *
+     * 格式为 `pid (comm) state ppid ...`；由于 `comm` 自身可能包含空格甚至右括号，
+     * 必须用首个 `(` 与最后一个 `)` 定界，再从第 3 字段（`state`，下标 0）起按空白切分：
+     * - 下标 11 / 12：第 14 / 15 字段 `utime` / `stime`
+     * - 下标 19：第 22 字段 `starttime`（用于识别 PID 复用）
+     * - 下标 21：第 24 字段 `rss`（页数）
+     */
+    fun parseProcPidStat(raw: String): ProcPidStat? {
+        val open = raw.indexOf('(')
+        val close = raw.lastIndexOf(')')
+        if (open <= 0 || close <= open) return null
+        val pid = raw.substring(0, open).trim().toIntOrNull() ?: return null
+        if (pid <= 0) return null
+        val fields = raw.substring(close + 1).trim().split(Regex("\\s+"))
+        val utime = fields.getOrNull(11)?.toLongOrNull() ?: return null
+        val stime = fields.getOrNull(12)?.toLongOrNull() ?: return null
+        val startTime = fields.getOrNull(19)?.toLongOrNull() ?: return null
+        val rssPages = fields.getOrNull(21)?.toLongOrNull() ?: 0L
+        if (utime < 0L || stime < 0L) return null
+        return ProcPidStat(
+            pid = pid,
+            utime = utime,
+            stime = stime,
+            startTime = startTime,
+            rssPages = rssPages.coerceAtLeast(0L)
+        )
+    }
+
     /**
      * 计算窗口内进程 CPU 占用率（%）。
      * 多线程聚合 CPU 时间按可用核心数归一化，返回值限制在 0..100。
@@ -39,8 +80,8 @@ internal object McProcessCpuMath {
         val coreCount = cores.coerceAtLeast(1)
         val delta = jiffiesNow - jiffiesPrev
         // 进程聚合 CPU 毫秒；除以核数后得到“相对整机可用算力”的占用率。
-        val cpuMs = delta * 1000L / tickHertz / coreCount
-        return (cpuMs.toDouble() * 100.0 / elapsedMs.toDouble())
+        val cpuMs = delta.toDouble() * 1000.0 / tickHertz.toDouble() / coreCount.toDouble()
+        return (cpuMs * 100.0 / elapsedMs.toDouble())
             .toInt()
             .coerceIn(0, 100)
     }

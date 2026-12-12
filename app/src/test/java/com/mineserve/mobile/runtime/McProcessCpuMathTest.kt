@@ -89,4 +89,24 @@ class McProcessCpuMathTest {
         assertEquals(100, McProcessCpuMath.percent(2000L, 1000L, 10_000L, 100L, cores = 0))
         assertEquals(100, McProcessCpuMath.percent(2000L, 1000L, 10_000L, 100L, cores = -2))
     }
+
+    @Test
+    fun parsesProcPidStatWithSpacesAndParensInComm() {
+        // 字段 1..24：pid=4321, comm="java (mc srv)", state=S, utime=1200, stime=300, starttime=98765, rss=51200
+        val line = "4321 (java (mc srv)) S 4000 4321 4000 0 -1 4194304 100 0 10 0 1200 300 0 0 20 0 32 0 98765 104857600 51200"
+        val parsed = McProcessCpuMath.parseProcPidStat(line)!!
+        assertEquals(4321, parsed.pid)
+        assertEquals(1200L, parsed.utime)
+        assertEquals(300L, parsed.stime)
+        assertEquals(1500L, parsed.totalJiffies)
+        assertEquals(98765L, parsed.startTime)
+        assertEquals(51200L, parsed.rssPages)
+    }
+
+    @Test
+    fun rejectsMalformedProcPidStat() {
+        assertNull(McProcessCpuMath.parseProcPidStat(""))
+        assertNull(McProcessCpuMath.parseProcPidStat("0 (java) S 1 1 1 0 0 0 0 0 0 0 10 10 0 0 20 0 1 0 100 0 0"))
+        assertNull(McProcessCpuMath.parseProcPidStat("123 (java) S 1 2 3"))
+    }
 }

@@ -75,30 +75,45 @@ internal object DeviceCpuMath {
             .coerceIn(0, 100)
     }
 
-    // ── cpufreq 频率比方案 ──────────────────────────────────────
+    // ── cpufreq 频率比方案（big.LITTLE 容量加权 + EMA 平滑） ──────────
 
     /**
-     * 单核的当前/最小/最大频率（kHz）。
+     * 单核的当前/最小/最大频率（kHz）、架构算力权重与在线状态。
      *
-     * 频率比为 `(cur - min) / (max - min)`：CPU 空载时调频器把频率降到最低，
-     * 满载时升到最高，因此这个比值可以作为「该核当前的忙碌程度」。
+     * - [capacityWeight] 来自 `/sys/devices/system/cpu/cpuX/cpu_capacity`（通常 0..1024）；
+     *   不可用时回退使用 [maxKhz] 作为大小核相对算力权重，避免 4 个小核拉高整机读数。
+     * - [online] 为 false（核心热插拔下线）时按 0% 负载计入总算力分母。
      */
-    data class CoreFreq(val curKhz: Long, val minKhz: Long, val maxKhz: Long)
+    data class CoreFreq(
+        val curKhz: Long,
+        val minKhz: Long,
+        val maxKhz: Long,
+        val capacityWeight: Long = 0L,
+        val online: Boolean = true
+    )
 
     /**
-     * 由多个核心的频率比求整机 CPU 使用率（%）。
+     * 由多个核心的频率比按算力权重求整机 CPU 使用率（%）。
      *
-     * 为什么用它作为主数据源：**单次读取即可出值**，不像 `/proc/stat` 需要两次采样的
-     * 基线（首次必然为 null，UI 启动后会显示一段时间的 `--`）。
-     *
-     * - 只统计 [CoreFreq] 合法的核心（min <= cur <= max、max > 0）。
-     * - `max == min`（固定频率核）时按 cur >= max 记 100%，否则 0%。
-     * - 没有任何合法核心时返回 null，交给调用方回退到 `/proc/stat`。
+     * 参考 EdgeCube / souch/AndroidCPU 方案并针对 Android big.LITTLE 与 `schedutil` 优化：
+     * - 使用 `cpu_capacity`（回退 `maxKhz`）做算力加权，防止小核高频拉高整体百分比。
+     * - 离线核心按 0% 负载参与加权平均，避免仅剩少数在线核跑满时显示 100%。
+     * - 若所有在线核都无法读取有效频率，返回 null（不伪造 0%）。
      */
     fun percentFromFreqs(cores: List<CoreFreq>): Int? {
-        var sum = 0.0
-        var valid = 0
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        var validOnline = 0
         for (core in cores) {
+            val weight = when {
+                core.capacityWeight > 0L -> core.capacityWeight.toDouble()
+                core.maxKhz > 0L -> core.maxKhz.toDouble()
+                else -> continue
+            }
+            if (!core.online) {
+                totalWeight += weight
+                continue
+            }
             if (core.maxKhz <= 0L || core.minKhz < 0L || core.curKhz <= 0L) continue
             if (core.minKhz > core.maxKhz) continue
             val ratio = if (core.maxKhz > core.minKhz) {
@@ -106,10 +121,27 @@ internal object DeviceCpuMath {
             } else {
                 if (core.curKhz >= core.maxKhz) 1.0 else 0.0
             }
-            sum += ratio.coerceIn(0.0, 1.0)
-            valid++
+            weightedSum += ratio.coerceIn(0.0, 1.0) * weight
+            totalWeight += weight
+            validOnline++
         }
-        if (valid == 0) return null
-        return ((sum / valid) * 100.0).toInt().coerceIn(0, 100)
+        if (validOnline == 0 || totalWeight <= 0.0) return null
+        return ((weightedSum / totalWeight) * 100.0).toInt().coerceIn(0, 100)
     }
+
+    /**
+     * 对瞬时频率采样做指数移动平均（EMA）平滑，抑制触控/唤醒瞬间调频尖峰。
+     */
+    fun smoothFreqPercent(
+        rawPercent: Int,
+        prevSmoothed: Double?,
+        alpha: Double = FREQ_SMOOTH_ALPHA
+    ): Double {
+        val clamped = rawPercent.coerceIn(0, 100).toDouble()
+        if (prevSmoothed == null) return clamped
+        val a = alpha.coerceIn(0.05, 1.0)
+        return (a * clamped + (1.0 - a) * prevSmoothed).coerceIn(0.0, 100.0)
+    }
+
+    private const val FREQ_SMOOTH_ALPHA = 0.35
 }
