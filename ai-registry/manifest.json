@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "registryRepo": "lovehutaocute/Minexa",
+  "updatedAt": "2026-12-12T05:55:43.082375600Z",
+  "runtime": {
+    "versionName": "1.4.5",
+    "versionCode": 13,
+    "abiVersion": 4,
+    "minAppVersionCode": 70,
+    "size": 448196,
+    "sha256": "4e5c4cf36a4dcfcdd4c11bc955c9474091a49cbb11784fdfe4cb3043e221a371",
+    "urls": [
+      "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.5/ai-agent-runtime.dex",
+      "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.5/ai-agent-runtime.dex",
+      "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.5/ai-agent-runtime.dex"
+    ]
+  },
+  "toolPack": {
+    "version": "1.4.5",
+    "size": 14393,
+    "sha256": "0b581e85a58662b8a95a9bd97d764406f37ef5b23734ec826e0f17f3ca45732e",
+    "urls": [
+      "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.5/tool-pack.json",
+      "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.5/tool-pack.json",
+      "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.5/tool-pack.json"
+    ]
+  }
+}
