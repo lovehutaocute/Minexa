@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "registryRepo": "lovehutaocute/Minexa",
-  "updatedAt": "2026-12-12T06:23:17.179835Z",
+  "updatedAt": "2026-12-12T07:41:21.591476600Z",
   "runtime": {
     "versionName": "1.4.6",
     "versionCode": 14,
     "abiVersion": 4,
     "minAppVersionCode": 70,
-    "size": 455148,
-    "sha256": "e98a9abd5a3d695883f7e917e1dcde4a879e20c7d913a07f548a83ca861364a4",
+    "size": 456208,
+    "sha256": "2ac3355bb076673e8dc729d96110a130239aa5a0b4b456f1aca32d21a9dc83a9",
     "urls": [
       "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.6/ai-agent-runtime.dex",
       "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.6/ai-agent-runtime.dex",
