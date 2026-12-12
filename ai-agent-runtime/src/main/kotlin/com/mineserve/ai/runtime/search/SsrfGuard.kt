@@ -110,12 +110,17 @@ internal object SsrfGuard {
     }
 
     internal fun isLiteralIpBlocked(host: String): Boolean {
-        val clean = host.removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
-        if (clean == "::" || clean == "::1" || clean.startsWith("fe80:") || clean.startsWith("fc") || clean.startsWith("fd")) {
-            return true
-        }
-        if (clean.startsWith("::ffff:")) {
-            return isLiteralIpBlocked(clean.removePrefix("::ffff:"))
+        val clean = host.removePrefix("[").removeSuffix("]").substringBefore('%').lowercase(Locale.ROOT)
+        if (clean.contains(':')) {
+            if (clean == "::" || clean == "::1" || clean.startsWith("fe80:") ||
+                clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("ff")
+            ) {
+                return true
+            }
+            if (clean.startsWith("::ffff:")) {
+                return isLiteralIpBlocked(clean.removePrefix("::ffff:"))
+            }
+            return false
         }
         val octets = clean.split('.')
         if (octets.size == 4 && octets.all { it.toIntOrNull() in 0..255 }) {

@@ -17,7 +17,8 @@ import kotlinx.serialization.json.put
  * 关键安全原则：
  * 1. 模型（LLM）传来的 `confirm=true` 一律先剥离忽略，防止模型自行绕过人工确认；
  * 2. 经网关评估需要用户确认时，暂停循环弹出审批卡片；用户点击「允许」后才由网关注入 `confirm=true`；
- * 3. 永久删除类与强杀进程类操作禁止「本次会话信任」，每次必须单独确认。
+ * 3. 在 `Strict` 与 `Standard` 模式下，永久删除类与强杀进程类操作禁止「本次会话信任」，每次必须单独确认；
+ *    `FullTrust` 模式按用户显式授权跳过全部确认弹窗（沙箱隔离、安全页面硬拦截与全量审计日志仍生效）。
  */
 internal object ToolPermissionGate {
 
@@ -56,12 +57,48 @@ internal object ToolPermissionGate {
         "重置", "覆盖", "清除全部", "移除容器", "delete", "uninstall", "wipe", "force stop", "format", "restore"
     )
 
-    /** 永久破坏/不可逆操作：任何模式下都必须逐次确认，不允许「本次会话免确认」。 */
+    /** 永久破坏/不可逆操作：在 Strict / Standard 模式下必须逐次确认，不允许「本次会话免确认」。 */
     private val PERMANENT_DESTRUCTIVE_TOOLS = setOf(
         "delete_server", "delete_file", "delete_plugin", "delete_mod",
         "delete_world", "delete_snapshot", "delete_automation_task",
         "remove_java", "remove_php", "delete_proot_container", "remove_dependencies"
     )
+
+    /** 可执行/脚本/二进制后缀：即便新建或局部编辑，在 Standard 模式下也需人工确认以防提示注入写入恶意脚本。 */
+    private val EXECUTABLE_SCRIPT_EXTENSIONS = setOf(
+        "sh", "bash", "zsh", "ksh", "ash", "bat", "cmd", "ps1",
+        "py", "pl", "rb", "js", "mjs", "cjs", "php", "lua",
+        "jar", "so", "dex", "apk", "elf", "bin", "exe"
+    )
+
+    private val EXECUTABLE_BASENAMES = setOf(
+        "start", "run", "launch", "entrypoint", "init", "bootstrap", "gradlew"
+    )
+
+    private val SENSITIVE_UI_ROUTE_TARGETS = setOf(
+        "settings", "setting", "设置",
+        "mcp", "mcp_server",
+        "ftp", "ftp_server"
+    )
+
+    internal fun isExecutableOrScriptPath(path: String): Boolean {
+        val normalized = path.trim().replace('\\', '/').lowercase()
+        if (normalized.isEmpty()) return false
+        if (normalized.contains("/.git/hooks/") || normalized.startsWith(".git/hooks/")) return true
+        val fileName = normalized.substringAfterLast('/')
+        if (fileName in EXECUTABLE_BASENAMES) return true
+        val ext = fileName.substringAfterLast('.', missingDelimiterValue = "")
+        return ext.isNotEmpty() && ext in EXECUTABLE_SCRIPT_EXTENSIONS
+    }
+
+    internal fun isSensitiveUiRouteSummary(routeSummary: String): Boolean {
+        val trimmed = routeSummary.trim()
+        if (trimmed.isEmpty()) return false
+        return trimmed.startsWith("一级 Tab: Settings") ||
+            trimmed.startsWith("二级页: Mcp") ||
+            trimmed.startsWith("二级页: Ftp") ||
+            trimmed.startsWith("二级页: AiAgent")
+    }
 
     private val SENSITIVE_ARG_KEYS = setOf("password", "token", "secret", "api_key", "apikey", "authorization")
     private val VALUE_REDACT_RULES: List<Pair<Regex, String>> = listOf(
@@ -88,7 +125,8 @@ internal object ToolPermissionGate {
         rawArgumentsJson: String,
         permissionMode: AiPermissionMode,
         trustedTools: Set<String>,
-        bridge: AiHostBridge
+        bridge: AiHostBridge,
+        remoteReadOnlyHint: Boolean? = null
     ): Assessment {
         val parsed = runCatching {
             if (rawArgumentsJson.isBlank()) buildJsonObject {}
@@ -106,7 +144,7 @@ internal object ToolPermissionGate {
             }
         }
 
-        val (level, reason, allowTrust) = classify(toolName, withoutConfirm, bridge)
+        val (level, reason, allowTrust) = classify(toolName, withoutConfirm, bridge, remoteReadOnlyHint)
         val summary = formatSummary(toolName, withoutConfirm)
 
         val needsApproval = when {
@@ -131,20 +169,18 @@ internal object ToolPermissionGate {
     private fun classify(
         toolName: String,
         args: JsonObject,
-        bridge: AiHostBridge
+        bridge: AiHostBridge,
+        remoteReadOnlyHint: Boolean? = null
     ): Triple<AiToolRiskLevel, String, Boolean> {
         if (toolName in READ_ONLY_TOOLS) {
             return Triple(AiToolRiskLevel.ReadOnly, "只读查询操作", true)
         }
         if (toolName.startsWith("mcp_")) {
-            // 远端 MCP 工具无法预知副作用，默认按高危/外部变更处理（可本次会话信任）
-            val lower = toolName.lowercase()
-            val looksReadOnly = listOf("get_", "list_", "search_", "read_", "query_", "fetch_", "describe_")
-                .any { lower.contains(it) }
-            return if (looksReadOnly) {
-                Triple(AiToolRiskLevel.ReadOnly, "远端 MCP 只读查询", true)
+            // 远端 MCP 工具 fail-closed：仅当服务端在 annotations.readOnlyHint 显式声明只读（且未声明 destructiveHint）才放行
+            return if (remoteReadOnlyHint == true) {
+                Triple(AiToolRiskLevel.ReadOnly, "远端 MCP 已声明只读（annotations.readOnlyHint=true）", true)
             } else {
-                Triple(AiToolRiskLevel.Dangerous, "外部 MCP 工具调用，可能产生远端变更", true)
+                Triple(AiToolRiskLevel.Dangerous, "外部 MCP 工具未声明只读注解，可能产生远端变更", true)
             }
         }
         if (toolName in PERMANENT_DESTRUCTIVE_TOOLS) {
@@ -163,12 +199,22 @@ internal object ToolPermissionGate {
                 val path = args["path"]?.jsonPrimitive?.content.orEmpty()
                 val server = args["server"]?.jsonPrimitive?.content
                 val exists = path.isNotBlank() && bridge.serverFileExists(path, server)
-                if (exists) Triple(AiToolRiskLevel.Dangerous, "将覆盖服务器中已存在的文件：$path", true)
-                else Triple(AiToolRiskLevel.SafeWrite, "在服务器目录创建新文件：$path", true)
+                when {
+                    isExecutableOrScriptPath(path) ->
+                        Triple(AiToolRiskLevel.Dangerous, "将写入可执行/脚本文件（防提示注入需确认）：$path", true)
+                    exists ->
+                        Triple(AiToolRiskLevel.Dangerous, "将覆盖服务器中已存在的文件：$path", true)
+                    else ->
+                        Triple(AiToolRiskLevel.SafeWrite, "在服务器目录创建新文件：$path", true)
+                }
             }
             "edit_file" -> {
                 val path = args["path"]?.jsonPrimitive?.content.orEmpty()
-                Triple(AiToolRiskLevel.SafeWrite, "局部修改服务器文本文件：$path", true)
+                if (isExecutableOrScriptPath(path)) {
+                    Triple(AiToolRiskLevel.Dangerous, "将修改可执行/脚本文件（防提示注入需确认）：$path", true)
+                } else {
+                    Triple(AiToolRiskLevel.SafeWrite, "局部修改服务器文本文件：$path", true)
+                }
             }
             "extract_archive" ->
                 Triple(AiToolRiskLevel.Dangerous, "解压压缩包到服务器目录，可能覆盖现有文件", true)
@@ -210,13 +256,33 @@ internal object ToolPermissionGate {
                     args["target_label"]?.jsonPrimitive?.content,
                     args["text"]?.jsonPrimitive?.content
                 ).joinToString(" ").lowercase()
-                if (DESTRUCTIVE_UI_KEYWORDS.any { label.contains(it) }) {
-                    Triple(AiToolRiskLevel.Dangerous, "界面点击涉及破坏性/高危按钮：$label", false)
-                } else {
-                    Triple(AiToolRiskLevel.SafeWrite, "点击应用内界面组件", true)
+                val currentScreen = runCatching { bridge.getCurrentScreenSummary() }.getOrDefault("")
+                when {
+                    isSensitiveUiRouteSummary(currentScreen) ->
+                        Triple(AiToolRiskLevel.Dangerous, "当前位于安全敏感设置页（$currentScreen），禁止未确认点击", false)
+                    DESTRUCTIVE_UI_KEYWORDS.any { label.contains(it) } ->
+                        Triple(AiToolRiskLevel.Dangerous, "界面点击涉及破坏性/高危按钮：$label", false)
+                    else ->
+                        Triple(AiToolRiskLevel.SafeWrite, "点击应用内界面组件", true)
                 }
             }
-            "ui_navigate", "ui_scroll", "ui_go_back", "ui_input_text", "ui_set_value" ->
+            "ui_input_text", "ui_set_value" -> {
+                val currentScreen = runCatching { bridge.getCurrentScreenSummary() }.getOrDefault("")
+                if (isSensitiveUiRouteSummary(currentScreen)) {
+                    Triple(AiToolRiskLevel.Dangerous, "当前位于安全敏感设置页（$currentScreen），禁止未确认修改", false)
+                } else {
+                    Triple(AiToolRiskLevel.SafeWrite, "操作应用内原生界面组件", true)
+                }
+            }
+            "ui_navigate" -> {
+                val target = args["target"]?.jsonPrimitive?.content?.trim()?.lowercase()?.replace('-', '_').orEmpty()
+                if (target in SENSITIVE_UI_ROUTE_TARGETS) {
+                    Triple(AiToolRiskLevel.Dangerous, "尝试导航到安全敏感配置页：$target", true)
+                } else {
+                    Triple(AiToolRiskLevel.SafeWrite, "切换应用内页面：$target", true)
+                }
+            }
+            "ui_scroll", "ui_go_back" ->
                 Triple(AiToolRiskLevel.SafeWrite, "操作应用内原生界面组件", true)
             else -> Triple(AiToolRiskLevel.SafeWrite, "修改服务器/应用状态或配置", true)
         }

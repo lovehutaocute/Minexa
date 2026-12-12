@@ -15,7 +15,7 @@ class AppContainer(private val app: McApplication) {
             return McViewModel(
                 app = app,
                 repo = app.repository,
-                controller = McServerController(app.termuxRuntime, app.repository),
+                controller = app.serverController,
                 pluginManager = PluginManager(app.termuxRuntime, app),
                 tunnelManager = app.tunnelManager,
                 bdsEnvironment = app.bdsEnvironment

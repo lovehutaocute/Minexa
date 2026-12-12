@@ -389,8 +389,46 @@ internal object RemoteMcpClient {
         val server: AiRemoteMcpServer,
         val token: String,
         val originalToolName: String,
-        val exposedDefinition: AiToolDefinition
+        val exposedDefinition: AiToolDefinition,
+        val readOnlyHint: Boolean = false
     )
+
+    internal fun sanitizeExposedToolName(
+        safeSrvId: String,
+        origName: String,
+        usedNames: MutableSet<String>
+    ): String {
+        val prefix = "mcp_${safeSrvId}__"
+        val maxOrigLen = (64 - prefix.length).coerceAtLeast(8)
+        val cleanedOrig = origName
+            .map { ch -> if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-') ch else '_' }
+            .joinToString("")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .ifEmpty { "tool" }
+        var candidate = prefix + cleanedOrig.take(maxOrigLen)
+        if (cleanedOrig.length > maxOrigLen || candidate in usedNames || cleanedOrig != origName) {
+            val hash = Integer.toHexString(origName.hashCode()).padStart(8, '0').takeLast(6)
+            val baseLimit = (64 - prefix.length - 7).coerceAtLeast(4)
+            candidate = "${prefix}${cleanedOrig.take(baseLimit)}_$hash"
+            var seq = 2
+            while (candidate in usedNames) {
+                val suffix = "_${hash}_$seq"
+                val lim = (64 - prefix.length - suffix.length).coerceAtLeast(2)
+                candidate = "${prefix}${cleanedOrig.take(lim)}$suffix"
+                seq++
+            }
+        }
+        usedNames.add(candidate)
+        return candidate
+    }
+
+    internal fun parseReadOnlyHint(toolObj: JsonObject): Boolean {
+        val annotations = toolObj["annotations"] as? JsonObject ?: return false
+        val readOnly = annotations["readOnlyHint"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+        val destructive = annotations["destructiveHint"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true
+        return readOnly && !destructive
+    }
 
     suspend fun discoverTools(
         servers: List<AiRemoteMcpServer>,
@@ -398,19 +436,22 @@ internal object RemoteMcpClient {
         bridge: AiHostBridge
     ): List<RemoteToolRef> = withContext(Dispatchers.IO) {
         val out = mutableListOf<RemoteToolRef>()
+        val usedExposedNames = LinkedHashSet<String>()
         for (srv in servers.filter { it.enabled && it.url.isNotBlank() }) {
             val token = tokens[srv.id].orEmpty()
             runCatching {
                 val payload = """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"""
                 val resp = postJsonRpc(srv.url, token, payload, bridge)
                 val toolsArr = resp["result"]?.jsonObject?.get("tools")?.jsonArray ?: return@runCatching
-                val safeSrvId = srv.id.filter { it.isLetterOrDigit() || it == '_' }.take(16).ifEmpty { "ext" }
+                val safeSrvId = srv.id.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
+                    .take(16).ifEmpty { "ext" }
                 for (elem in toolsArr) {
                     val obj = elem.jsonObject
                     val origName = obj["name"]?.jsonPrimitive?.content ?: continue
                     val desc = obj["description"]?.jsonPrimitive?.content.orEmpty()
                     val schema = obj["inputSchema"]?.toString() ?: """{"type":"object","properties":{}}"""
-                    val exposedName = "mcp_${safeSrvId}__$origName"
+                    val exposedName = sanitizeExposedToolName(safeSrvId, origName, usedExposedNames)
+                    val readOnlyHint = parseReadOnlyHint(obj)
                     out += RemoteToolRef(
                         server = srv,
                         token = token,
@@ -420,7 +461,8 @@ internal object RemoteMcpClient {
                             description = "[远端 MCP:${srv.name}] $desc",
                             categoryId = "remote_mcp",
                             inputSchemaJson = schema
-                        )
+                        ),
+                        readOnlyHint = readOnlyHint
                     )
                 }
             }.onFailure { e ->

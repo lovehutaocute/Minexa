@@ -499,7 +499,8 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
                     rawArgumentsJson = tc.argumentsJson,
                     permissionMode = request.settings.permissionMode,
                     trustedTools = session.trustedTools.toSet(),
-                    bridge = bridge
+                    bridge = bridge,
+                    remoteReadOnlyHint = remoteMap[tc.name]?.readOnlyHint
                 )
 
                 var approvalOutcome = if (request.settings.permissionMode == AiPermissionMode.FullTrust &&
@@ -790,8 +791,8 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
     }
 
     companion object {
-        const val RUNTIME_VERSION_NAME = "1.4.5"
-        const val RUNTIME_VERSION_CODE = 13
+        const val RUNTIME_VERSION_NAME = "1.4.6"
+        const val RUNTIME_VERSION_CODE = 14
         private const val MAX_JOB_POLL_MS = 10 * 60 * 1000L
         private val JOB_ID_RE = Regex("\\bjob-\\d+\\b")
     }

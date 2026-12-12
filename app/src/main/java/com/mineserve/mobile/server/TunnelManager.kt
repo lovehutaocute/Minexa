@@ -398,18 +398,32 @@ class TunnelManager internal constructor(
         )
     }
 
-    fun destroy() {
-        kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                frpProfileBackends.values.forEach { runCatching { it.stop() } }
-                backends.values.forEach { runCatching { it.stop() } }
-            }
+    suspend fun shutdown() {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+            frpProfileBackends.values.toList().forEach { runCatching { it.stop() } }
+            backends.values.toList().forEach { runCatching { it.stop() } }
         }
         frpProfileJobs.values.forEach { it.cancel() }
         frpProfileJobs.clear()
         frpProfileBackends.clear()
         activeBackends.clear()
         frpBackend = null
+        scope.cancel()
+    }
+
+    fun destroy() {
+        val frpSnapshot = frpProfileBackends.values.toList()
+        val backendSnapshot = backends.values.toList()
+        frpProfileJobs.values.forEach { it.cancel() }
+        frpProfileJobs.clear()
+        frpProfileBackends.clear()
+        activeBackends.clear()
+        frpBackend = null
+        // 避免在主线程/onCleared 调用 runBlocking 导致 ANR：将底层进程停止卸载到独立 IO 协程完成
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            frpSnapshot.forEach { runCatching { it.stop() } }
+            backendSnapshot.forEach { runCatching { it.stop() } }
+        }
         scope.cancel()
     }
 }

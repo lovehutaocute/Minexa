@@ -526,6 +526,22 @@ object AppUpdateService {
      * 任一环节拿不到信息（解析失败、旧 API、无签名）都返回 false ——
      * 装更新这种事宁可失败，也不能在无法确认来源时放行。
      */
+    internal data class SignatureSet(
+        val digests: Set<String>,
+        val hasMultipleSigners: Boolean = false
+    )
+
+    internal fun signaturesMatch(installed: SignatureSet, candidate: SignatureSet): Boolean {
+        if (installed.digests.isEmpty() || candidate.digests.isEmpty()) return false
+        // 多签名 APK 要求证书集合完全一致，防止多签名包仅命中单张证书就被放行
+        if (installed.hasMultipleSigners || candidate.hasMultipleSigners) {
+            return candidate.digests == installed.digests
+        }
+        // 单签名或 v3 签名轮转：候选包证书历史必须完整包含已安装包的签名集合
+        return candidate.digests == installed.digests ||
+            (candidate.digests.size >= installed.digests.size && installed.digests.all { it in candidate.digests })
+    }
+
     internal fun verifySignature(context: android.content.Context, apk: File): Boolean {
         val pm = context.packageManager
         val installed = signatureDigests(pm, context.packageName) ?: return false
@@ -546,10 +562,10 @@ object AppUpdateService {
                 }
             }
         }.getOrNull()
-        var candidate = archive?.let { extractSignatureDigests(it) }.orEmpty()
+        var candidate = archive?.let { extractSignatureDigests(it) } ?: SignatureSet(emptySet())
         // Android 9 (API 28) 已知系统缺陷：getPackageArchiveInfo 仅传 GET_SIGNING_CERTIFICATES 时
         // 部分设备会返回 signingInfo == null，补查 GET_SIGNATURES 避免 Android 9 应用内更新恒报签名不匹配。
-        if (candidate.isEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        if (candidate.digests.isEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             val legacyArchive = runCatching {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(apk.absolutePath, android.content.pm.PackageManager.GET_SIGNATURES)
@@ -558,10 +574,10 @@ object AppUpdateService {
                 candidate = extractSignatureDigests(legacyArchive)
             }
         }
-        return candidate.isNotEmpty() && candidate.any { it in installed }
+        return signaturesMatch(installed, candidate)
     }
 
-    private fun signatureDigests(pm: android.content.pm.PackageManager, packageName: String): Set<String>? {
+    private fun signatureDigests(pm: android.content.pm.PackageManager, packageName: String): SignatureSet? {
         val info = runCatching {
             when {
                 android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU ->
@@ -579,14 +595,15 @@ object AppUpdateService {
                 }
             }
         }.getOrNull() ?: return null
-        return extractSignatureDigests(info).ifEmpty { null }
+        return extractSignatureDigests(info).takeIf { it.digests.isNotEmpty() }
     }
 
-    private fun extractSignatureDigests(info: android.content.pm.PackageInfo): Set<String> {
+    private fun extractSignatureDigests(info: android.content.pm.PackageInfo): SignatureSet {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             val signingInfo = info.signingInfo
+            val hasMultiple = signingInfo?.hasMultipleSigners() == true
             val signers = if (signingInfo != null) {
-                if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+                if (hasMultiple) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
             } else {
                 null
             }
@@ -594,13 +611,14 @@ object AppUpdateService {
                 ?.mapNotNull { sig -> sig?.toByteArray()?.let { sha256Of(it) } }
                 ?.toSet()
                 .orEmpty()
-            if (modern.isNotEmpty()) return modern
+            if (modern.isNotEmpty()) return SignatureSet(modern, hasMultiple)
         }
         @Suppress("DEPRECATION")
-        return info.signatures
+        val legacy = info.signatures
             ?.mapNotNull { sig -> sig?.toByteArray()?.let { sha256Of(it) } }
             ?.toSet()
             .orEmpty()
+        return SignatureSet(legacy, hasMultipleSigners = legacy.size > 1)
     }
 
     private fun sha256Of(bytes: ByteArray): String =

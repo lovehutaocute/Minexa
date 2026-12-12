@@ -117,6 +117,22 @@ class AiAgentManager(
     private val _credentialRevision = MutableStateFlow(0)
     val credentialRevision: StateFlow<Int> = _credentialRevision.asStateFlow()
 
+    private val _vaultError = MutableStateFlow<String?>(null)
+    val vaultError: StateFlow<String?> = _vaultError.asStateFlow()
+
+    fun clearVaultError() {
+        _vaultError.value = null
+    }
+
+    private fun putSecretSafely(keyId: String, value: String) {
+        runCatching {
+            vault.putSecret(keyId, value)
+            _vaultError.value = null
+        }.onFailure { e ->
+            _vaultError.value = e.message ?: "设备密钥库不可用，密钥保存失败"
+        }
+    }
+
     private val stateLock = Any()
     private val sessionLock = Any()
 
@@ -277,7 +293,7 @@ class AiAgentManager(
         scope.launch {
             initJob?.join()
             if (newApiKey != null) {
-                vault.putSecret(profileKeyId(profile.id), newApiKey.trim())
+                putSecretSafely(profileKeyId(profile.id), newApiKey.trim())
                 _credentialRevision.value++
             }
             configStore.save(snapToSave)
@@ -338,7 +354,7 @@ class AiAgentManager(
         }
         if (bearerToken != null) {
             scope.launch {
-                vault.putSecret(remoteMcpKeyId(server.id), bearerToken.trim())
+                putSecretSafely(remoteMcpKeyId(server.id), bearerToken.trim())
                 _credentialRevision.value++
             }
         }
@@ -372,7 +388,7 @@ class AiAgentManager(
                 vault.deleteSecret(keyId)
                 vault.deleteSecret(WEB_SEARCH_KEY_ID)
             } else {
-                vault.putSecret(keyId, trimmed)
+                putSecretSafely(keyId, trimmed)
             }
             _credentialRevision.value++
         }

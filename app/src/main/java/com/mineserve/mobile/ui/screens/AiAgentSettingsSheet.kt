@@ -308,12 +308,20 @@ fun AiAgentSettingsSheet(
                         customManifestDraft = customManifestDraft,
                         onCustomManifestDraftChange = { customManifestDraft = it },
                         onSaveCustomManifest = { url ->
-                            manager.updateSettings { it.copy(customManifestUrl = url) }
-                            Toast.makeText(
-                                context,
-                                if (url.isEmpty()) "已恢复默认分发仓库" else "已保存自定义清单源",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            if (url.isNotEmpty() && !AiRegistryConfig.isSecureHttpsUrl(url)) {
+                                Toast.makeText(
+                                    context,
+                                    "自定义清单 URL 必须使用 https://（已拦截明文 http://）",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                manager.updateSettings { it.copy(customManifestUrl = url) }
+                                Toast.makeText(
+                                    context,
+                                    if (url.isEmpty()) "已恢复默认分发仓库" else "已保存自定义 HTTPS 清单源",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         },
                         onPickDex = { dexPicker.launch(arrayOf("*/*")) },
                         onPickToolPack = { packPicker.launch(arrayOf("application/json", "*/*")) },
@@ -1198,13 +1206,13 @@ private fun SafetyAndPolicyTab(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "高权限全自动执行已开启（无需弹窗审批）",
+                        text = "高危警告：全自动免确认已开启（含永久删除与强杀进程）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Coral
                     )
                     Text(
-                        text = "自动执行：全部只读、读写、删改、启停服务器、快照还原、Shell 命令及界面控制操作。\n安全底线：越界路径沙箱隔离与全量审计日志依然强制生效；操作前建议确认关键文件已备份。",
+                        text = "自动执行：全部只读、读写、永久删除（服务器/世界/文件）、强杀停服、快照还原与任意 Shell 命令均不再弹窗确认。\n安全底线：越界路径沙箱隔离、安全设置页 UI 写入拦截与全量审计日志依然强制生效；仅建议在已备份或受信任环境短期使用。",
                         fontSize = 11.sp,
                         color = Muted,
                         lineHeight = 16.sp
@@ -1606,17 +1614,34 @@ private fun ComponentsAndExtensionsTab(
                 }
 
                 val manifestDirty = customManifestDraft.trim() != settings.customManifestUrl
+                val customManifestInvalidHttp = customManifestDraft.trim().isNotEmpty() &&
+                    !AiRegistryConfig.isSecureHttpsUrl(customManifestDraft.trim())
                 OutlinedTextField(
                     value = customManifestDraft,
                     onValueChange = onCustomManifestDraftChange,
-                    label = { Text("自定义清单 URL（留空使用默认仓库）", fontSize = 12.sp) },
+                    label = { Text("自定义清单 URL（仅限 HTTPS，留空用默认仓库）", fontSize = 12.sp) },
                     placeholder = { Text("https://.../manifest.json", fontSize = 12.sp) },
+                    isError = customManifestInvalidHttp,
+                    supportingText = {
+                        Text(
+                            text = if (customManifestInvalidHttp) {
+                                "安全限制：仅允许 https:// 链接，禁止明文 http:// 防止运行时代码被中间人篡改。"
+                            } else {
+                                "高危提示：动态运行时与宿主同进程执行，仅填写你完全信任的 HTTPS 仓库地址。"
+                            },
+                            fontSize = 11.sp,
+                            color = if (customManifestInvalidHttp) Coral else Muted
+                        )
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = {
                         if (manifestDirty) {
-                            TextButton(onClick = { onSaveCustomManifest(customManifestDraft.trim()) }) {
+                            TextButton(
+                                enabled = !customManifestInvalidHttp,
+                                onClick = { onSaveCustomManifest(customManifestDraft.trim()) }
+                            ) {
                                 Text("保存")
                             }
                         } else if (settings.customManifestUrl.isNotEmpty()) {

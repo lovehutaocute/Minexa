@@ -35,12 +35,14 @@ class AiRuntimeLoader(
             dexFile.setWritable(false, false)
             dexFile.setReadOnly()
         }
-        val stamp = "${dexFile.length()}:${dexFile.lastModified()}"
+        val stamp = "${dexFile.name}:${dexFile.length()}:${dexFile.lastModified()}"
         cachedEntryPoint?.let { ep ->
             if (cachedDexStamp == stamp) return ep
         }
 
-        val optDir = File(context.codeCacheDir, "ai-agent-dex-opt").apply { mkdirs() }
+        val optRoot = File(context.codeCacheDir, "ai-agent-dex-opt").apply { mkdirs() }
+        val optDir = File(optRoot, dexFile.nameWithoutExtension).apply { mkdirs() }
+        pruneObsoleteOptDirs(optRoot, keepDirName = optDir.name)
         val loader = DexClassLoader(
             dexFile.absolutePath,
             optDir.absolutePath,
@@ -63,5 +65,13 @@ class AiRuntimeLoader(
     fun invalidate() = synchronized(lock) {
         cachedEntryPoint = null
         cachedDexStamp = null
+    }
+
+    private fun pruneObsoleteOptDirs(optRoot: File, keepDirName: String) {
+        optRoot.listFiles()?.forEach { child ->
+            if (child.name != keepDirName) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
     }
 }

@@ -78,7 +78,7 @@ object WidgetConsoleActions {
         val config = repo.configFlow.first()
         return runCatching {
             // start 本身是 suspend：直接挂起调用，不再套 runBlocking 占用 IO 线程。
-            McServerController(app.termuxRuntime, repo).start(config)
+            app.serverController.start(config)
             // App 内启动路径会跟着拉起前台服务（保活 + 通知 + 组件刷新源）。组件路径以前只调
             // controller.start() 就结束：后台容易被 LMK 杀、熄屏掉线，而且「服务没起而 MC 在跑」
             // 恰好是 ACTION_REFRESH_STATUS 那条崩溃路径的触发前提。
@@ -112,7 +112,7 @@ object WidgetConsoleActions {
     suspend fun stopServer(context: Context): Boolean {
         val app = McApplication.get(context)
         return runCatching {
-            McServerController(app.termuxRuntime, app.repository).stop()
+            app.serverController.stop()
             true
         }.getOrDefault(false)
     }

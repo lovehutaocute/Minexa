@@ -71,7 +71,15 @@ class AiComponentInstaller(
     val packsDir: File get() = File(rootDir, "packs")
     private val tempDir: File get() = File(rootDir, "tmp")
 
-    val runtimeDexFile: File get() = File(runtimeDir, "ai-agent-runtime.dex")
+    val runtimeDexFile: File
+        get() {
+            val metaFileName = readMeta()?.runtimeDexFileName?.trim().orEmpty()
+            if (metaFileName.isNotEmpty() && !metaFileName.contains('/') && !metaFileName.contains('\\')) {
+                val candidate = File(runtimeDir, metaFileName)
+                if (candidate.isFile) return candidate
+            }
+            return File(runtimeDir, LEGACY_RUNTIME_DEX_NAME)
+        }
     val toolPackFile: File get() = File(packsDir, "tool-pack.json")
     private val metaFile: File get() = File(rootDir, "installed-meta.json")
 
@@ -145,23 +153,27 @@ class AiComponentInstaller(
                 sources = sources,
                 overallTimeoutMs = MANIFEST_OVERALL_TIMEOUT_MS,
                 isCustomUrl = customManifestUrl.isNotBlank(),
-                currentInstalledCode = currentCode
+                currentInstalledCode = currentCode,
+                enforceCompat = false
             )
             val manifest = json.decodeFromString<AiDistManifest>(raw)
             val remoteRuntime = manifest.runtime
-            val newer = if (remoteRuntime != null &&
+            val compatOk = remoteRuntime != null &&
                 remoteRuntime.abiVersion == AiApiContract.ABI_VERSION &&
-                remoteRuntime.versionCode > currentCode
-            ) {
+                remoteRuntime.minAppVersionCode <= appVersionCode
+            val newer = if (remoteRuntime != null && compatOk && remoteRuntime.versionCode > currentCode) {
                 remoteRuntime.versionName
             } else null
-            val note = if (newer != null) {
-                null
-            } else {
-                val ver = currentMeta?.runtimeVersionName?.takeIf { it.isNotBlank() && currentCode >= (remoteRuntime?.versionCode ?: 0) }
-                    ?: remoteRuntime?.versionName?.takeIf { it.isNotBlank() }
-                    ?: "最新"
-                "当前已是最新版本 v$ver"
+            val note = when {
+                newer != null -> null
+                remoteRuntime != null && remoteRuntime.versionCode > currentCode && !compatOk ->
+                    "远端已有 v${remoteRuntime.versionName}，需先更新 Minexa 主程序（要求 ABI ${remoteRuntime.abiVersion} / versionCode ≥ ${remoteRuntime.minAppVersionCode}）"
+                else -> {
+                    val ver = currentMeta?.runtimeVersionName?.takeIf { it.isNotBlank() && currentCode >= (remoteRuntime?.versionCode ?: 0) }
+                        ?: remoteRuntime?.versionName?.takeIf { it.isNotBlank() }
+                        ?: "最新"
+                    "当前已是最新版本 v$ver"
+                }
             }
             _status.value = _status.value.copy(
                 checkingUpdate = false,
@@ -187,7 +199,13 @@ class AiComponentInstaller(
         customManifestUrl: String = ""
     ): Result<AiInstalledMeta> = withContext(Dispatchers.IO) {
         val attemptsLog = CopyOnWriteArrayList<String>()
-        val manifestSources = AiRegistryConfig.manifestSources(mirror, customManifestUrl)
+        val manifestSources = runCatching {
+            AiRegistryConfig.manifestSources(mirror, customManifestUrl)
+        }.getOrElse { e ->
+            val msg = e.message ?: e.javaClass.simpleName
+            _status.value = _status.value.copy(installing = false, stage = "", progressPercent = 0, error = msg)
+            return@withContext Result.failure(e)
+        }
         _status.value = _status.value.copy(
             installing = true,
             lastUpdateCheckNote = null,
@@ -266,9 +284,9 @@ class AiComponentInstaller(
                 validate = { file -> validateToolPackFile(file, tp.sha256) }
             )
 
-            // 4. 原子替换并设 DEX 为 0444 只读
+            // 4. 原子落盘为内容哈希独立文件名并设 DEX 为 0444 只读（避免覆盖已 mmap 的旧 DEX）
             _status.value = _status.value.copy(stage = "正在校验并应用只读权限…", progressPercent = 92)
-            installVerifiedDex(stagingDex)
+            val installedDexFile = installVerifiedDex(stagingDex, rt.sha256)
             installVerifiedPack(stagingPack)
 
             val meta = AiInstalledMeta(
@@ -276,12 +294,14 @@ class AiComponentInstaller(
                 runtimeVersionCode = rt.versionCode,
                 runtimeAbiVersion = rt.abiVersion,
                 runtimeSha256 = rt.sha256.lowercase(),
+                runtimeDexFileName = installedDexFile.name,
                 toolPackVersion = tp.version,
                 toolPackSha256 = tp.sha256.lowercase(),
                 installedAtMs = System.currentTimeMillis(),
                 sourceLabel = "${manifestSrc.label} / ${dexSrc.label}"
             )
             metaFile.writeText(json.encodeToString(meta), Charsets.UTF_8)
+            pruneObsoleteDexFiles(keepFileName = installedDexFile.name)
 
             _status.value = _status.value.copy(
                 installing = false,
@@ -335,7 +355,7 @@ class AiComponentInstaller(
                     error(err)
                 }
                 val sha = computeSha256(staging)
-                installVerifiedDex(staging)
+                val installedDexFile = installVerifiedDex(staging, sha)
                 if (!toolPackFile.isFile) {
                     toolPackFile.writeText(json.encodeToString(AiToolPack(version = versionLabel)), Charsets.UTF_8)
                 }
@@ -345,12 +365,14 @@ class AiComponentInstaller(
                     runtimeVersionCode = maxOf(1, prev?.runtimeVersionCode ?: 1),
                     runtimeAbiVersion = AiApiContract.ABI_VERSION,
                     runtimeSha256 = sha,
+                    runtimeDexFileName = installedDexFile.name,
                     toolPackVersion = prev?.toolPackVersion?.ifBlank { versionLabel } ?: versionLabel,
                     toolPackSha256 = prev?.toolPackSha256.orEmpty(),
                     installedAtMs = System.currentTimeMillis(),
                     sourceLabel = "本地离线导入"
                 )
                 metaFile.writeText(json.encodeToString(meta), Charsets.UTF_8)
+                pruneObsoleteDexFiles(keepFileName = installedDexFile.name)
                 refreshLocalStatus()
                 Unit
             }.onFailure { e ->
@@ -430,6 +452,7 @@ class AiComponentInstaller(
         overallTimeoutMs: Long,
         isCustomUrl: Boolean,
         currentInstalledCode: Int,
+        enforceCompat: Boolean = true,
         onAttempt: (label: String, ok: Boolean, reason: String?) -> Unit = { _, _, _ -> }
     ): Pair<String, DownloadSource> {
         if (sources.isEmpty()) error("未配置有效的清单下载地址")
@@ -458,7 +481,7 @@ class AiComponentInstaller(
                     } else if (text.isBlank()) {
                         Outcome(src, httpCode = code, error = "返回内容为空")
                     } else {
-                        val invalid = validateManifestText(text)
+                        val invalid = validateManifestText(text, enforceCompat = enforceCompat)
                         if (invalid != null) {
                             Outcome(src, httpCode = code, error = invalid)
                         } else {
@@ -762,18 +785,38 @@ class AiComponentInstaller(
         }
     }
 
-    private fun installVerifiedDex(stagingDex: File) {
-        if (runtimeDexFile.exists()) {
-            runtimeDexFile.setWritable(true)
-            runtimeDexFile.delete()
-        }
-        if (!stagingDex.renameTo(runtimeDexFile)) {
-            stagingDex.copyTo(runtimeDexFile, overwrite = true)
+    private fun installVerifiedDex(stagingDex: File, sha256: String): File {
+        runtimeDir.mkdirs()
+        val shortHash = sha256.trim().lowercase().take(12).filter { it in '0'..'9' || it in 'a'..'f' }
+        val targetName = if (shortHash.length == 12) "ai-agent-runtime-$shortHash.dex" else LEGACY_RUNTIME_DEX_NAME
+        val targetFile = File(runtimeDir, targetName)
+        if (targetFile.isFile && runCatching { computeSha256(targetFile).equals(sha256.trim(), ignoreCase = true) }.getOrDefault(false)) {
             stagingDex.delete()
+        } else {
+            if (targetFile.exists()) {
+                targetFile.setWritable(true)
+                targetFile.delete()
+            }
+            if (!stagingDex.renameTo(targetFile)) {
+                stagingDex.copyTo(targetFile, overwrite = true)
+                stagingDex.delete()
+            }
         }
         // Android 14+ (targetSdk 34–36) 要求 DexClassLoader 加载的 DEX 必须为只读 (0444)
-        runtimeDexFile.setWritable(false, false)
-        runtimeDexFile.setReadOnly()
+        targetFile.setWritable(false, false)
+        targetFile.setReadOnly()
+        return targetFile
+    }
+
+    private fun pruneObsoleteDexFiles(keepFileName: String) {
+        runtimeDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name != keepFileName && file.name.endsWith(".dex")) {
+                runCatching {
+                    file.setWritable(true)
+                    file.delete()
+                }
+            }
+        }
     }
 
     private fun installVerifiedPack(stagingPack: File) {
@@ -791,13 +834,25 @@ class AiComponentInstaller(
         }.getOrNull()
     }
 
-    internal fun validateManifestText(text: String): String? {
+    internal fun validateManifestText(text: String, enforceCompat: Boolean = true): String? {
         val m = runCatching { json.decodeFromString<AiDistManifest>(text) }.getOrNull()
             ?: return "manifest.json 解析失败（可能是镜像返回了错误页）"
         val rt = m.runtime ?: return "manifest.json 缺少 runtime 字段"
         val tp = m.toolPack ?: return "manifest.json 缺少 toolPack 字段"
-        if (rt.urls.isEmpty() || rt.sha256.length != 64) return "runtime 缺少有效直链或 SHA-256"
-        if (tp.urls.isEmpty() || tp.sha256.length != 64) return "toolPack 缺少有效直链或 SHA-256"
+        if (rt.urls.none { AiRegistryConfig.isSecureHttpsUrl(it) } || rt.sha256.length != 64) {
+            return "runtime 缺少有效 HTTPS 直链或 SHA-256"
+        }
+        if (tp.urls.none { AiRegistryConfig.isSecureHttpsUrl(it) } || tp.sha256.length != 64) {
+            return "toolPack 缺少有效 HTTPS 直链或 SHA-256"
+        }
+        if (enforceCompat) {
+            if (rt.abiVersion != AiApiContract.ABI_VERSION) {
+                return "远端运行时 ABI 版本(${rt.abiVersion})与当前应用(${AiApiContract.ABI_VERSION})不兼容，请先更新 Minexa 主程序"
+            }
+            if (rt.minAppVersionCode > appVersionCode) {
+                return "该 AI 运行时需要 Minexa versionCode >= ${rt.minAppVersionCode}（当前 $appVersionCode），请先更新主程序"
+            }
+        }
         return null
     }
 
@@ -833,6 +888,7 @@ class AiComponentInstaller(
     }
 
     companion object {
+        private const val LEGACY_RUNTIME_DEX_NAME = "ai-agent-runtime.dex"
         private const val MANIFEST_OVERALL_TIMEOUT_MS = 10_000L
         private const val ARTIFACT_OVERALL_TIMEOUT_MS = 20_000L
 

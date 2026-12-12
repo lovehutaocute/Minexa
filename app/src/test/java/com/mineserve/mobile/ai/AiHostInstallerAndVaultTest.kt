@@ -281,4 +281,98 @@ class AiHostInstallerAndVaultTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun credentialVaultFailsClosedWithoutAndroidKeystoreAndMasksShortSecrets() {
+        val dir = Files.createTempDirectory("ai-vault-failclosed-test").toFile()
+        try {
+            val file = File(dir, "credentials.enc.json")
+            // 默认 AndroidKeystoreKeyProvider 在纯 JVM 环境下无 AndroidKeyStore，必须 fail-closed 抛错且不落盘
+            val defaultVault = AiCredentialVault(file)
+            var threw = false
+            try {
+                defaultVault.putSecret("profile:p1", "sk-secret-must-not-write")
+            } catch (_: IllegalStateException) {
+                threw = true
+            }
+            assertTrue("Vault must fail-closed when AndroidKeyStore is unavailable", threw)
+            assertFalse("No credential file should be written on Keystore failure", file.exists())
+
+            // 9-15 位密钥应全掩码，>=16 位才展示前 4 后 4
+            val fixedKey = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+            val vault = AiCredentialVault(file, object : AiCredentialVault.KeyProvider {
+                override fun getOrCreateKey() = fixedKey
+            })
+            vault.putSecret("short12", "123456789012")
+            assertEquals("••••••••", vault.maskedSecret("short12"))
+            vault.putSecret("long16", "1234567890abcdef")
+            assertEquals("1234••••••cdef", vault.maskedSecret("long16"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun registryEnforcesHttpsAndInstallerChecksCompatAndHashedDex() = runBlocking {
+        // 自定义明文 HTTP 清单必须被拒绝
+        var rejectedHttp = false
+        try {
+            AiRegistryConfig.manifestSources(DownloadMirror.Auto, "http://evil.example.com/manifest.json")
+        } catch (_: IllegalArgumentException) {
+            rejectedHttp = true
+        }
+        assertTrue("Cleartext http:// custom manifest URL must be rejected", rejectedHttp)
+
+        // artifactSources 过滤掉明文 http:// 链接
+        val filtered = AiRegistryConfig.artifactSources(
+            listOf("http://evil.example.com/a.dex", "https://cdn.example.com/a.dex"),
+            DownloadMirror.Auto
+        )
+        assertEquals(1, filtered.size)
+        assertTrue(filtered.first().url.startsWith("https://"))
+
+        // validateManifestText 前置拦截不兼容 ABI、minAppVersionCode 与非 HTTPS 直链
+        val dir = Files.createTempDirectory("ai-compat-manifest-test").toFile()
+        try {
+            val installer = AiComponentInstaller(dir, appVersionCode = 70)
+            val sha = "b".repeat(64)
+            val badAbiManifest = """
+                {"schemaVersion":1,"runtime":{"versionName":"2.0.0","versionCode":20,"abiVersion":99,"minAppVersionCode":70,"sha256":"$sha","urls":["https://example.com/r.dex"]},"toolPack":{"version":"2.0.0","sha256":"$sha","urls":["https://example.com/p.json"]}}
+            """.trimIndent()
+            assertNotNull(installer.validateManifestText(badAbiManifest))
+
+            val tooNewAppManifest = """
+                {"schemaVersion":1,"runtime":{"versionName":"1.5.0","versionCode":15,"abiVersion":4,"minAppVersionCode":999,"sha256":"$sha","urls":["https://example.com/r.dex"]},"toolPack":{"version":"1.5.0","sha256":"$sha","urls":["https://example.com/p.json"]}}
+            """.trimIndent()
+            assertNotNull(installer.validateManifestText(tooNewAppManifest))
+            assertNull(installer.validateManifestText(tooNewAppManifest, enforceCompat = false))
+
+            val httpUrlManifest = """
+                {"schemaVersion":1,"runtime":{"versionName":"1.4.6","versionCode":14,"abiVersion":4,"minAppVersionCode":70,"sha256":"$sha","urls":["http://example.com/r.dex"]},"toolPack":{"version":"1.4.6","sha256":"$sha","urls":["https://example.com/p.json"]}}
+            """.trimIndent()
+            assertNotNull(installer.validateManifestText(httpUrlManifest))
+
+            // 连续导入两个不同 DEX：新 DEX 使用独立哈希文件名且清理旧 DEX
+            val dex1 = ByteArray(256).apply { "dex\n039\u0000".toByteArray(Charsets.US_ASCII).copyInto(this); this[20] = 1 }
+            val dex2 = ByteArray(256).apply { "dex\n039\u0000".toByteArray(Charsets.US_ASCII).copyInto(this); this[20] = 2 }
+            assertTrue(installer.importLocalDex(ByteArrayInputStream(dex1), "1.0.1").isSuccess)
+            val firstFile = installer.runtimeDexFile
+            assertTrue(firstFile.name.startsWith("ai-agent-runtime-") && firstFile.name.endsWith(".dex"))
+            assertTrue(installer.importLocalDex(ByteArrayInputStream(dex2), "1.0.2").isSuccess)
+            val secondFile = installer.runtimeDexFile
+            assertTrue(firstFile.name != secondFile.name)
+            assertTrue(secondFile.isFile)
+            assertFalse("Obsolete DEX file should be pruned after upgrade", firstFile.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        // 安全敏感页识别
+        assertTrue(InAppUiController.isSensitiveSecurityScreen("一级 Tab: Settings"))
+        assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: Mcp"))
+        assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: Ftp"))
+        assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: AiAgent"))
+        assertFalse(InAppUiController.isSensitiveSecurityScreen("一级 Tab: Dashboard"))
+        assertFalse(InAppUiController.isSensitiveSecurityScreen("二级页: Plugins"))
+    }
 }

@@ -351,7 +351,7 @@ object AutomationRunner {
         val app = McApplication.get(context)
         val repo = app.repository
         val termux = app.termuxRuntime
-        val controller = McServerController(termux, repo)
+        val controller = app.serverController
         val core = config.installedCores.find { it.name == config.activeCoreName }
 
         fun requireCore(): InstalledCore =

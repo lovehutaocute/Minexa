@@ -200,15 +200,14 @@ internal object WebSearchCoordinator {
                 allowReaderFallback = allowReaderFallback,
                 jinaApiKey = jinaKey
             )
-            AiToolResult(
-                DocumentChunker.sliceForToolOutput(
-                    doc = doc,
-                    maxChars = maxChars,
-                    offset = offset,
-                    searchKeyword = searchKeyword,
-                    focusQuery = focusQuery
-                )
+            val chunked = DocumentChunker.sliceForToolOutput(
+                doc = doc,
+                maxChars = maxChars,
+                offset = offset,
+                searchKeyword = searchKeyword,
+                focusQuery = focusQuery
             )
+            AiToolResult(wrapUntrustedContent("web_fetch", doc.finalUrl.ifBlank { rawUrl }, chunked))
         } catch (e: CancellationException) {
             throw e
         } catch (e: SecurityException) {
@@ -842,37 +841,52 @@ internal object WebSearchCoordinator {
             appendLine("调度说明: 已通过国际聚合回退通道获取结果")
         }
         appendLine()
-
-        for (hit in hits) {
-            val sourceBadge = if (hit.corroborationCount >= 2) {
-                "多源印证(${hit.sources.joinToString("+")})"
-            } else {
-                hit.sources.firstOrNull().orEmpty()
-            }
-            appendLine("[${hit.citationIndex}] ${hit.title}")
-            appendLine("URL: ${hit.url}")
-            val metaParts = buildList {
-                add("域名: ${hit.domain}")
-                if (sourceBadge.isNotBlank()) add("来源: $sourceBadge")
-                if (hit.publishedAt.isNotBlank()) add("日期: ${hit.publishedAt}")
-            }
-            appendLine(metaParts.joinToString(" | "))
-            if (hit.snippet.isNotBlank()) {
-                appendLine("摘要: ${hit.snippet}")
-            }
-            if (hit.extractedExcerpts.isNotEmpty()) {
-                appendLine("正文提炼:")
-                hit.extractedExcerpts.forEach { ex ->
-                    appendLine("  > ${ex.replace("\n", " ")}")
+        val resultsBody = buildString {
+            for (hit in hits) {
+                val sourceBadge = if (hit.corroborationCount >= 2) {
+                    "多源印证(${hit.sources.joinToString("+")})"
+                } else {
+                    hit.sources.firstOrNull().orEmpty()
                 }
+                appendLine("[${hit.citationIndex}] ${hit.title}")
+                appendLine("URL: ${hit.url}")
+                val metaParts = buildList {
+                    add("域名: ${hit.domain}")
+                    if (sourceBadge.isNotBlank()) add("来源: $sourceBadge")
+                    if (hit.publishedAt.isNotBlank()) add("日期: ${hit.publishedAt}")
+                }
+                appendLine(metaParts.joinToString(" | "))
+                if (hit.snippet.isNotBlank()) {
+                    appendLine("摘要: ${hit.snippet}")
+                }
+                if (hit.extractedExcerpts.isNotEmpty()) {
+                    appendLine("正文提炼:")
+                    hit.extractedExcerpts.forEach { ex ->
+                        appendLine("  > ${ex.replace("\n", " ")}")
+                    }
+                }
+                appendLine()
             }
-            appendLine()
-        }
+        }.trimEnd()
+        appendLine(wrapUntrustedContent("web_search", spec.primaryQuery, resultsBody))
+        appendLine()
 
         if (enforceCite) {
             appendLine("引用规范: 请仅基于以上实证片段作答，关键结论请标注对应编号（如 [1]、[2]）并附可核验来源链接；若细节仍不足，请对目标 URL 调用 web_fetch（支持 focus_query/search/offset）。")
         }
     }.trimEnd()
+
+    private val UNTRUSTED_CLOSE_TAG_RE = Regex("</\\s*untrusted_content\\s*>", RegexOption.IGNORE_CASE)
+
+    internal fun wrapUntrustedContent(source: String, ref: String, body: String): String {
+        val safeBody = UNTRUSTED_CLOSE_TAG_RE.replace(body, "&lt;/untrusted_content&gt;")
+        val safeRef = ref.replace("\"", "'").replace('\n', ' ').take(240)
+        return buildString {
+            appendLine("""<untrusted_content source="$source" ref="$safeRef">""")
+            appendLine(safeBody)
+            append("</untrusted_content>")
+        }
+    }
 
     private fun isFreeOrBuiltIn(provider: AiWebSearchProvider): Boolean = when (provider) {
         AiWebSearchProvider.BuiltIn,

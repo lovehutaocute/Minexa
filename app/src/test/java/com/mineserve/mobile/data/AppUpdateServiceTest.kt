@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -324,5 +325,44 @@ class AppUpdateServiceTest {
 
         assertNotNull(result)
         assertEquals("1.6.0", result!!.tag)
+    }
+
+    @Test
+    fun signaturesMatchTightensMultiSignerWhilePreservingV3Rotation() {
+        val installedSingle = AppUpdateService.SignatureSet(setOf("certA"), hasMultipleSigners = false)
+        assertTrue(
+            AppUpdateService.signaturesMatch(
+                installedSingle,
+                AppUpdateService.SignatureSet(setOf("certA"), hasMultipleSigners = false)
+            )
+        )
+        // v3 合法密钥轮转：单签名谱系包含旧证书 + 新证书
+        assertTrue(
+            AppUpdateService.signaturesMatch(
+                installedSingle,
+                AppUpdateService.SignatureSet(setOf("certA", "certB"), hasMultipleSigners = false)
+            )
+        )
+        // 多签名包混入额外证书：必须拒绝
+        assertFalse(
+            AppUpdateService.signaturesMatch(
+                installedSingle,
+                AppUpdateService.SignatureSet(setOf("certA", "certEvil"), hasMultipleSigners = true)
+            )
+        )
+        // 已安装包为多签名时，候选包只匹配其中一张证书：必须拒绝
+        val installedMulti = AppUpdateService.SignatureSet(setOf("certA", "certB"), hasMultipleSigners = true)
+        assertFalse(
+            AppUpdateService.signaturesMatch(
+                installedMulti,
+                AppUpdateService.SignatureSet(setOf("certA"), hasMultipleSigners = false)
+            )
+        )
+        assertTrue(
+            AppUpdateService.signaturesMatch(
+                installedMulti,
+                AppUpdateService.SignatureSet(setOf("certA", "certB"), hasMultipleSigners = true)
+            )
+        )
     }
 }

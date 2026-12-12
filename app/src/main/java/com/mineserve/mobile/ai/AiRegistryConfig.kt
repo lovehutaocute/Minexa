@@ -22,6 +22,16 @@ object AiRegistryConfig {
     private const val MANIFEST_PATH = "$DEFAULT_REGISTRY_BRANCH/$DEFAULT_REGISTRY_DIR/manifest.json"
 
     /**
+     * 校验远端组件/清单下载链接：强制 HTTPS 且具备有效主机名，严禁明文 HTTP 防止 DEX 中间人篡改。
+     */
+    fun isSecureHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    }
+
+    /**
      * 构造 `manifest.json` 的多源下载地址列表（自定义清单地址优先；否则按用户下载镜像偏好 + jsDelivr + GitHub 直连回退）。
      */
     fun manifestSources(
@@ -30,6 +40,9 @@ object AiRegistryConfig {
     ): List<DownloadSource> {
         val custom = customManifestUrl.trim()
         if (custom.isNotEmpty()) {
+            require(isSecureHttpsUrl(custom)) {
+                "自定义 AI 清单地址必须使用有效的 HTTPS 链接（已拦截明文 HTTP，防止动态运行时被中间人篡改）"
+            }
             return listOf(DownloadSource("自定义 AI 清单源", custom))
         }
         val rawGithub = "https://raw.githubusercontent.com/$DEFAULT_REGISTRY_REPO/$MANIFEST_PATH"
@@ -53,7 +66,7 @@ object AiRegistryConfig {
         rawUrls: List<String>,
         preferredMirror: DownloadMirror
     ): List<DownloadSource> {
-        val cleaned = rawUrls.map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }
+        val cleaned = rawUrls.map { it.trim() }.filter { isSecureHttpsUrl(it) }
         val result = mutableListOf<DownloadSource>()
         val seen = LinkedHashSet<String>()
 
@@ -133,6 +146,7 @@ data class AiInstalledMeta(
     val runtimeVersionCode: Int = 0,
     val runtimeAbiVersion: Int = 0,
     val runtimeSha256: String = "",
+    val runtimeDexFileName: String = "",
     val toolPackVersion: String = "",
     val toolPackSha256: String = "",
     val installedAtMs: Long = 0L,

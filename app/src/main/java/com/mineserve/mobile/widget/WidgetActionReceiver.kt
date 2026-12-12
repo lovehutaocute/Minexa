@@ -88,7 +88,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
             val app = com.mineserve.mobile.McApplication.get(context)
             val repository = app.repository
             val config = repository.configFlow.first()
-            val controller = com.mineserve.mobile.server.McServerController(app.termuxRuntime, repository)
+            val controller = app.serverController
             if (action == com.mineserve.mobile.data.ScheduleManager.ACTION_START_SERVER) {
                 try {
                     // start 本身是 suspend：直接挂起调用即可，不要再套 runBlocking

@@ -98,8 +98,8 @@ class McpServerManager(
     private val repo: ServerRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // 以下组件只在启用 MCP 并收到工具调用时才需要，改为惰性构造避免拖慢冷启动主线程
-    private val controller by lazy { McServerController(app.termuxRuntime, repo) }
+    // 复用进程级单例 McServerController，保证生命周期与崩溃退避状态全局一致
+    private val controller by lazy { app.serverController }
     private val pluginManager by lazy { PluginManager(app.termuxRuntime, app) }
 
     /** 长任务注册表：安装运行时、下载核心、还原快照等异步任务都在这里排队执行 */

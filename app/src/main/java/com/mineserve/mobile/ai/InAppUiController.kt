@@ -193,7 +193,18 @@ class InAppUiController {
         return AiToolResult("已导航到：$target（当前页面：${currentScreenSummary()}）。可继续调用 ui_inspect_screen 查看该页组件。")
     }
 
+    private fun blockIfSensitiveSecurityScreen(actionName: String): AiToolResult? {
+        val route = navBridge?.currentRouteSummary().orEmpty()
+        if (!isSensitiveSecurityScreen(route)) return null
+        return AiToolResult(
+            "安全拦截：当前处于安全敏感配置页（$route），禁止通过 $actionName 修改密钥、MCP、FTP 或 AI 安全档位。" +
+                "请引导用户手动操作该页面，或改用受权限网关管控的后端工具。",
+            isError = true
+        )
+    }
+
     private suspend fun handleClick(args: JsonObject): AiToolResult {
+        blockIfSensitiveSecurityScreen("ui_click")?.let { return it }
         val nodeId = (args["node_id"] as? JsonPrimitive)?.intOrNull
         val text = (args["text"] as? JsonPrimitive)?.content?.trim().orEmpty()
         val longClick = (args["long_click"] as? JsonPrimitive)?.booleanOrNull ?: false
@@ -241,6 +252,7 @@ class InAppUiController {
     }
 
     private suspend fun handleInputText(args: JsonObject): AiToolResult {
+        blockIfSensitiveSecurityScreen("ui_input_text")?.let { return it }
         val nodeId = (args["node_id"] as? JsonPrimitive)?.intOrNull
         val labelHint = (args["label"] as? JsonPrimitive)?.content?.trim().orEmpty()
         val text = (args["text"] as? JsonPrimitive)?.content ?: ""
@@ -314,6 +326,7 @@ class InAppUiController {
     }
 
     private suspend fun handleSetValue(args: JsonObject): AiToolResult {
+        blockIfSensitiveSecurityScreen("ui_set_value")?.let { return it }
         val nodeId = (args["node_id"] as? JsonPrimitive)?.intOrNull
         val labelHint = (args["label"] as? JsonPrimitive)?.content?.trim().orEmpty()
         val actionType = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase(Locale.ROOT) ?: "progress"
@@ -648,6 +661,15 @@ class InAppUiController {
         fun isDestructiveUiLabel(label: String): Boolean {
             val lower = label.lowercase(Locale.ROOT)
             return DESTRUCTIVE_KEYWORDS.any { lower.contains(it) }
+        }
+
+        fun isSensitiveSecurityScreen(routeSummary: String): Boolean {
+            val trimmed = routeSummary.trim()
+            if (trimmed.isEmpty()) return false
+            return trimmed.startsWith("一级 Tab: Settings") ||
+                trimmed.startsWith("二级页: Mcp") ||
+                trimmed.startsWith("二级页: Ftp") ||
+                trimmed.startsWith("二级页: AiAgent")
         }
     }
 }

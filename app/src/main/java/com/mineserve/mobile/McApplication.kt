@@ -59,6 +59,14 @@ class McApplication : Application(), Configuration.Provider {
         private set
 
     /**
+     * 应用级 MC 服务端控制器（进程内全局单例，统一持有生命周期编排、崩溃退避计数、
+     * 自动重启任务与最近启动失败记录，避免 UI/桌面组件/MCP/定时任务状态割裂）。
+     */
+    val serverController: com.mineserve.mobile.server.McServerController by lazy {
+        com.mineserve.mobile.server.McServerController(termuxRuntime, repository)
+    }
+
+    /**
      * 主题包仓库（`.mctheme` 的安装、切换、导入导出）。
      *
      * 放在 Application 而不是某个页面的 ViewModel：主题是全局状态，

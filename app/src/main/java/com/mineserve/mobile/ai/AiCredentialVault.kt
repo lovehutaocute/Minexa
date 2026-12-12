@@ -14,7 +14,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * AI 密钥安全存储库（Android Keystore AES-256-GCM 硬件级加密）。
@@ -84,7 +83,7 @@ class AiCredentialVault(
         val raw = getSecret(keyId)
         if (raw.isEmpty()) return ""
         return when {
-            raw.length <= 8 -> "••••••••"
+            raw.length < 16 -> "••••••••"
             else -> raw.take(4) + "••••••" + raw.takeLast(4)
         }
     }
@@ -131,13 +130,10 @@ class AiCredentialVault(
     }
 
     /**
-     * 真机走 AndroidKeyStore 硬件保护 AES-256-GCM 密钥；
-     * 单元测试（JVM/Robolectric）无 AndroidKeyStore Provider 时安全回退到进程内内存密钥。
+     * 真机走 AndroidKeyStore 硬件保护 AES-256-GCM 密钥（fail-closed：不可用时拒绝写入并抛出明确异常，
+     * 严禁静默降级为弱密钥或硬编码密钥）；单元测试请通过构造器显式注入 [KeyProvider]。
      */
     private class AndroidKeystoreKeyProvider : KeyProvider {
-        @Volatile
-        private var fallbackKey: SecretKey? = null
-
         override fun getOrCreateKey(): SecretKey {
             return runCatching {
                 val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -154,11 +150,12 @@ class AiCredentialVault(
                         .build()
                 )
                 gen.generateKey()
-            }.getOrElse {
-                fallbackKey ?: synchronized(this) {
-                    fallbackKey ?: SecretKeySpec(ByteArray(32) { i -> (i * 7 + 13).toByte() }, "AES")
-                        .also { fallbackKey = it }
-                }
+            }.getOrElse { e ->
+                runCatching { Log.e(TAG, "AndroidKeyStore unavailable; refusing insecure fallback", e) }
+                throw IllegalStateException(
+                    "设备密钥库（AndroidKeyStore）不可用，无法安全加密或读取密钥，请重试或重启设备",
+                    e
+                )
             }
         }
     }

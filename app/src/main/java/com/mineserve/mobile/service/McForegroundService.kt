@@ -870,7 +870,7 @@ class McForegroundService : Service() {
                 if (!latestConfig.standbyAutoWakeEnabled) return@launch
                 if (termux.isMcRunning() || termux.isStartupPending()) return@launch
                 Log.i(TAG, "Standby auto-wake triggered for ${target.serverName} (${target.port})")
-                val controller = McServerController(app.termuxRuntime, repo)
+                val controller = app.serverController
                 controller.start(latestConfig, userInitiated = false)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
