@@ -1,14 +1,20 @@
 package com.mineserve.mobile.data
 
+import java.io.EOFException
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -24,82 +30,350 @@ data class AppRelease(val tag: String, val notes: String, val apkUrls: List<Stri
  */
 @Serializable internal data class ReleaseDto(
     val tag_name: String = "",
+    val html_url: String = "",
     val body: String? = null,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
     val assets: List<AssetDto> = emptyList()
 )
 @Serializable internal data class AssetDto(val name: String = "", val browser_download_url: String = "")
 
+/**
+ * 可取消的阻塞 HTTP 请求句柄。
+ *
+ * 解决原先 `coroutineScope` + `HttpURLConnection` 的关键缺陷：
+ * 取消协程并不会打断阻塞中的 `connect()` / `readText()`，导致即便最快端点 200ms 返回，
+ * `coroutineScope` 仍会死等被墙/挂起的慢端点直到 6~14 秒超时才真正返回。
+ */
+internal class ActiveHttpCall {
+    private val cancelled = AtomicBoolean(false)
+    private val currentConnection = AtomicReference<HttpURLConnection?>(null)
+
+    val isCancelled: Boolean get() = cancelled.get()
+
+    fun attach(connection: HttpURLConnection) {
+        currentConnection.set(connection)
+        if (cancelled.get()) {
+            disconnectAsync(connection)
+        }
+    }
+
+    fun detach(connection: HttpURLConnection) {
+        currentConnection.compareAndSet(connection, null)
+    }
+
+    fun cancel() {
+        if (cancelled.compareAndSet(false, true)) {
+            val conn = currentConnection.getAndSet(null)
+            if (conn != null) {
+                disconnectAsync(conn)
+            }
+        }
+    }
+
+    private companion object {
+        private val disconnectExecutor = Executors.newCachedThreadPool { r ->
+            Thread(r, "app-update-disconnect").apply { isDaemon = true }
+        }
+
+        private fun disconnectAsync(connection: HttpURLConnection) {
+            disconnectExecutor.execute { runCatching { connection.disconnect() } }
+        }
+    }
+}
+
+internal class ReleaseMissingAssetException(val tag: String) :
+    IllegalStateException("release $tag has no ARM64 APK")
+
+internal data class ReleaseSource(
+    val name: String,
+    /** 是否为权威直连源（不受第三方代理缓存延迟影响）。 */
+    val authoritative: Boolean,
+    /** 是否携带完整 Release 元信息（精确资产列表 + 原始 Markdown 更新日志）。 */
+    val richMetadata: Boolean,
+    val fetch: (ActiveHttpCall) -> AppRelease?
+)
+
 object AppUpdateService {
-    private const val API = "https://api.github.com/repos/lovehutaocute/MineServe-Mobile/releases/latest"
-    const val PROJECT_URL = "https://github.com/lovehutaocute/MineServe-Mobile"
-    private const val APK_NAME = "MineServeMobile-arm64-v8a-release.apk"
+    private const val REPO = "lovehutaocute/Minexa"
+    private const val API = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val ATOM_FEED = "https://github.com/$REPO/releases.atom"
+    const val PROJECT_URL = "https://github.com/$REPO"
+    private const val PRIMARY_APK_NAME = "Minexa-arm64-v8a-release.apk"
+    private const val LEGACY_APK_NAME = "MineServeMobile-arm64-v8a-release.apk"
+    private const val USER_AGENT = "Minexa-Android"
+
+    private const val CONNECT_TIMEOUT_MS = 4_500
+    private const val READ_TIMEOUT_MS = 6_000
+    internal const val DEFAULT_OVERALL_TIMEOUT_MS = 10_000L
+    internal const val DEFAULT_FRESHNESS_GRACE_MS = 2_000L
+    internal const val DEFAULT_RICH_UPGRADE_GRACE_MS = 700L
+
+    private val raceExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "app-update-probe").apply { isDaemon = true }
+    }
+
     // coerceInputValues：把上游写成 null 的字段归一到默认值，避免个别字段为 null 就整包解析失败。
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
     }
 
-    suspend fun latest(currentVersion: String): AppRelease? = withContext(Dispatchers.IO) {
-        val release = fetchRelease()
-        val tag = release.tag_name.trim().removePrefix("v")
-        val apk = release.assets.firstOrNull { it.name == APK_NAME }
-            ?: release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-            ?: throw IllegalStateException("release has no ARM64 APK")
-        if (compare(tag, currentVersion) <= 0) null
-        else AppRelease(tag, release.body?.trim().orEmpty(), downloadUrls(apk.browser_download_url), "$PROJECT_URL/releases/tag/$tag")
-    }
+    private val entryRegex = Regex("<entry\\b[^>]*>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val tagLinkRegex = Regex("""releases/tag/([^"'/?#<>\s]+)""")
+    private val idTagRegex = Regex("""<id>[^<]*/Repository/\d+/([^<]+)</id>""", RegexOption.IGNORE_CASE)
+    private val contentRegex = Regex("<content\\b[^>]*>(.*?)</content>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val prereleaseTokenRegex = Regex("""(?i)(?:^|[-_.])(alpha|beta|rc|pre|preview|dev|snapshot)(?:[-_.\d]|$)""")
+
+    suspend fun latest(currentVersion: String): AppRelease? =
+        latestFromSources(currentVersion = currentVersion, sources = defaultReleaseSources())
 
     /**
-     * 并发请求所有候选端点，取**第一个完整可用**的结果。
+     * 多源并发竞速 + 新鲜度感知的版本检测核心。
      *
-     * 原来是串行 for：先打镜像、抛异常再打直连。镜像一旦"连得上但不响应"，
-     * 就得先等满 connectTimeout（12s）才轮到下一个，用户看到的就是转圈十几秒。
-     * 现在两个端点同时发，总耗时约等于最快的那条链路。
-     *
-     * 判定标准一条没松：HTTP 2xx + JSON 可解析 + 字段齐全才算成功（[request] 内部完成），
-     * 任一端点失败只是被记下来，不影响其它端点；全部失败时仍抛最后一次错误，
-     * 调用方的失败提示与重试路径不变。
+     * 解决三类线上问题：
+     * 1. **提示显示延迟**：采用独立守护线程池 + [ActiveHttpCall] 主动断连，最快有效源返回后
+     *    立即交付结果，不再因 `coroutineScope` 等待慢/被墙端点超时而白等 6~14 秒。
+     * 2. **检测不稳定**：同时覆盖 GitHub API（直连 + 代理）与 Releases Atom 订阅源（直连 + 多个
+     *    GitHub 代理，不受 `api.github.com` 每小时 60 次限流影响），且直连遇到偶发 SSL EOF 时
+     *    自动做一次 150ms 快速重试。
+     * 3. **偶尔无法检测到更新**：
+     *    - 端点内严格校验 `tag_name` 与 APK 资产，代理返回 200 错误页/残缺 JSON 不会误判为成功；
+     *    - 若代理缓存返回旧版本（`<= currentVersion`），不会立刻放弃，而是给权威直连源与其他代理
+     *      留出短新鲜度窗口（[freshnessGraceMs]），避免陈旧 CDN 缓存掩盖刚发布的新版本；
+     *    - 若 Atom 源先发现新版本，给 API 源留出极短窗口（[richUpgradeGraceMs]）补全原始更新日志与
+     *      精确资产地址，超时则直接交付 Atom 结果。
      */
-    private suspend fun fetchRelease(): ReleaseDto = coroutineScope {
-        val outcomes = Channel<Result<ReleaseDto>>(Channel.UNLIMITED)
-        val jobs = apiUrls().map { api ->
-            launch { outcomes.send(runCatching { request(api) }) }
+    internal suspend fun latestFromSources(
+        currentVersion: String,
+        sources: List<ReleaseSource>,
+        overallTimeoutMs: Long = DEFAULT_OVERALL_TIMEOUT_MS,
+        freshnessGraceMs: Long = DEFAULT_FRESHNESS_GRACE_MS,
+        richUpgradeGraceMs: Long = DEFAULT_RICH_UPGRADE_GRACE_MS
+    ): AppRelease? = withContext(Dispatchers.IO) {
+        if (sources.isEmpty()) throw IllegalStateException("no update sources configured")
+
+        data class SourceOutcome(val source: ReleaseSource, val result: Result<AppRelease>)
+
+        val outcomes = Channel<SourceOutcome>(Channel.UNLIMITED)
+        val calls = sources.map { ActiveHttpCall() }
+
+        sources.forEachIndexed { index, source ->
+            val call = calls[index]
+            raceExecutor.execute {
+                val outcome = if (call.isCancelled) {
+                    SourceOutcome(source, Result.failure(CancellationException("cancelled")))
+                } else {
+                    val result = runCatching {
+                        val release = source.fetch(call)
+                            ?: throw IllegalStateException("${source.name}: invalid or empty release")
+                        if (!isValidVersionTag(release.tag) || release.apkUrls.isEmpty()) {
+                            throw IllegalStateException("${source.name}: incomplete release metadata")
+                        }
+                        release
+                    }
+                    SourceOutcome(source, result)
+                }
+                outcomes.trySend(outcome)
+            }
         }
+
+        val startedAtNs = System.nanoTime()
+        val overallDeadlineNs = startedAtNs + overallTimeoutMs.coerceAtLeast(100L) * 1_000_000L
+        var remaining = sources.size
+        var remainingRich = sources.count { it.richMetadata }
+        var remainingAuthoritative = sources.count { it.authoritative }
+        var bestNewer: Pair<AppRelease, ReleaseSource>? = null
+        var richUpgradeDeadlineNs: Long? = null
+        var anyUpToDate = false
+        var freshnessDeadlineNs: Long? = null
         var lastError: Throwable? = null
+        val missingAssetTags = mutableSetOf<String>()
+        val nonAuthMissingAssetTags = mutableSetOf<String>()
+
         try {
-            repeat(jobs.size) {
-                outcomes.receive().fold(
-                    onSuccess = { dto ->
-                        jobs.forEach { it.cancel() }
-                        return@coroutineScope dto
+            while (remaining > 0) {
+                val nowNs = System.nanoTime()
+                val currentBest = bestNewer
+                val deadlineNs = when {
+                    currentBest != null && currentBest.second.richMetadata -> break
+                    currentBest != null -> {
+                        if (remainingRich <= 0) break
+                        minOf(overallDeadlineNs, richUpgradeDeadlineNs ?: nowNs)
+                    }
+                    anyUpToDate -> {
+                        val fDeadline = freshnessDeadlineNs ?: overallDeadlineNs
+                        if (remainingAuthoritative <= 0 && nowNs >= fDeadline) break
+                        minOf(overallDeadlineNs, fDeadline)
+                    }
+                    else -> overallDeadlineNs
+                }
+                val waitMs = (deadlineNs - nowNs) / 1_000_000L
+                if (waitMs <= 0L) break
+
+                val received = withTimeoutOrNull(waitMs) { outcomes.receive() } ?: break
+                remaining--
+                if (received.source.richMetadata) remainingRich--
+                if (received.source.authoritative) remainingAuthoritative--
+
+                received.result.fold(
+                    onSuccess = { release ->
+                        if (!received.source.richMetadata &&
+                            (release.tag in missingAssetTags ||
+                                (remainingAuthoritative <= 0 && release.tag in nonAuthMissingAssetTags))
+                        ) {
+                            return@fold
+                        }
+                        if (compare(release.tag, currentVersion) > 0) {
+                            val existing = bestNewer
+                            val shouldReplace = existing == null ||
+                                compare(release.tag, existing.first.tag) > 0 ||
+                                (compare(release.tag, existing.first.tag) == 0 &&
+                                    received.source.richMetadata && !existing.second.richMetadata)
+                            if (shouldReplace) {
+                                bestNewer = release to received.source
+                            }
+                            if (bestNewer!!.second.richMetadata) {
+                                return@withContext bestNewer!!.first
+                            }
+                            if (richUpgradeDeadlineNs == null && remainingRich > 0) {
+                                richUpgradeDeadlineNs = System.nanoTime() + richUpgradeGraceMs.coerceAtLeast(0L) * 1_000_000L
+                            }
+                        } else {
+                            anyUpToDate = true
+                            if (received.source.authoritative && bestNewer == null) {
+                                return@withContext null
+                            }
+                            if (freshnessDeadlineNs == null) {
+                                freshnessDeadlineNs = System.nanoTime() + freshnessGraceMs.coerceAtLeast(0L) * 1_000_000L
+                            }
+                        }
                     },
-                    onFailure = { lastError = it }
+                    onFailure = { error ->
+                        if (error is ReleaseMissingAssetException) {
+                            if (received.source.authoritative) {
+                                missingAssetTags += error.tag
+                            } else {
+                                nonAuthMissingAssetTags += error.tag
+                            }
+                            val current = bestNewer
+                            if (current != null && !current.second.richMetadata &&
+                                (current.first.tag in missingAssetTags ||
+                                    (remainingAuthoritative <= 0 && current.first.tag in nonAuthMissingAssetTags))
+                            ) {
+                                bestNewer = null
+                                richUpgradeDeadlineNs = null
+                            }
+                        }
+                        if (error !is CancellationException) {
+                            lastError = error
+                        }
+                    }
                 )
+            }
+
+            bestNewer?.let { return@withContext it.first }
+            if (anyUpToDate) return@withContext null
+            if (missingAssetTags.isNotEmpty() || nonAuthMissingAssetTags.isNotEmpty()) {
+                return@withContext null
             }
             throw lastError ?: IllegalStateException("update check failed")
         } finally {
+            calls.forEach { it.cancel() }
             outcomes.close()
         }
     }
 
-    /** 单端点请求：连通性、状态码、解析都在这里判完，失败一律抛异常。 */
-    private fun request(api: String): ReleaseDto {
-        val connection = URL(api).openConnection() as HttpURLConnection
+    private fun defaultReleaseSources(): List<ReleaseSource> = listOf(
+        // 1. GitHub API 直连（权威、无第三方缓存、携带精确资产与完整日志；偶发 SSL EOF 自动快重试一次）
+        ReleaseSource(
+            name = "github-api-direct",
+            authoritative = true,
+            richMetadata = true,
+            fetch = { call -> requestApiRelease(API, call, retryTransientEof = true) }
+        ),
+        // 2. GitHub API 代理（直连受阻时的快速 API 通道）
+        ReleaseSource(
+            name = "cdn-gh-proxy-api",
+            authoritative = false,
+            richMetadata = true,
+            fetch = { call -> requestApiRelease("https://cdn.gh-proxy.com/$API", call, retryTransientEof = false) }
+        ),
+        // 3~5. Releases Atom 通道：不走 api.github.com，不受 60 req/h IP 限流影响，常规 GitHub 代理均可透传
+        // 注意：Atom 不含资产清单且直连也可能短暂滞后于 REST API，故均标为 non-authoritative，避免抢先中止权威 API。
+        ReleaseSource(
+            name = "gh-proxy-atom",
+            authoritative = false,
+            richMetadata = false,
+            fetch = { call -> requestAtomRelease("https://gh-proxy.com/$ATOM_FEED", call) }
+        ),
+        ReleaseSource(
+            name = "ghfast-atom",
+            authoritative = false,
+            richMetadata = false,
+            fetch = { call -> requestAtomRelease("https://ghfast.top/$ATOM_FEED", call) }
+        ),
+        ReleaseSource(
+            name = "github-atom-direct",
+            authoritative = false,
+            richMetadata = false,
+            fetch = { call -> requestAtomRelease(ATOM_FEED, call) }
+        )
+    )
+
+    private fun requestApiRelease(url: String, call: ActiveHttpCall, retryTransientEof: Boolean): AppRelease {
+        var attempt = 0
+        while (true) {
+            try {
+                val body = httpGetText(url, accept = "application/vnd.github+json", call = call)
+                val dto = decodeRelease(body)
+                val release = toAppRelease(dto)
+                if (release != null) return release
+                val tag = normalizeVersion(dto.tag_name)
+                if (!dto.draft && !dto.prerelease && isValidVersionTag(tag)) {
+                    throw ReleaseMissingAssetException(tag)
+                }
+                throw IllegalStateException("release metadata invalid or missing ARM64 APK")
+            } catch (e: Exception) {
+                val transient = retryTransientEof && attempt == 0 && !call.isCancelled &&
+                    (e is SSLException || e is EOFException)
+                if (!transient) throw e
+                attempt++
+                runCatching { Thread.sleep(150L) }
+                if (call.isCancelled) throw CancellationException("cancelled")
+            }
+        }
+    }
+
+    private fun requestAtomRelease(url: String, call: ActiveHttpCall): AppRelease {
+        val xml = httpGetText(url, accept = "application/atom+xml, application/xml, text/xml", call = call)
+        return decodeAtomRelease(xml)
+            ?: throw IllegalStateException("atom feed has no valid stable release")
+    }
+
+    private fun httpGetText(url: String, accept: String, call: ActiveHttpCall): String {
+        if (call.isCancelled) throw CancellationException("cancelled")
+        val connection = URL(url).openConnection() as HttpURLConnection
         Tls13Compat.configure(connection)
+        call.attach(connection)
         try {
             connection.requestMethod = "GET"
-            // 两个端点并发后单次超时不用再留那么宽：慢的那条会被快的直接取代，
-            // 而两条都慢时 6s+8s 也远好过串行的 24s。JSON 体积很小，8s 读超时足够。
-            connection.connectTimeout = 6_000
-            connection.readTimeout = 8_000
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "MineServeMobile")
-            if (connection.responseCode !in 200..299) {
-                throw IllegalStateException("update check failed: HTTP ${connection.responseCode}")
+            connection.instanceFollowRedirects = true
+            connection.useCaches = false
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.setRequestProperty("Accept", accept)
+            connection.setRequestProperty("User-Agent", USER_AGENT)
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            connection.setRequestProperty("Pragma", "no-cache")
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("update check failed: HTTP $code")
             }
-            return decodeRelease(connection.inputStream.bufferedReader().use { it.readText() })
+            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
-            connection.disconnect()
+            call.detach(connection)
+            runCatching { connection.disconnect() }
         }
     }
 
@@ -113,9 +387,10 @@ object AppUpdateService {
             Tls13Compat.configure(connection)
             try {
                 connection.instanceFollowRedirects = true
+                connection.useCaches = false
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 30_000
-                connection.setRequestProperty("User-Agent", "MineServeMobile")
+                connection.setRequestProperty("User-Agent", USER_AGENT)
                 if (connection.responseCode !in 200..299) throw IllegalStateException("HTTP ${connection.responseCode}")
                 val total = connection.contentLengthLong
                 connection.inputStream.use { input ->
@@ -149,17 +424,85 @@ object AppUpdateService {
     /** 解析 GitHub Release 响应。独立出来便于单测覆盖 `null` 字段等边界。 */
     internal fun decodeRelease(raw: String): ReleaseDto = json.decodeFromString(raw)
 
+    /** 将 [ReleaseDto] 校验并转换为 [AppRelease]；草稿、预发布、无合法版本号或无 APK 资产返回 null。 */
+    internal fun toAppRelease(dto: ReleaseDto): AppRelease? {
+        if (dto.draft || dto.prerelease) return null
+        val rawTag = dto.tag_name.trim()
+        val tag = normalizeVersion(rawTag)
+        if (!isValidVersionTag(tag)) return null
+        val apk = dto.assets.firstOrNull { it.name.equals(PRIMARY_APK_NAME, ignoreCase = true) }
+            ?: dto.assets.firstOrNull { it.name.equals(LEGACY_APK_NAME, ignoreCase = true) }
+            ?: dto.assets.firstOrNull {
+                it.name.contains("arm64", ignoreCase = true) && it.name.endsWith(".apk", ignoreCase = true)
+            }
+            ?: dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+            ?: return null
+        val downloadUrl = apk.browser_download_url.trim()
+        if (downloadUrl.isBlank()) return null
+        val releaseUrl = dto.html_url.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: "$PROJECT_URL/releases/tag/$rawTag"
+        return AppRelease(
+            tag = tag,
+            notes = dto.body?.trim().orEmpty(),
+            apkUrls = downloadUrls(downloadUrl),
+            releaseUrl = releaseUrl
+        )
+    }
+
     /**
-     * GitHub API 候选地址。
+     * 解析 GitHub `releases.atom` 订阅源，选出版本号最高的稳定版。
      *
-     * 只有 `cdn.gh-proxy.com` 实测能代理 `api.github.com`：`ghfast.top`、`gh-proxy.com`、
-     * `ghproxy.net` 对 api 请求一律返回 403，`gh.api.99988866.xyz` 已失效。直连兜底
-     * （GitHub API 比 Release 资产更容易直连成功）。
+     * Atom 源走 `github.com` 静态路由而非 `api.github.com`，不受匿名 API 60次/小时限流限制，
+     * 且可通过普通 GitHub 加速代理访问，在 `api.github.com` 限流或直连不可达时提供高可用兜底。
      */
-    private fun apiUrls() = listOf(
-        "https://cdn.gh-proxy.com/$API",
-        API
-    )
+    internal fun decodeAtomRelease(xml: String): AppRelease? {
+        if (xml.isBlank() || !xml.contains("<entry", ignoreCase = true)) return null
+        var best: AppRelease? = null
+        for (match in entryRegex.findAll(xml)) {
+            val block = match.groupValues[1]
+            val rawEncodedTag = tagLinkRegex.find(block)?.groupValues?.getOrNull(1)
+                ?: idTagRegex.find(block)?.groupValues?.getOrNull(1)
+                ?: continue
+            val rawTag = runCatching { URLDecoder.decode(rawEncodedTag, "UTF-8") }.getOrDefault(rawEncodedTag).trim()
+            if (rawTag.isBlank() || prereleaseTokenRegex.containsMatchIn(rawTag)) continue
+            val tag = normalizeVersion(rawTag)
+            if (!isValidVersionTag(tag)) continue
+            val notes = contentRegex.find(block)?.groupValues?.getOrNull(1)?.let(::htmlToPlainText).orEmpty()
+            val primaryUrl = "$PROJECT_URL/releases/download/$rawTag/$PRIMARY_APK_NAME"
+            val legacyUrl = "$PROJECT_URL/releases/download/$rawTag/$LEGACY_APK_NAME"
+            val candidate = AppRelease(
+                tag = tag,
+                notes = notes,
+                apkUrls = (downloadUrls(primaryUrl) + downloadUrls(legacyUrl)).distinct(),
+                releaseUrl = "$PROJECT_URL/releases/tag/$rawTag"
+            )
+            if (best == null || compare(candidate.tag, best.tag) > 0) {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private fun htmlToPlainText(raw: String): String {
+        val unescaped = raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+        return unescaped
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</(p|div|li|h[1-6]|tr)>"), "\n")
+            .replace(Regex("(?i)<li\\b[^>]*>"), "• ")
+            .replace(Regex("<[^>]+>"), "")
+            .lines()
+            .map { it.trimEnd() }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
 
     private fun downloadUrls(url: String) = listOf(
         "https://ghfast.top/$url",
@@ -267,19 +610,44 @@ object AppUpdateService {
         ZipFile(file).use { it.getEntry("AndroidManifest.xml") != null }
     }.getOrDefault(false)
 
+    internal fun normalizeVersion(raw: String): String =
+        raw.trim().removePrefix("v").removePrefix("V").trim()
+
+    private fun isValidVersionTag(tag: String): Boolean =
+        tag.isNotBlank() && tag.first().isDigit()
+
     /**
-     * 按数字段比较版本号。
+     * 按数字段比较版本号（同时兼容 `v`/`V` 前缀与预发布后缀）。
      *
-     * 两侧都剥掉 `v` 前缀：此前只剥了 [b]，若调用方忘了归一（例如把原始 tag 直接传进来），
-     * `v1.2.6` 的第一段会解析失败退化成 0，比较结果变成「比当前版本旧」而静默漏掉更新。
+     * 两侧都剥掉 `v`/`V` 前缀并分离 `-prerelease` / `+build`：
+     * - 核心数字段按整数逐段比较（如 `1.2.16 > 1.2.6`）；
+     * - 核心段相同时，正式版高于预发布版（`1.6.0 > 1.6.0-rc1`）。
      */
     internal fun compare(a: String, b: String): Int {
-        val left = a.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
-        val right = b.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
-        repeat(maxOf(left.size, right.size)) { index ->
-            val delta = left.getOrElse(index) { 0 } - right.getOrElse(index) { 0 }
+        val left = parseVersion(a)
+        val right = parseVersion(b)
+        repeat(maxOf(left.numbers.size, right.numbers.size)) { index ->
+            val delta = left.numbers.getOrElse(index) { 0 } - right.numbers.getOrElse(index) { 0 }
             if (delta != 0) return delta
         }
-        return 0
+        return when {
+            left.prerelease == null && right.prerelease == null -> 0
+            left.prerelease == null -> 1
+            right.prerelease == null -> -1
+            else -> left.prerelease.compareTo(right.prerelease, ignoreCase = true)
+        }
+    }
+
+    private data class ParsedVersion(val numbers: List<Int>, val prerelease: String?)
+
+    private fun parseVersion(raw: String): ParsedVersion {
+        val cleaned = normalizeVersion(raw).substringBefore('+')
+        val dashIdx = cleaned.indexOf('-')
+        val core = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
+        val pre = if (dashIdx >= 0) cleaned.substring(dashIdx + 1).ifBlank { null } else null
+        val nums = core.split('.').map { seg ->
+            seg.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+        }
+        return ParsedVersion(nums, pre)
     }
 }

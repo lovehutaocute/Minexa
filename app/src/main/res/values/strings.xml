@@ -1454,7 +1454,28 @@
     <string name="more_mcp">MCP 服务</string>
     <string name="more_mcp_desc">让 AI 助手通过 MCP 协议管理服务器</string>
     <string name="mcp_title">MCP 服务</string>
-    <string name="mcp_intro">内嵌 Model Context Protocol 服务器：局域网内的 AI 助手（Claude、ZCode 等 MCP 客户端）连接后，可查询状态、开关服、切换服务器、发送控制台命令与 Termux 命令、管理修改服务器文件、搜索安装 Modrinth 模组、读取控制台日志。</string>
+    <string name="mcp_intro">内嵌 Model Context Protocol 服务端：AI 助手连接后，可启停与创建服务端、操作控制台与容器 Shell、读写 server.properties 与文件、管理玩家与模组插件、执行 BDS 与区块优化、运行诊断并控制内网穿透与自动化任务。</string>
+    <string name="mcp_subtitle">JSON-RPC 2.0 · %1$d 个工具</string>
+    <string name="mcp_metric_tools">可用工具</string>
+    <string name="mcp_metric_requests">请求次数</string>
+    <string name="mcp_metric_jobs">后台任务</string>
+    <string name="mcp_access_title">访问与安全</string>
+    <string name="mcp_apply">应用</string>
+    <string name="mcp_port_updated">监听端口已更新</string>
+    <string name="mcp_token_regenerated">访问令牌已重新生成</string>
+    <string name="mcp_regen_confirm_title">重新生成访问令牌？</string>
+    <string name="mcp_regen_confirm_body">旧令牌将立即失效，所有已连接的 AI 客户端需要同步更新配置。</string>
+    <string name="mcp_cancel">取消</string>
+    <string name="mcp_tab_json">MCP JSON</string>
+    <string name="mcp_tab_curl">cURL</string>
+    <string name="mcp_tab_skill">SKILL.md</string>
+    <string name="mcp_activity_title">实时活动与后台任务</string>
+    <string name="mcp_activity_clear">清空</string>
+    <string name="mcp_activity_empty">服务就绪后，来自 AI 客户端的工具调用记录与长任务进度会实时显示在这里。</string>
+    <string name="mcp_tools_search_hint">搜索工具名称、用途或参数…</string>
+    <string name="mcp_tools_all">全部</string>
+    <string name="mcp_tools_empty">没有匹配当前筛选条件的工具</string>
+    <string name="mcp_param_required">必填</string>
     <string name="mcp_enable">启用 MCP 服务</string>
     <string name="mcp_enable_desc">通过 HTTP 在局域网开放 MCP 端点，需访问令牌鉴权</string>
     <string name="mcp_status_running">运行中</string>
@@ -3116,4 +3137,7 @@
     <string name="appearance_theme_pack_title">主题包</string>
     <string name="appearance_theme_pack_desc">导入、切换或管理 .mctheme 主题包</string>
     <string name="appearance_theme_pack_active">当前主题包：%1$s</string>
+    <string name="ai_agent_title">AI 智能体</string>
+    <string name="ai_agent_desc">自带 API Key 自主规划并真实操作服务器全功能</string>
+    <string name="ai_agent_entry_desc">打开 AI 智能体</string>
 </resources>

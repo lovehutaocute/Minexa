@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.file.Files
@@ -86,6 +87,69 @@ class McpArgsAndJobsTest {
             }), "packages")
         )
         assertTrue(McpArgs.stringList(obj(), "packages").isEmpty())
+    }
+
+    @Test
+    fun objExtractsJsonObjectAndRejectsPrimitives() {
+        val args = obj(
+            "properties" to obj("motd" to JsonPrimitive("Hi")),
+            "other" to JsonPrimitive("text")
+        )
+        val nested = McpArgs.obj(args, "properties")
+        assertNotNull(nested)
+        assertEquals("Hi", nested!!["motd"]?.jsonPrimitive?.content)
+        assertNull(McpArgs.obj(args, "other"))
+        assertNull(McpArgs.obj(args, "missing"))
+    }
+
+    @Test
+    fun parseConsoleCommandsSupportsSingleBatchAndPreservesCommas() {
+        assertEquals(
+            listOf("list"),
+            McpServerManager.parseConsoleCommands(obj("command" to JsonPrimitive("  list  ")))
+        )
+        assertEquals(
+            listOf(
+                "forceload add 0 0",
+                """tellraw @a {"text":"a,b,c"}""",
+                "execute if block 0 70 0 minecraft:obsidian run say OK"
+            ),
+            McpServerManager.parseConsoleCommands(
+                obj(
+                    "commands" to buildJsonArray {
+                        add(JsonPrimitive("forceload add 0 0"))
+                        add(JsonPrimitive("   "))
+                        add(JsonPrimitive("""tellraw @a {"text":"a,b,c"}"""))
+                        add(JsonNull)
+                        add(JsonPrimitive("execute if block 0 70 0 minecraft:obsidian run say OK"))
+                    }
+                )
+            )
+        )
+        assertTrue(McpServerManager.parseConsoleCommands(obj()).isEmpty())
+        assertTrue(McpServerManager.parseConsoleCommands(null).isEmpty())
+    }
+
+    @Test
+    fun parseTextEditsSupportsSingleAndBatchForms() {
+        val single = McpServerManager.parseTextEdits(
+            obj("old_text" to JsonPrimitive("a=1"), "new_text" to JsonPrimitive(""))
+        )
+        assertEquals(listOf(McpFileUtils.TextEdit("a=1", "")), single)
+
+        val batch = McpServerManager.parseTextEdits(
+            obj(
+                "edits" to buildJsonArray {
+                    add(obj("old_text" to JsonPrimitive("x"), "new_text" to JsonPrimitive("y")))
+                    add(obj("old_text" to JsonPrimitive("p"), "new_text" to JsonPrimitive("q")))
+                }
+            )
+        )
+        assertEquals(
+            listOf(McpFileUtils.TextEdit("x", "y"), McpFileUtils.TextEdit("p", "q")),
+            batch
+        )
+        assertTrue(McpServerManager.parseTextEdits(obj()).isEmpty())
     }
 
     // ── McpJobRegistry ─────────────────────────────────────────
@@ -185,5 +249,14 @@ class McpArgsAndJobsTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun generateTokenProducesDistinct32CharHexTokens() {
+        val t1 = McpServerManager.generateToken()
+        val t2 = McpServerManager.generateToken()
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(t1))
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(t2))
+        assertFalse(t1 == t2)
     }
 }

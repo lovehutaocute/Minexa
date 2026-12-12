@@ -782,7 +782,7 @@ class PluginManager(
         file.delete() || run { termux.execOnce("rm", "-f", file.absolutePath); !file.exists() }
     }
 
-    /** 从 URL 下载安装模组到 mods/ 目录 */
+    /** 从 URL 下载安装模组到 mods/ 目录（先写入 .tmp 并校验 JAR/ZIP 完整性后再原子落盘） */
     suspend fun installModFromUrl(
         url: String,
         targetFileName: String,
@@ -791,17 +791,33 @@ class PluginManager(
     ): File = withContext(Dispatchers.IO) {
         val dir = modsDirOf(dirName).apply { mkdirs() }
         val target = File(dir, ensureJarExtension(sanitizeFileName(targetFileName, "mod.jar")))
+        val tmp = File(dir, "${target.name}.tmp")
         val backup: File? = if (target.exists()) File(dir, "${target.name}.bak") else null
-        if (backup != null) target.renameTo(backup)
+        if (tmp.exists()) tmp.delete()
         try {
-            downloadTo(url, target, onProgress)
-            if (!target.exists() || target.length() < 1024) {
-                throw RuntimeException(context.getString(R.string.s128, target.length()))
+            downloadTo(url, tmp, onProgress)
+            if (!tmp.exists() || tmp.length() < 1024) {
+                throw RuntimeException(context.getString(R.string.s128, tmp.length()))
+            }
+            val validArchive = runCatching {
+                JarFile(tmp).use { it.entries().hasMoreElements() }
+            }.getOrDefault(false)
+            if (!validArchive) {
+                throw RuntimeException("Downloaded mod archive '${target.name}' is corrupted or truncated (invalid ZIP/JAR header).")
+            }
+            if (backup != null) {
+                if (backup.exists()) backup.delete()
+                target.renameTo(backup)
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
             }
             backup?.takeIf { it.exists() }?.delete()
             target
         } catch (e: Exception) {
-            if (backup?.exists() == true) backup.renameTo(target)
+            if (tmp.exists()) tmp.delete()
+            if (backup?.exists() == true && !target.exists()) backup.renameTo(target)
             throw e
         }
     }
@@ -862,7 +878,18 @@ class PluginManager(
         val author: String = "",
         val downloads: Long = 0,
         val icon_url: String = "",
-        val categories: List<String> = emptyList()
+        val categories: List<String> = emptyList(),
+        val server_side: String = "",
+        val client_side: String = ""
+    )
+
+    @Serializable
+    data class ModrinthProjectInfo(
+        val title: String = "",
+        val slug: String = "",
+        val project_type: String = "",
+        val server_side: String = "",
+        val client_side: String = ""
     )
 
     @Serializable
@@ -995,6 +1022,17 @@ class PluginManager(
 
     @Serializable
     private data class ModrinthLoader(val name: String = "")
+
+    /** 查询 Modrinth 项目元信息（用于识别 client_side / server_side 兼容性） */
+    fun fetchModrinthProjectInfo(slug: String): ModrinthProjectInfo? {
+        return try {
+            val encoded = java.net.URLEncoder.encode(slug.trim(), "UTF-8")
+            val body = fetchModrinthText("https://api.modrinth.com/v2/project/$encoded")
+            modrinthJson.decodeFromString<ModrinthProjectInfo>(body)
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     /** 解析 Modrinth 模组在指定 MC 版本+加载器下的最新 release 下载直链 */
     fun resolveModrinthDownload(slug: String, mcVersion: String, loader: String): String? {

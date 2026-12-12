@@ -140,6 +140,9 @@ internal class ModrinthDiscoveryDelegate(
     fun loadPluginModrinthVersions() {
         scope.launch {
             val versions = withContext(Dispatchers.IO) { pluginManager.fetchModrinthGameVersions() }
+            if (_modrinthGameVersions.value.isEmpty() && versions.isNotEmpty()) {
+                _modrinthGameVersions.value = versions
+            }
             if (_pluginModrinthResults.value.isEmpty()) {
                 val serverVer = currentServerVersion()
                 _selectedPluginVersion.value = serverVer.takeIf { it.isNotBlank() && it in versions } ?: versions.firstOrNull().orEmpty()

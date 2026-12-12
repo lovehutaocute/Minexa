@@ -97,6 +97,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MineServeMobile"
         android:largeHeap="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true"
         tools:targetApi="34">
 

@@ -194,7 +194,8 @@ fun DashboardScreen(
     onShowDownloadHelp: () -> Unit = {},
     onShowDiagnostics: () -> Unit,
     onEnvManager: (Int) -> Unit,
-    onOpenPlayers: () -> Unit = {}
+    onOpenPlayers: () -> Unit = {},
+    onOpenAiAgent: () -> Unit = {}
 ) {
     val isBootstrapped by vm.isBootstrapped.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -251,6 +252,43 @@ fun DashboardScreen(
                     title = stringResource(R.string.s340),
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            // AI Agent 快捷入口：无描边、无文字，仅保留放大的图标并置于原位
+                            val aiMgr = remember(context) {
+                                (context.applicationContext as com.mineserve.mobile.McApplication).aiAgentManager
+                            }
+                            val aiBusy by aiMgr.isBusy.collectAsState()
+                            val aiApproval by aiMgr.pendingApproval.collectAsState()
+                            val tickHaptic = rememberTickHaptic()
+                            Box(modifier = Modifier.size(44.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        tickHaptic()
+                                        onOpenAiAgent()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(McShape.Circle)
+                                        .pressScale(pressedScale = 0.92f)
+                                ) {
+                                    Image(
+                                        painter = painterResource(R.drawable.ic_minexa_ai),
+                                        contentDescription = stringResource(R.string.ai_agent_entry_desc),
+                                        modifier = Modifier.size(34.dp),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                }
+                                if (aiBusy || aiApproval != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (aiApproval != null) Coral else Mint)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(2.dp))
                             // 说明书入口：无边框轻量图标键，点击用系统浏览器打开在线说明书站点
                             IconButton(
                                 onClick = { openUrl(context, MANUAL_URL) },

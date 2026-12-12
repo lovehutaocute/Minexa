@@ -4,6 +4,8 @@
 /.idea/
 .DS_Store
 /build
+/ai-agent-api/build/
+/ai-agent-runtime/build/
 /captures
 .externalNativeBuild
 .cxx

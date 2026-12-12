@@ -26,6 +26,9 @@ internal object McpArgs {
 
     fun long(args: JsonObject?, key: String): Long? = string(args, key)?.trim()?.toLongOrNull()
 
+    /** 取对象字段；非 JsonObject 或缺失返回 null */
+    fun obj(args: JsonObject?, key: String): JsonObject? = args?.get(key) as? JsonObject
+
     /**
      * 取布尔。接受 true/false、1/0、yes/no、on/off（不区分大小写）。
      * 无法识别时返回 null —— 刻意不默认成 false：

@@ -1,19 +1,19 @@
 package com.mineserve.mobile.ui.screens
 
-import android.content.res.Configuration
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
-import com.mineserve.mobile.R
-
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,41 +21,50 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Update
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,67 +73,80 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import com.mineserve.mobile.ui.preview.PreviewPane
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import androidx.compose.ui.platform.LocalContext
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mineserve.mobile.R
 import com.mineserve.mobile.data.ServerCore
+import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.server.PluginManager
-import com.mineserve.mobile.ui.HeaderBlock
-import com.mineserve.mobile.ui.EmptyHint
 import com.mineserve.mobile.ui.AnimatedCardVisibility
-import com.mineserve.mobile.ui.McCard
-import com.mineserve.mobile.ui.pageSurface
+import com.mineserve.mobile.ui.CardHeaderRow
+import com.mineserve.mobile.ui.EmptyHint
+import com.mineserve.mobile.ui.IconBadge
+import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.SegmentedTabs
 import com.mineserve.mobile.ui.SmoothProgressBar
-import com.mineserve.mobile.ui.McSwitch
+import com.mineserve.mobile.ui.StatusDotPill
+import com.mineserve.mobile.ui.SubPageTopHeader
+import com.mineserve.mobile.ui.TonalSurfaceCard
+import com.mineserve.mobile.ui.components.AppDialog
+import com.mineserve.mobile.ui.components.skinButtonColors
+import com.mineserve.mobile.ui.components.skinContainerColor
+import com.mineserve.mobile.ui.components.skinTileOverlay
+import com.mineserve.mobile.ui.pageSurface
+import com.mineserve.mobile.ui.preview.PreviewPane
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
 import com.mineserve.mobile.ui.theme.FieldGray
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
+import com.mineserve.mobile.ui.theme.Ink
+import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.pressScale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import com.mineserve.mobile.data.skin.SkinTileSlots
-import com.mineserve.mobile.ui.components.skinTileOverlay
-import com.mineserve.mobile.ui.components.skinButtonColors
-import com.mineserve.mobile.ui.components.skinContainerColor
-import com.mineserve.mobile.ui.components.AppDialog
+import kotlinx.coroutines.withContext
 
 private enum class PluginTab(val labelRes: Int) { Installed(R.string.s735), Upload(R.string.s736) }
 
@@ -140,7 +162,7 @@ private enum class ResourceType(val labelRes: Int) {
     DataPack(R.string.jv_datapacks_title),
     ResourcePack(R.string.jv_rp_title);
 
-    /** 只有插件/模组才有"已安装 / 本地上传"这层。 */
+    /** 只有插件/模组才有"已安装 / 本地上传"与热重载这层。 */
     val hasSubTabs: Boolean get() = this == Plugin || this == Mod
 }
 
@@ -174,19 +196,18 @@ private val pluginSites = listOf(
         "https://www.curseforge.com/minecraft/bukkit-plugins"
     )
 )
-private enum class InstalledFilter(val labelRes: Int) { All(R.string.s747), Enabled(R.string.s748), Disabled(R.string.s749), Local(R.string.s127) }
+
+private enum class InstalledFilter(val labelRes: Int) {
+    All(R.string.s747),
+    Enabled(R.string.s748),
+    Disabled(R.string.s749),
+    Local(R.string.s127)
+}
 
 /**
- * 插件管理页（重构完善版）
- *
- * 完善功能：
- *  - P0-1 plugin.yml 元信息解析（真实名称/版本/作者/依赖）
- *  - P0-2 GitHub API 更新检测（5 分钟缓存）
- *  - P0-3 插件详情对话框（完整元信息）
- *  - P1-4 搜索 + 筛选标签
- *  - P1-5 自定义 URL 下载
- *  - P1-6 删除时询问清理数据目录
+ * 模组与插件管理页（统一现代卡片布局，保持所有原有功能不变）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PluginsScreen(vm: McViewModel) {
     val context = LocalContext.current
@@ -212,33 +233,63 @@ fun PluginsScreen(vm: McViewModel) {
     val installingEntry = downloadProgress.entries.firstOrNull()
     if (installingEntry != null) {
         val p = installingEntry.value
+        val pct = if (p.totalBytes > 0) ((p.downloadedBytes.toFloat() / p.totalBytes).coerceIn(0f, 1f) * 100).toInt() else -1
         AppDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(R.string.ui_installing), fontSize = 16.sp) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Outlined.Download, IndigoSoft, Indigo, size = 32.dp, iconSize = 18.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(stringResource(R.string.ui_installing), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            },
             text = {
-                Column {
-                    Text(p.pluginId, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        p.pluginId,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Spacer(Modifier.height(12.dp))
                     if (p.totalBytes > 0) {
                         SmoothProgressBar(
                             progress = (p.downloadedBytes.toFloat() / p.totalBytes).coerceIn(0f, 1f),
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
                             color = Indigo
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            "${formatBytes(p.downloadedBytes)} / ${formatBytes(p.totalBytes)} · ${p.speedBytesPerSec / 1024} KB/s",
-                            fontSize = 12.sp, color = Muted
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "${formatBytes(p.downloadedBytes)} / ${formatBytes(p.totalBytes)} · ${p.speedBytesPerSec / 1024} KB/s",
+                                fontSize = 11.5.sp,
+                                color = Muted
+                            )
+                            Text("$pct%", fontSize = 11.5.sp, color = Indigo, fontWeight = FontWeight.Bold)
+                        }
                     } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp), color = Indigo, strokeWidth = 3.dp
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "${formatBytes(p.downloadedBytes)} · ${p.speedBytesPerSec / 1024} KB/s",
-                            fontSize = 12.sp, color = Muted
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = Indigo,
+                                strokeWidth = 2.5.dp
+                            )
+                            Text(
+                                "${formatBytes(p.downloadedBytes)} · ${p.speedBytesPerSec / 1024} KB/s",
+                                fontSize = 12.sp,
+                                color = Muted
+                            )
+                        }
                     }
                 }
             },
@@ -266,23 +317,19 @@ fun PluginsScreen(vm: McViewModel) {
 
     val activeCore = config.installedCores.find { it.name == config.activeCoreName }
     val coreType = activeCore?.core ?: config.selectedCore
-    val isPowerNukkitX = coreType == com.mineserve.mobile.data.ServerCore.PowerNukkitX
-    // 按核心兼容性计算可用资源类型（不支持的分类自动屏蔽）
+    val isPowerNukkitX = coreType == ServerCore.PowerNukkitX
     val availableTypes = buildList {
         if (coreType.supportsPlugins) add(ResourceType.Plugin)
         if (coreType.supportsMods) add(ResourceType.Mod)
-        // Java 版（非基岩核心且核心已识别）才有数据包与资源包
-        if (!coreType.isBedrock && coreType != com.mineserve.mobile.data.ServerCore.Unknown) {
+        if (!coreType.isBedrock && coreType != ServerCore.Unknown) {
             add(ResourceType.DataPack)
             add(ResourceType.ResourcePack)
         }
     }
     var resourceType by remember { mutableStateOf(ResourceType.Plugin) }
-    // 核心切换时校正资源类型（默认取第一个可用类型）
     LaunchedEffect(coreType) {
         resourceType = availableTypes.firstOrNull() ?: ResourceType.Plugin
     }
-    // 进入模组分类时刷新模组列表 + 加载 Modrinth 加载器与游戏版本
     LaunchedEffect(isBootstrapped, config.activeCoreName, resourceType) {
         if (isBootstrapped && config.activeCoreName != null && resourceType == ResourceType.Mod) {
             vm.refreshMods()
@@ -290,8 +337,6 @@ fun PluginsScreen(vm: McViewModel) {
             vm.loadModrinthGameVersions()
         }
     }
-    // 切到数据包 / 资源包分类时重新扫描。
-    // 之前这两个列表只在进页面时加载一次，在别处换过文件后回到本页点刷新也不会更新。
     LaunchedEffect(isBootstrapped, config.activeCoreName, resourceType) {
         if (isBootstrapped && config.activeCoreName != null &&
             (resourceType == ResourceType.DataPack || resourceType == ResourceType.ResourcePack)
@@ -299,7 +344,6 @@ fun PluginsScreen(vm: McViewModel) {
             vm.loadJavaAddons()
         }
     }
-    // 进入插件分类时加载插件 Modrinth 资源
     LaunchedEffect(isBootstrapped, config.activeCoreName, resourceType) {
         if (isBootstrapped && config.activeCoreName != null && resourceType == ResourceType.Plugin) {
             vm.loadPluginModrinthLoaders()
@@ -308,159 +352,193 @@ fun PluginsScreen(vm: McViewModel) {
     }
     val pluginsPath = vm.currentPluginsPath()
     val isServerRunning = serverState.isRunning
-    // 插件冲突检测接近 O(n²)，用 remember 缓存，避免每次重组全量重算
     val pluginConflicts = remember(installedPlugins) { vm.detectPluginConflicts(installedPlugins) }
 
-    Scaffold(
+    val refreshCurrentContent: () -> Unit = {
+        if (activeCore != null) {
+            val feedback = when (resourceType) {
+                ResourceType.Plugin -> {
+                    vm.refreshInstalledPlugins()
+                    context.getString(R.string.s752)
+                }
+                ResourceType.Mod -> {
+                    vm.refreshMods()
+                    "${context.getString(R.string.s738)} · ${context.getString(R.string.s333)}"
+                }
+                ResourceType.DataPack, ResourceType.ResourcePack -> {
+                    vm.loadJavaAddons()
+                    "${context.getString(resourceType.labelRes)} · ${context.getString(R.string.s333)}"
+                }
+            }
+            scope.launch { snackbarHostState.showSnackbar(feedback) }
+        } else {
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.s753)) }
+        }
+    }
 
+    Scaffold(
         containerColor = pageSurface(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        // 嵌套在外层 McApp Scaffold 内：insets 已由外层消费，这里不再重复应用，避免顶部空白/白色遮挡
         contentWindowInsets = WindowInsets(0.dp)
     ) { padding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(bottom = 16.dp)
+                .padding(padding)
         ) {
+            // ── 统一二级页固定页头（避让悬浮返回键与状态栏，不随列表滚走） ──
+            SubPageTopHeader(
+                title = stringResource(
+                    if (coreType.supportsPlugins || coreType.supportsMods) R.string.sm_entry_plugins
+                    else R.string.plx_title
+                ),
+                subtitle = activeCore?.let { "${it.name} · ${it.core.displayName} ${it.version}" }
+                    ?: stringResource(R.string.s754),
+                trailing = {
+                    Surface(
+                        onClick = refreshCurrentContent,
+                        shape = CircleShape,
+                        color = IndigoSoft,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .pressScale(0.92f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.s333),
+                                tint = Indigo,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+
             if (isPowerNukkitX) {
                 item(key = "pnx_hint", contentType = "hint") {
-                    Text(
-                        stringResource(R.string.pl_pnx_mods_hint),
+                    NoticeBanner(
+                        text = stringResource(R.string.pl_pnx_mods_hint),
                         color = Coral,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        background = CoralSoft,
+                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp)
                     )
                 }
-            }
-            // reserveBackSlot：本页没有 BackBar（也没有其它返回入口），
-            // 顶部让出悬浮返回键的安全间距
-            item(key = "header", contentType = "header") {
-                HeaderBlock(
-                    // 同一个页面装四类内容，标题必须跟着核心能力走：
-                    // 对一个只能装数据包的核心喊「插件管理」只会让人以为功能坏了。
-                    eyebrow = stringResource(
-                        if (coreType.supportsPlugins || coreType.supportsMods) R.string.eyebrow_plugins
-                        else R.string.eyebrow_content
-                    ),
-                    title = stringResource(R.string.plx_title),
-                    reserveBackSlot = true
-                )
             }
 
-            // ── 当前核心状态卡片 ──
+            // ── 当前核心状态总览卡 ──
             item(key = "core_status", contentType = "core_status") {
-            McCard(
-                title = stringResource(R.string.s751),
-                trailing = {
-                    Text(
-                        stringResource(R.string.s333),
-                        color = Indigo,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable {
-                            if (activeCore != null) {
-                                vm.refreshInstalledPlugins()
-                                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.s752)) }
-                            } else {
-                                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.s753)) }
+                TonalSurfaceCard {
+                    if (activeCore == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconBadge(Icons.Outlined.WarningAmber, CoralSoft, Coral, size = 34.dp, iconSize = 18.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                stringResource(R.string.s754),
+                                color = Coral,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    } else {
+                        CardHeaderRow(
+                            icon = Icons.Outlined.Extension,
+                            iconBg = IndigoSoft,
+                            iconTint = Indigo,
+                            title = activeCore.name,
+                            trailing = {
+                                StatusDotPill(
+                                    text = stringResource(if (isServerRunning) R.string.sm_running else R.string.sm_not_running),
+                                    color = if (isServerRunning) Mint else Muted,
+                                    pulsing = isServerRunning
+                                )
+                            }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        // 核心信息 + 支持能力胶囊
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BadgeChip(
+                                text = "${activeCore.core.displayName} ${activeCore.version}",
+                                color = Indigo,
+                                bg = IndigoSoft
+                            )
+                            if (coreType.supportsPlugins) {
+                                val disabledCount = installedPlugins.count { !it.isEnabled }
+                                val countLabel = stringResource(R.string.s756, installedPlugins.size) +
+                                    if (disabledCount > 0) stringResource(R.string.s757, disabledCount) else ""
+                                BadgeChip(text = countLabel, color = Mint, bg = MintSoft)
+                                BadgeChip(text = stringResource(R.string.s467), color = Mint, bg = MintSoft)
+                            }
+                            if (coreType.supportsMods) {
+                                BadgeChip(text = "${stringResource(R.string.s828)} ${mods.size}", color = Mint, bg = MintSoft)
+                                BadgeChip(text = stringResource(R.string.s469), color = Mint, bg = MintSoft)
+                            }
+                            if (!coreType.isBedrock && coreType != ServerCore.Unknown) {
+                                BadgeChip(text = stringResource(R.string.plx_datapack_supported), color = Indigo, bg = IndigoSoft)
                             }
                         }
-                    )
-                }
-            ) {
-                if (activeCore == null) {
-                    Text(
-                        stringResource(R.string.s754),
-                        color = Coral,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                } else {
-                    Text(
-                        "${activeCore.name}  ·  ${activeCore.core.displayName} ${activeCore.version}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.s755, pluginsPath ?: "--"),
-                        color = Muted,
-                        fontSize = 10.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (coreType.supportsPlugins || coreType.supportsMods) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (installedPlugins.isEmpty()) Muted else Mint)
-                            )
-                            Spacer(Modifier.size(6.dp))
+                        Spacer(Modifier.height(9.dp))
+                        // 目录路径信息条
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(McShape.Small)
+                                .background(FieldGray.copy(alpha = 0.7f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Folder, null, tint = Muted, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                stringResource(R.string.s756, installedPlugins.size) +
-                                    if (installedPlugins.count { !it.isEnabled } > 0)
-                                        stringResource(R.string.s757, installedPlugins.count { !it.isEnabled })
-                                    else "",
+                                stringResource(R.string.s755, pluginsPath ?: "--"),
                                 color = Muted,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (coreType.supportsPlugins) {
-                            Text(stringResource(R.string.s467), color = Mint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (coreType.supportsMods) {
-                            Text(stringResource(R.string.s469), color = Mint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (!coreType.isBedrock && coreType != com.mineserve.mobile.data.ServerCore.Unknown) {
-                            Text(
-                                stringResource(R.string.plx_datapack_supported),
-                                color = Mint,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-            }
             }
 
             // ── 资源类型切换（按核心兼容性屏蔽不支持的分类） ──
             item(key = "resource_type_tabs", contentType = "tabs") {
                 if (availableTypes.isEmpty()) {
-                    Text(
-                        stringResource(R.string.s758, coreType.displayName),
+                    NoticeBanner(
+                        text = stringResource(R.string.s758, coreType.displayName),
                         color = Coral,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp)
+                        background = CoralSoft,
+                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 6.dp)
                     )
                 } else {
-                    val types = availableTypes
                     SegmentedTabs(
-                        options = types.map { stringResource(it.labelRes) },
-                        selectedIndex = types.indexOf(resourceType),
-                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp),
-                        onSelect = { index -> types.getOrNull(index)?.let { resourceType = it } }
+                        options = availableTypes.map { stringResource(it.labelRes) },
+                        selectedIndex = availableTypes.indexOf(resourceType),
+                        modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 5.dp),
+                        onSelect = { index -> availableTypes.getOrNull(index)?.let { resourceType = it } }
                     )
                 }
             }
 
-            // ── 标签切换栏（仅插件分类显示） ──
+            // ── 插件子标签切换栏（已安装 / 本地上传） ──
             if (resourceType == ResourceType.Plugin) {
                 item(key = "plugin_sub_tabs", contentType = "tabs") {
-                    val tabs = PluginTab.values()
+                    val tabs = PluginTab.entries
                     SegmentedTabs(
                         options = tabs.map { tab ->
                             val count = if (tab == PluginTab.Installed) installedPlugins.size else 0
-                            if (count > 0) "${stringResource(tab.labelRes)} $count" else stringResource(tab.labelRes)
+                            if (count > 0) "${stringResource(tab.labelRes)} ($count)" else stringResource(tab.labelRes)
                         },
                         selectedIndex = tabs.indexOf(activeTab),
                         modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp),
@@ -530,15 +608,20 @@ fun PluginsScreen(vm: McViewModel) {
                 }
             }
 
-            // ── 插件页 Modrinth 资源检索（与模组页布局统一） ──
+            // ── 插件页 Modrinth 资源检索（与模组页统一） ──
             if (resourceType == ResourceType.Plugin) {
                 item(key = "plugin_modrinth", contentType = "plugin_modrinth") {
-                    PluginModrinthCard(
+                    ModrinthDiscoveryCard(
+                        title = stringResource(R.string.s1068),
+                        subtitle = stringResource(R.string.s1069),
+                        searchPlaceholder = stringResource(R.string.s1070),
                         results = pluginModrinthResults,
                         loaders = pluginModrinthLoaders,
                         gameVersions = modrinthGameVersions,
                         selectedVersion = selectedPluginVersion,
                         currentServerVersion = activeCore?.version ?: config.mcVersion,
+                        expectedLoader = "bukkit",
+                        loaderMismatchMessage = { stringResource(R.string.s1071, "bukkit") },
                         onSetVersion = { vm.setSelectedPluginVersion(it) },
                         onSearch = { query, loaders, sort, version ->
                             vm.searchModrinthPlugin(query, loaders, sort, version)
@@ -550,19 +633,30 @@ fun PluginsScreen(vm: McViewModel) {
                 }
             }
 
-            // ── 底部工具区（只对插件/模组有意义：数据包/资源包不支持热重载） ──
+            // ── 底部工具区（仅插件 / 模组显示） ──
             if (resourceType.hasSubTabs) {
                 item(key = "reload_card", contentType = "reload_card") {
-                    McCard(title = stringResource(R.string.s759)) {
-                        Text(
-                            if (isServerRunning)
-                                stringResource(R.string.s760)
-                            else
-                                stringResource(R.string.s761),
-                            color = if (isServerRunning) Muted else Coral,
-                            fontSize = 11.sp
+                    TonalSurfaceCard {
+                        CardHeaderRow(
+                            icon = Icons.Outlined.PowerSettingsNew,
+                            iconBg = if (isServerRunning) MintSoft else FieldGray,
+                            iconTint = if (isServerRunning) Mint else Muted,
+                            title = stringResource(R.string.s759),
+                            trailing = {
+                                StatusDotPill(
+                                    text = stringResource(if (isServerRunning) R.string.sm_running else R.string.s280),
+                                    color = if (isServerRunning) Mint else Muted
+                                )
+                            }
                         )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (isServerRunning) stringResource(R.string.s760) else stringResource(R.string.s761),
+                            color = if (isServerRunning) Muted else Coral,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.5.sp
+                        )
+                        Spacer(Modifier.height(12.dp))
                         Button(
                             onClick = {
                                 vm.sendCommand("reload")
@@ -574,13 +668,16 @@ fun PluginsScreen(vm: McViewModel) {
                                 disabledContainerColor = IndigoSoft
                             ),
                             shape = McShape.Control,
-                            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
                         ) {
                             Icon(Icons.Outlined.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(6.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 if (isServerRunning) stringResource(R.string.s763) else stringResource(R.string.s280),
-                                color = Color.White,
+                                color = if (isServerRunning) Color.White else Muted,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -592,55 +689,85 @@ fun PluginsScreen(vm: McViewModel) {
                     Text(
                         stringResource(R.string.s764),
                         color = Muted,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp)
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                     )
                 }
 
                 // ── 插件资源站点 ──
                 item(key = "plugin_sites", contentType = "plugin_sites") {
-                    Spacer(Modifier.height(10.dp))
-                    McCard(title = stringResource(R.string.s765)) {
+                    TonalSurfaceCard {
+                        CardHeaderRow(
+                            icon = Icons.Outlined.Public,
+                            iconBg = IndigoSoft,
+                            iconTint = Indigo,
+                            title = stringResource(R.string.s765)
+                        )
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             stringResource(R.string.s766),
                             color = Muted,
-                            fontSize = 10.sp
+                            fontSize = 11.sp
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         val siteContext = LocalContext.current
-                        pluginSites.forEach { site ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        try {
-                                            siteContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url)))
-                                        } catch (e: Exception) { /* 无浏览器时忽略 */ }
-                                    }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(site.nameRes), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        stringResource(site.descRes),
-                                        color = Muted,
-                                        fontSize = 10.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                        Column {
+                            pluginSites.forEachIndexed { idx, site ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = Line.copy(alpha = 0.55f))
                                 }
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.OpenInNew,
-                                    contentDescription = stringResource(R.string.s767),
-                                    tint = Indigo,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(McShape.Small)
+                                        .clickable {
+                                            runCatching {
+                                                siteContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url)))
+                                            }
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            stringResource(site.nameRes),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            stringResource(site.descRes),
+                                            color = Muted,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(IndigoSoft),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.OpenInNew,
+                                            contentDescription = stringResource(R.string.s767),
+                                            tint = Indigo,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 
@@ -660,20 +787,31 @@ fun PluginsScreen(vm: McViewModel) {
     pendingModDelete?.let { mod ->
         AppDialog(
             onDismissRequest = { pendingModDelete = null },
-            title = { Text(stringResource(R.string.s768), fontWeight = FontWeight.Bold) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Outlined.Delete, CoralSoft, Coral, size = 32.dp, iconSize = 18.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(stringResource(R.string.s768), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
             text = {
                 Text(
                     stringResource(R.string.s769, mod.baseName),
                     color = Muted,
-                    fontSize = 12.sp
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteMod(mod.fileName)
-                    pendingModDelete = null
-                }) {
-                    Text(stringResource(R.string.s339), color = Coral, fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = {
+                        vm.deleteMod(mod.fileName)
+                        pendingModDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Coral),
+                    shape = McShape.ControlCompact
+                ) {
+                    Text(stringResource(R.string.s339), color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -693,7 +831,7 @@ fun PluginsScreen(vm: McViewModel) {
     }
 }
 
-// ── 已安装标签 ──────────────────────────────────────────────────────
+// ── 已安装插件标签 ───────────────────────────────────────────────────
 
 @Composable
 private fun InstalledTab(
@@ -708,54 +846,82 @@ private fun InstalledTab(
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(InstalledFilter.All) }
 
-    McCard(title = stringResource(R.string.s390)) {
+    TonalSurfaceCard {
+        CardHeaderRow(
+            icon = Icons.Outlined.Extension,
+            iconBg = IndigoSoft,
+            iconTint = Indigo,
+            title = stringResource(R.string.s390),
+            trailing = if (installed.isNotEmpty()) {
+                {
+                    StatusDotPill(
+                        text = "${installed.count { it.isEnabled }}/${installed.size}",
+                        color = Indigo,
+                        showDot = false
+                    )
+                }
+            } else null
+        )
+
         if (!activeCoreExists) {
+            Spacer(Modifier.height(6.dp))
             EmptyHint(icon = Icons.Outlined.Extension, text = stringResource(R.string.s770))
-            return@McCard
+            return@TonalSurfaceCard
         }
         if (installed.isEmpty()) {
+            Spacer(Modifier.height(6.dp))
             EmptyHint(icon = Icons.Outlined.Extension, text = stringResource(R.string.s771))
-            return@McCard
+            return@TonalSurfaceCard
         }
 
-        // 服务端运行中禁止启用/禁用或删除插件（文件正被 JVM 占用，改动不会生效且易损坏）
+        // 服务端运行中禁止启用/禁用或删除插件
         if (serverRunning) {
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.pl_running_block), color = Coral, fontSize = 11.sp, lineHeight = 15.sp)
+            Spacer(Modifier.height(10.dp))
+            NoticeBanner(
+                text = stringResource(R.string.pl_running_block),
+                color = Coral,
+                background = CoralSoft
+            )
         }
 
         // 插件冲突警告
         if (conflicts.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Box(
+            Spacer(Modifier.height(10.dp))
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Coral.copy(alpha = 0.12f))
-                    .border(1.dp, Coral, RoundedCornerShape(16.dp))
-                    .padding(10.dp)
+                    .clip(McShape.Row)
+                    .background(CoralSoft.copy(alpha = 0.7f))
+                    .border(1.dp, Coral.copy(alpha = 0.35f), McShape.Row)
+                    .padding(11.dp)
             ) {
-                Column {
-                    Text(stringResource(R.string.pl_conflict_title), color = Coral, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    conflicts.forEach { c ->
-                        Text("• $c", color = Coral, fontSize = 10.sp, lineHeight = 14.sp)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.WarningAmber, null, tint = Coral, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        stringResource(R.string.pl_conflict_title),
+                        color = Coral,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                conflicts.forEach { c ->
+                    Text("• $c", color = Coral, fontSize = 11.sp, lineHeight = 15.5.sp)
                 }
             }
         }
 
-        // 搜索框
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text(stringResource(R.string.s772), fontSize = 11.sp) },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
-            shape = McShape.ControlCompact
+        Spacer(Modifier.height(10.dp))
+
+        // 紧凑搜索框
+        CompactSearchBar(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            placeholder = stringResource(R.string.s772)
         )
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(9.dp))
 
         val filterCounts = remember(installed) {
             mapOf(
@@ -766,27 +932,28 @@ private fun InstalledTab(
             )
         }
 
-        // 筛选标签
+        // 筛选胶囊条（水平可滚，避免窄屏挤折行）
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            InstalledFilter.values().forEach { filter ->
+            InstalledFilter.entries.forEach { filter ->
                 val count = filterCounts[filter] ?: 0
-                // 必须走 labelRes：直接用枚举名会让中文界面也显示 All / Enabled / Disabled
-                val label = "${stringResource(filter.labelRes)} $count"
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (activeFilter == filter) Indigo else IndigoSoft)
-                        .clickable { activeFilter = filter }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                val selected = activeFilter == filter
+                Surface(
+                    onClick = { activeFilter = filter },
+                    shape = McShape.Circle,
+                    color = if (selected) Indigo else FieldGray,
+                    modifier = Modifier.pressScale(0.95f)
                 ) {
                     Text(
-                        label,
-                        color = if (activeFilter == filter) Color.White else Muted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
+                        "${stringResource(filter.labelRes)} $count",
+                        color = if (selected) Color.White else Muted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -794,7 +961,6 @@ private fun InstalledTab(
 
         Spacer(Modifier.height(10.dp))
 
-        // 过滤 + 搜索（缓存结果，避免无相关状态变化时全表重算）
         val filtered = remember(installed, activeFilter, searchQuery) {
             installed.filter { p ->
                 (activeFilter == InstalledFilter.All ||
@@ -808,7 +974,7 @@ private fun InstalledTab(
 
         if (filtered.isEmpty()) {
             EmptyHint(icon = Icons.Outlined.Extension, text = stringResource(R.string.s773))
-            return@McCard
+            return@TonalSurfaceCard
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -835,97 +1001,124 @@ private fun InstalledPluginRow(
     onDelete: () -> Unit,
     onShowDetail: () -> Unit
 ) {
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (plugin.isEnabled) IndigoSoft else CoralSoft.copy(alpha = 0.4f))
-            .clickable { onShowDetail() }
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (plugin.isEnabled) Indigo else Muted),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                plugin.baseName.take(2).uppercase(),
-                color = Color.White,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Spacer(Modifier.size(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    plugin.meta?.name ?: plugin.baseName,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (plugin.isEnabled) MaterialTheme.colorScheme.onSurface else Muted
-                )
-                if (plugin.meta?.version != null) {
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        "v${plugin.meta.version}",
-                        color = Muted,
-                        fontSize = 9.sp
-                    )
-                }
-            }
-            val metaLine = buildString {
-                append(plugin.sizeText)
-                append("  ·  ")
-                append(plugin.lastModifiedText)
-                append("  ·  ")
-                append(plugin.sourceTag)
-                if (!plugin.isEnabled) append(stringResource(R.string.pl_disabled_suffix))
-            }
-            Text(
-                metaLine,
-                color = Muted,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        // 详情按钮
-        Box(
-            modifier = Modifier
-                .size(McIcon.TouchCompact)
-                .clip(McShape.ControlCompact)
-                .background(Color.Transparent)
-                .clickable { onShowDetail() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.s734), tint = Indigo, modifier = Modifier.size(McIcon.Inline))
-        }
-        // 启用/禁用开关。
-        // 原先这里给 Material3 Switch 强套了 36×20dp：滑轨被压扁、32dp 的拇指却不会同步缩小，
-        // 实际渲染出来是拇指溢出轨道的畸形开关。改用统一组件后靠 scale 收视觉尺寸，
-        // 内部比例与手感动画保持原样（scale 不改布局尺寸，行内不会挤出新高度）。
-        McSwitch(
-            checked = plugin.isEnabled,
-            onCheckedChange = { onToggle() },
-            enabled = enabled,
-            modifier = Modifier.scale(0.85f)
+            .pressScale(0.99f)
+            .clickable { onShowDetail() },
+        shape = McShape.Row,
+        color = if (plugin.isEnabled) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        } else {
+            FieldGray.copy(alpha = 0.35f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (plugin.isEnabled) Line.copy(alpha = 0.65f) else Coral.copy(alpha = 0.22f)
         )
-        Spacer(Modifier.size(6.dp))
-        // 删除按钮
-        Box(
+    ) {
+        Row(
             modifier = Modifier
-                .size(McIcon.TouchCompact)
-                .clip(McShape.ControlCompact)
-                .background(CoralSoft)
-                .clickable(enabled = enabled) { onDelete() },
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.s339), tint = Coral, modifier = Modifier.size(McIcon.Inline))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (plugin.isEnabled) Indigo else Muted.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    plugin.baseName.take(2).uppercase(),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        plugin.meta?.name ?: plugin.baseName,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (plugin.isEnabled) MaterialTheme.colorScheme.onSurface else Muted,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!plugin.meta?.version.isNullOrBlank()) {
+                        Surface(color = IndigoSoft, shape = RoundedCornerShape(6.dp)) {
+                            Text(
+                                "v${plugin.meta!!.version}",
+                                color = Indigo,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                val metaLine = buildString {
+                    append(plugin.sizeText)
+                    append(" · ")
+                    append(plugin.lastModifiedText)
+                    append(" · ")
+                    append(plugin.sourceTag)
+                    if (!plugin.isEnabled) append(stringResource(R.string.pl_disabled_suffix))
+                }
+                Text(
+                    metaLine,
+                    color = Muted,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(McShape.Small)
+                    .clickable { onShowDetail() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Info,
+                    contentDescription = stringResource(R.string.s734),
+                    tint = Muted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            McSwitch(
+                checked = plugin.isEnabled,
+                onCheckedChange = { onToggle() },
+                enabled = enabled,
+                modifier = Modifier.scale(0.84f)
+            )
+            Spacer(Modifier.width(2.dp))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(McShape.Small)
+                    .background(CoralSoft.copy(alpha = if (enabled) 0.85f else 0.4f))
+                    .clickable(enabled = enabled) { onDelete() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = stringResource(R.string.s339),
+                    tint = if (enabled) Coral else Coral.copy(alpha = 0.45f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -940,7 +1133,6 @@ private fun UploadTab(
     onInstallFromUrl: (String, String) -> Unit,
     onGotoInstalled: () -> Unit
 ) {
-    // SAF 文件选择器
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -950,74 +1142,99 @@ private fun UploadTab(
     var customUrl by remember { mutableStateOf("") }
     var customName by remember { mutableStateOf("") }
 
-    McCard(title = stringResource(R.string.s792)) {
+    TonalSurfaceCard {
+        CardHeaderRow(
+            icon = Icons.Outlined.CloudUpload,
+            iconBg = IndigoSoft,
+            iconTint = Indigo,
+            title = stringResource(R.string.s792)
+        )
         if (!activeCoreExists) {
+            Spacer(Modifier.height(6.dp))
             EmptyHint(icon = Icons.Outlined.Extension, text = stringResource(R.string.s770))
-            return@McCard
+            return@TonalSurfaceCard
         }
-        Text(
-            stringResource(R.string.s793),
-            color = Muted,
-            fontSize = 11.sp
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            stringResource(R.string.s794),
-            color = Muted,
-            fontSize = 10.sp
-        )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.s793), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        Spacer(Modifier.height(3.dp))
+        Text(stringResource(R.string.s794), color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(14.dp))
 
-        // 大按钮区
+        // 本地上传触发区
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(120.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(IndigoSoft)
-                .border(width = 1.dp, color = Indigo, shape = McShape.Control)
+                .pressScale(0.985f)
+                .clip(McShape.Card)
+                .background(IndigoSoft.copy(alpha = 0.55f))
+                .border(width = 1.2.dp, color = Indigo.copy(alpha = 0.45f), shape = McShape.Card)
                 .clickable {
                     filePickerLauncher.launch(arrayOf("application/java-archive", "application/octet-stream", "*/*"))
-                },
+                }
+                .padding(vertical = 22.dp, horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Outlined.CloudUpload, contentDescription = stringResource(R.string.s497), tint = Indigo, modifier = Modifier.size(36.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.s795), color = Indigo, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.size(2.dp))
-                Text(stringResource(R.string.s796), color = Muted, fontSize = 10.sp)
+                IconBadge(
+                    icon = Icons.Outlined.CloudUpload,
+                    containerColor = Indigo,
+                    contentColor = Color.White,
+                    size = 44.dp,
+                    iconSize = 22.dp,
+                    cornerRadius = 14.dp
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    stringResource(R.string.s795),
+                    color = Indigo,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(stringResource(R.string.s796), color = Muted, fontSize = 11.sp)
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
 
         // 分隔线
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.weight(1f).height(1.dp).background(IndigoSoft))
-            Text(stringResource(R.string.s797), color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 8.dp))
-            Box(modifier = Modifier.weight(1f).height(1.dp).background(IndigoSoft))
+            HorizontalDivider(Modifier.weight(1f), color = Line.copy(alpha = 0.7f))
+            Text(
+                stringResource(R.string.s797),
+                color = Muted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+            HorizontalDivider(Modifier.weight(1f), color = Line.copy(alpha = 0.7f))
         }
 
         Spacer(Modifier.height(16.dp))
 
-        // 自定义 URL 下载
-        Text(stringResource(R.string.s798), color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            stringResource(R.string.s799),
-            color = Muted,
-            fontSize = 10.sp
-        )
-        Spacer(Modifier.height(8.dp))
+        // 自定义 URL 下载区
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(Icons.Outlined.Link, IndigoSoft, Indigo, size = 26.dp, iconSize = 14.dp, cornerRadius = 8.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                stringResource(R.string.s798),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(stringResource(R.string.s799), color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(10.dp))
 
         OutlinedTextField(
             value = customUrl,
             onValueChange = { customUrl = it },
-            label = { Text(stringResource(R.string.s800), fontSize = 11.sp) },
-            leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(14.dp)) },
+            label = { Text(stringResource(R.string.s800), fontSize = 12.sp) },
+            leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
+            modifier = Modifier
+                .fillMaxWidth()
+                .skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
             shape = McShape.ControlCompact,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
         )
@@ -1025,52 +1242,58 @@ private fun UploadTab(
         OutlinedTextField(
             value = customName,
             onValueChange = { customName = it },
-            label = { Text(stringResource(R.string.s801), fontSize = 11.sp) },
+            label = { Text(stringResource(R.string.s801), fontSize = 12.sp) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
+            modifier = Modifier
+                .fillMaxWidth()
+                .skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
             shape = McShape.ControlCompact
         )
 
-        // 自定义 URL 下载进度
         if (customUrlProgress != null) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             SmoothProgressBar(
                 progress = customUrlProgress.percent / 100f,
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp)),
                 color = Mint,
                 trackColor = IndigoSoft
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(5.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("${customUrlProgress.percent}%", color = Indigo, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                Text(customUrlProgress.speedText, color = Muted, fontSize = 10.sp)
+                Text("${customUrlProgress.percent}%", color = Indigo, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(customUrlProgress.speedText, color = Muted, fontSize = 11.sp)
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Button(
-            onClick = {
-                onInstallFromUrl(customUrl.trim(), customName.trim())
-            },
+            onClick = { onInstallFromUrl(customUrl.trim(), customName.trim()) },
             enabled = customUrl.isNotBlank() && customName.isNotBlank() && customUrlProgress == null,
             colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
             shape = McShape.ControlCompact,
-            modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact)) {
-            Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.size(4.dp))
-            Text(stringResource(R.string.s486), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            modifier = Modifier
+                .fillMaxWidth()
+                .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact)
+        ) {
+            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.s486), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         OutlinedButton(
             onClick = onGotoInstalled,
             shape = McShape.ControlCompact,
+            border = BorderStroke(1.dp, Line),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(stringResource(R.string.s802), color = Indigo, fontSize = 11.sp)
+            Text(stringResource(R.string.s802), color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1086,48 +1309,62 @@ private fun DeletePluginDialog(
     var alsoRemoveData by remember { mutableStateOf(true) }
     AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.s803), fontWeight = FontWeight.Bold) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(Icons.Outlined.Delete, CoralSoft, Coral, size = 32.dp, iconSize = 18.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(stringResource(R.string.s803), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+        },
         text = {
             Column {
-                Text(stringResource(R.string.s804), fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    plugin.fileName,
-                    color = Indigo,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.s805, plugin.sizeText, plugin.lastModifiedText),
-                    color = Muted,
-                    fontSize = 10.sp
-                )
+                Text(stringResource(R.string.s804), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    stringResource(R.string.s806),
-                    color = Coral,
-                    fontSize = 10.sp
-                )
-                Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(McShape.Row)
+                        .background(FieldGray.copy(alpha = 0.65f))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        plugin.fileName,
+                        color = Indigo,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        stringResource(R.string.s805, plugin.sizeText, plugin.lastModifiedText),
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.s806), color = Coral, fontSize = 11.sp, lineHeight = 16.sp)
+                Spacer(Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { alsoRemoveData = !alsoRemoveData }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(McShape.Row)
+                        .background(FieldGray.copy(alpha = 0.45f))
+                        .clickable { alsoRemoveData = !alsoRemoveData }
+                        .padding(end = 10.dp, top = 4.dp, bottom = 4.dp)
                 ) {
                     Checkbox(
                         checked = alsoRemoveData,
                         onCheckedChange = { alsoRemoveData = it }
                     )
-                    Spacer(Modifier.size(4.dp))
                     Column {
-                        Text(stringResource(R.string.s807), fontSize = 12.sp)
+                        Text(stringResource(R.string.s807), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                         Text(
                             if (plugin.meta?.name != null)
                                 stringResource(R.string.s808, plugin.meta.name)
                             else
                                 stringResource(R.string.s809),
                             color = Muted,
-                            fontSize = 10.sp
+                            fontSize = 10.5.sp
                         )
                     }
                 }
@@ -1137,79 +1374,120 @@ private fun DeletePluginDialog(
             Button(
                 onClick = { onConfirm(alsoRemoveData) },
                 colors = ButtonDefaults.buttonColors(containerColor = Coral),
-                shape = McShape.Control
-            ) { Text(stringResource(R.string.s339), color = Color.White) }
+                shape = McShape.ControlCompact
+            ) {
+                Text(stringResource(R.string.s339), color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.s402)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.s402), color = Muted) }
         }
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PluginDetailDialog(
     plugin: PluginManager.InstalledPlugin,
     onDismiss: () -> Unit
 ) {
     val meta = plugin.meta
-    val context = LocalContext.current
     AppDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Extension, contentDescription = null, tint = Indigo, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.s810), fontWeight = FontWeight.Bold)
+                IconBadge(Icons.Outlined.Extension, IndigoSoft, Indigo, size = 34.dp, iconSize = 18.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        meta?.name ?: plugin.baseName,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        stringResource(R.string.s810),
+                        fontSize = 11.sp,
+                        color = Muted
+                    )
+                }
             }
         },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                DetailRow(stringResource(R.string.s811), plugin.fileName)
-                DetailRow(stringResource(R.string.s812), plugin.baseName)
-                if (meta != null) {
-                    DetailRow(stringResource(R.string.s813), meta.name)
-                    DetailRow(stringResource(R.string.s814), meta.version)
-                    DetailRow(stringResource(R.string.s815), meta.mainClass.ifEmpty { "—" })
-                    DetailRow(stringResource(R.string.s816), meta.author)
-                    DetailRow(stringResource(R.string.s817), meta.apiVersion.ifEmpty { "—" })
-                    if (meta.description.isNotBlank()) {
-                        DetailRow(stringResource(R.string.s818), meta.description)
-                    }
-                    if (meta.depends.isNotEmpty()) {
-                        DetailRow(stringResource(R.string.s819), meta.depends.joinToString(", "))
-                    }
-                    if (meta.softDepends.isNotEmpty()) {
-                        DetailRow(stringResource(R.string.s820), meta.softDepends.joinToString(", "))
-                    }
-                } else {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        stringResource(R.string.s821),
-                        color = Muted,
-                        fontSize = 10.sp
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusDotPill(
+                        text = if (plugin.isEnabled) stringResource(R.string.s748) else stringResource(R.string.s237),
+                        color = if (plugin.isEnabled) Mint else Coral
                     )
+                    if (!meta?.version.isNullOrBlank()) {
+                        BadgeChip("v${meta!!.version}", Indigo, IndigoSoft)
+                    }
+                    BadgeChip(plugin.sizeText, Muted, FieldGray)
+                    BadgeChip(plugin.sourceTag, Muted, FieldGray)
                 }
-                DetailRow(stringResource(R.string.s822), plugin.sizeText)
-                DetailRow(stringResource(R.string.s823), plugin.lastModifiedText)
-                DetailRow(stringResource(R.string.s725), plugin.sourceTag)
-                DetailRow(stringResource(R.string.s824), if (plugin.isEnabled) stringResource(R.string.s748) else stringResource(R.string.s237))
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(McShape.Row)
+                        .background(FieldGray.copy(alpha = 0.5f))
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                ) {
+                    DetailRow(stringResource(R.string.s811), plugin.fileName)
+                    DetailRow(stringResource(R.string.s812), plugin.baseName)
+                    if (meta != null) {
+                        DetailRow(stringResource(R.string.s813), meta.name)
+                        DetailRow(stringResource(R.string.s814), meta.version)
+                        DetailRow(stringResource(R.string.s815), meta.mainClass.ifEmpty { "—" }, monospace = true)
+                        DetailRow(stringResource(R.string.s816), meta.author)
+                        DetailRow(stringResource(R.string.s817), meta.apiVersion.ifEmpty { "—" })
+                        if (meta.description.isNotBlank()) {
+                            DetailRow(stringResource(R.string.s818), meta.description)
+                        }
+                        if (meta.depends.isNotEmpty()) {
+                            DetailRow(stringResource(R.string.s819), meta.depends.joinToString(", "))
+                        }
+                        if (meta.softDepends.isNotEmpty()) {
+                            DetailRow(stringResource(R.string.s820), meta.softDepends.joinToString(", "))
+                        }
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.s821), color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    }
+                    DetailRow(stringResource(R.string.s823), plugin.lastModifiedText)
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.s620)) }
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.s620), color = Indigo, fontWeight = FontWeight.SemiBold)
+            }
         }
     )
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
+private fun DetailRow(label: String, value: String, monospace: Boolean = false) {
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
         Text(label, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-        Text(value, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(1.dp))
+        Text(
+            value,
+            fontSize = 12.sp,
+            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
-// ── 通用组件 ──
+// ── 通用小组件 ──────────────────────────────────────────────────────
 
 @Composable
 private fun BadgeChip(text: String, color: Color, bg: Color) {
@@ -1217,16 +1495,99 @@ private fun BadgeChip(text: String, color: Color, bg: Color) {
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 7.dp, vertical = 3.dp)
     ) {
-        Text(text, color = color, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = color, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun NoticeBanner(
+    text: String,
+    color: Color,
+    background: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(McShape.Row)
+            .background(background.copy(alpha = 0.7f))
+            .border(1.dp, color.copy(alpha = 0.28f), McShape.Row)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            Icons.Outlined.WarningAmber,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(15.dp)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(text, color = color, fontSize = 11.5.sp, lineHeight = 16.sp)
+    }
+}
+
+@Composable
+private fun CompactSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    onSearch: (() -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(McShape.ControlCompact)
+            .background(FieldGray)
+            .border(1.dp, Line.copy(alpha = 0.75f), McShape.ControlCompact)
+            .skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Outlined.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text(placeholder, fontSize = 12.5.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp
+                ),
+                cursorBrush = SolidColor(Indigo),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                    .clickable { onQueryChange("") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = null, tint = Muted, modifier = Modifier.size(13.dp))
+            }
+        }
     }
 }
 
 // ── 模组分类 ──────────────────────────────────────────────────────
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 private fun ModsTab(
     mods: List<PluginManager.ModEntry>,
     curatedMods: List<PluginManager.CuratedMod>,
@@ -1248,443 +1609,570 @@ private fun ModsTab(
     onLoadMoreModrinth: () -> Unit,
     isLoadingMore: Boolean
 ) {
-    var detailHit by remember { mutableStateOf<PluginManager.ModrinthHit?>(null) }
-    var modrinthQuery by remember { mutableStateOf("") }
-    var selectedLoaders by remember { mutableStateOf(setOf<String>()) }
-    var sortIndex by remember { mutableStateOf(0) }
-    val sortOptions = listOf("downloads" to stringResource(R.string.s825), "relevance" to stringResource(R.string.s826), "newest" to stringResource(R.string.s827))
-    // 本地上传模组选择器
+    var modSearch by remember { mutableStateOf("") }
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(onUpload) }
 
-    // 已安装模组
-    McCard(title = stringResource(R.string.s828)) {
+    // 已安装模组卡
+    TonalSurfaceCard {
+        CardHeaderRow(
+            icon = Icons.Outlined.Extension,
+            iconBg = IndigoSoft,
+            iconTint = Indigo,
+            title = stringResource(R.string.s828),
+            trailing = if (mods.isNotEmpty()) {
+                {
+                    StatusDotPill(
+                        text = "${mods.count { it.isEnabled }}/${mods.size}",
+                        color = Indigo,
+                        showDot = false
+                    )
+                }
+            } else null
+        )
+
         if (serverRunning) {
-            // 服务端运行中禁止启用/禁用或删除模组（文件正被 JVM 占用，改动不会生效且易损坏）
-            Text(stringResource(R.string.pl_running_block), color = Coral, fontSize = 11.sp, lineHeight = 15.sp)
-            Spacer(Modifier.height(6.dp))
-        }
-        if (mods.isEmpty()) {
-            Text(
-                stringResource(R.string.s829),
-                color = Muted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(vertical = 8.dp)
+            Spacer(Modifier.height(10.dp))
+            NoticeBanner(
+                text = stringResource(R.string.pl_running_block),
+                color = Coral,
+                background = CoralSoft
             )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        if (mods.isEmpty()) {
+            EmptyHint(icon = Icons.Outlined.Extension, text = stringResource(R.string.s829))
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                mods.forEach { mod ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(IndigoSoft)
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Indigo),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(mod.baseName.take(2).uppercase(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.size(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(mod.baseName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val statusText = if (mod.isEnabled) stringResource(R.string.s238) else stringResource(R.string.s237)
-                            Text(
-                                "${mod.sizeText} · $statusText",
-                                color = Muted,
-                                fontSize = 10.sp
-                            )
-                        }
-                        // 「启用 / 禁用」原先是个文字按钮：文案随状态在「启用」「禁用」之间翻转，
-                        // 用户读到的永远是**下一步**而不是**当前状态**（显示「禁用」时到底是已禁用
-                        // 还是可以点它去禁用？）。改为开关后，位置固定、状态与操作合一。
-                        // 状态文字仍留在左侧 meta 行（`已启用` / `已禁用`）。
-                        McSwitch(
-                            checked = mod.isEnabled,
-                            onCheckedChange = { onToggle(mod.fileName) },
-                            enabled = !serverRunning
-                        )
-                        IconButton(onClick = { onDelete(mod) }, enabled = !serverRunning, modifier = Modifier.size(McIcon.Touch)) {
-                            Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.s339), tint = Coral, modifier = Modifier.size(McIcon.Action))
+            if (mods.size >= 5) {
+                CompactSearchBar(
+                    query = modSearch,
+                    onQueryChange = { modSearch = it },
+                    placeholder = stringResource(R.string.s833)
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            val filteredMods = remember(mods, modSearch) {
+                if (modSearch.isBlank()) mods
+                else mods.filter { it.baseName.contains(modSearch, ignoreCase = true) }
+            }
+            if (filteredMods.isEmpty()) {
+                EmptyHint(icon = Icons.Outlined.Extension, text = stringResource(R.string.s773))
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filteredMods.forEach { mod ->
+                        key(mod.fileName) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = McShape.Row,
+                                color = if (mod.isEnabled) {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                } else {
+                                    FieldGray.copy(alpha = 0.35f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (mod.isEnabled) Line.copy(alpha = 0.65f) else Coral.copy(alpha = 0.22f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(if (mod.isEnabled) Indigo else Muted.copy(alpha = 0.55f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            mod.baseName.take(2).uppercase(),
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            mod.baseName,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (mod.isEnabled) MaterialTheme.colorScheme.onSurface else Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        val statusText = if (mod.isEnabled) stringResource(R.string.s238) else stringResource(R.string.s237)
+                                        Text(
+                                            "${mod.sizeText} · $statusText",
+                                            color = if (mod.isEnabled) Muted else Coral,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    McSwitch(
+                                        checked = mod.isEnabled,
+                                        onCheckedChange = { onToggle(mod.fileName) },
+                                        enabled = !serverRunning,
+                                        modifier = Modifier.scale(0.86f)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(McShape.Small)
+                                            .background(CoralSoft.copy(alpha = if (!serverRunning) 0.85f else 0.4f))
+                                            .clickable(enabled = !serverRunning) { onDelete(mod) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = stringResource(R.string.s339),
+                                            tint = if (!serverRunning) Coral else Coral.copy(alpha = 0.45f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+
+        Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = { filePickerLauncher.launch(arrayOf("application/java-archive", "*/*")) },
             enabled = activeCoreExists,
             shape = McShape.ControlCompact,
+            border = BorderStroke(1.dp, if (activeCoreExists) Indigo.copy(alpha = 0.4f) else Line),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.size(6.dp))
-            Text(stringResource(R.string.s830), color = Indigo, fontSize = 12.sp)
-        }
-    }
-
-
-    // ── Modrinth 模组获取 ──
-    var sortMenuOpen by remember { mutableStateOf(false) }
-    McCard(title = stringResource(R.string.s831)) {
-        Text(
-            stringResource(R.string.s832),
-            color = Muted,
-            fontSize = 10.sp
-        )
-        Spacer(Modifier.height(6.dp))
-        // 搜索框 + 排序 + 搜索按钮
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = modrinthQuery,
-                onValueChange = { modrinthQuery = it },
-                placeholder = { Text(stringResource(R.string.s833), fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(1f).skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
-                shape = McShape.ControlCompact
-            )
-            Spacer(Modifier.size(6.dp))
-            Box {
-                OutlinedButton(
-                    onClick = { sortMenuOpen = true },
-                    shape = McShape.ControlCompact
-                ) {
-                    Text(sortOptions[sortIndex].second, fontSize = 11.sp, color = Indigo)
-                }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                    sortOptions.forEachIndexed { i, (_, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label, fontSize = 12.sp) },
-                            onClick = { sortIndex = i; sortMenuOpen = false }
-                        )
-                    }
-                }
-            }
-Spacer(Modifier.size(6.dp))
-            Button(
-                modifier = Modifier.skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact),
-                onClick = { onSearchModrinth(modrinthQuery.trim(), selectedLoaders.toList(), sortOptions[sortIndex].first, selectedModVersion) },
-                enabled = modrinthQuery.isNotBlank(),
-                colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                shape = McShape.ControlCompact
-            ) {
-                Text(stringResource(R.string.s834), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        // 版本筛选 ｜ 加载器 下拉（布局参考：版本下拉框｜加载器下拉框）
-        var versionMenuOpen by remember { mutableStateOf(false) }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.s1061), color = Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.size(6.dp))
-            Box {
-                OutlinedButton(
-                    onClick = { versionMenuOpen = true },
-                    shape = McShape.ControlCompact
-                ) {
-                    Text(
-                        if (selectedModVersion.isNotBlank()) selectedModVersion else "--",
-                        fontSize = 11.sp,
-                        color = Indigo,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                DropdownMenu(expanded = versionMenuOpen, onDismissRequest = { versionMenuOpen = false }) {
-                    if (modrinthGameVersions.isEmpty()) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.s1062), fontSize = 11.sp) }, onClick = { versionMenuOpen = false })
-                    }
-                    modrinthGameVersions.forEach { v ->
-                        DropdownMenuItem(
-                            text = { Text(v, fontSize = 11.sp, color = if (v == currentServerVersion) Indigo else Muted) },
-                            onClick = { onSetModVersion(v); versionMenuOpen = false }
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.size(8.dp))
-            Text(stringResource(R.string.s835), color = Muted, fontSize = 10.sp)
-        }
-        if (selectedModVersion.isNotBlank() && selectedModVersion != currentServerVersion && currentServerVersion.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
+            Icon(Icons.Outlined.Upload, contentDescription = null, tint = if (activeCoreExists) Indigo else Muted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
-                stringResource(R.string.s1063, selectedModVersion, currentServerVersion),
-                color = Coral,
-                fontSize = 10.sp,
-fontWeight = FontWeight.SemiBold
+                stringResource(R.string.s830),
+                color = if (activeCoreExists) Indigo else Muted,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold
             )
-        }
-        // 加载器多选筛选（可展开列表，避免元素零散排布）
-        if (modrinthLoaders.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            LoaderFilterSection(
-                loaders = modrinthLoaders,
-                selected = selectedLoaders,
-                onToggle = { loader ->
-                    selectedLoaders = if (loader in selectedLoaders) selectedLoaders - loader else selectedLoaders + loader
-                }
-            )
-        }
-        // 结果列表
-        if (modrinthResults.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            val coreLoader = if (coreType == ServerCore.Fabric || coreType == ServerCore.Quilt) "fabric" else "forge"
-            modrinthResults.forEach { hit ->
-                key(hit.slug) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 5.dp)
-                            .clickable { detailHit = hit },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                    ModrinthIcon(hit.icon_url)
-                    Spacer(Modifier.size(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(hit.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val downloadsText = formatModrinthDownloads(hit.downloads)
-                        Text(
-                            "${hit.author} · $downloadsText",
-                            color = Muted,
-                            fontSize = 10.sp
-                        )
-                        // 当前核心不匹配红字提醒
-                        if (hit.categories.isNotEmpty() && coreLoader !in hit.categories) {
-                            Text(
-                                stringResource(R.string.s836, coreType.displayName),
-                                color = Coral,
-                                fontSize = 9.sp
-                            )
-                        }
-                        // 选中版本与当前服务器版本不匹配红字提示（模组条目下方）
-                        if (selectedModVersion.isNotBlank() && currentServerVersion.isNotBlank() && selectedModVersion != currentServerVersion) {
-                            Text(
-                                stringResource(R.string.s1063, selectedModVersion, currentServerVersion),
-                                color = Coral,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        } else if (hit.description.isNotBlank()) {
-                            Text(hit.description, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Button(
-                        onClick = { onInstallModrinth(hit, selectedModVersion) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Mint),
-                        shape = McShape.ControlCompact
-                    ) {
-                        Text(stringResource(R.string.s837), color = Color.White, fontSize = 11.sp)
-                    }
-                    }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            TextButton(
-                onClick = onLoadMoreModrinth,
-                enabled = !isLoadingMore,
-                modifier = Modifier.fillMaxWidth().height(36.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-            ) { Text(if (isLoadingMore) stringResource(R.string.plx_loading) else stringResource(R.string.pl_load_more), color = Indigo, fontSize = 11.sp) }
         }
     }
 
-    // 模组详情对话框
-    ModrinthDetailDialog(detailHit) { detailHit = null }
+    // Modrinth 模组获取（统一高质感检索卡）
+    val coreLoader = if (coreType == ServerCore.Fabric || coreType == ServerCore.Quilt) "fabric" else "forge"
+    ModrinthDiscoveryCard(
+        title = stringResource(R.string.s831),
+        subtitle = stringResource(R.string.s832),
+        searchPlaceholder = stringResource(R.string.s833),
+        results = modrinthResults,
+        loaders = modrinthLoaders,
+        gameVersions = modrinthGameVersions,
+        selectedVersion = selectedModVersion,
+        currentServerVersion = currentServerVersion,
+        expectedLoader = coreLoader,
+        loaderMismatchMessage = { stringResource(R.string.s836, coreType.displayName) },
+        onSetVersion = onSetModVersion,
+        onSearch = onSearchModrinth,
+        onInstall = onInstallModrinth,
+        onLoadMore = onLoadMoreModrinth,
+        isLoadingMore = isLoadingMore
+    )
 }
 
-/** 插件页 Modrinth 资源检索（布局与模组页统一） */
+// ── 统一 Modrinth 资源检索卡（模组 & 插件共用） ────────────────────────
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PluginModrinthCard(
+private fun ModrinthDiscoveryCard(
+    title: String,
+    subtitle: String,
+    searchPlaceholder: String,
     results: List<PluginManager.ModrinthHit>,
     loaders: List<String>,
     gameVersions: List<String>,
     selectedVersion: String,
     currentServerVersion: String,
+    expectedLoader: String,
+    loaderMismatchMessage: @Composable () -> String,
     onSetVersion: (String) -> Unit,
     onSearch: (String, List<String>, String, String) -> Unit,
     onInstall: (PluginManager.ModrinthHit, String) -> Unit,
     onLoadMore: () -> Unit,
     isLoadingMore: Boolean
 ) {
-    var query by remember { mutableStateOf("") }
-    var selectedLoaders by remember { mutableStateOf(setOf<String>()) }
+    var query by rememberSaveable(title) { mutableStateOf("") }
+    var selectedLoaders by remember(title) { mutableStateOf(setOf<String>()) }
     var detailHit by remember { mutableStateOf<PluginManager.ModrinthHit?>(null) }
-    var sortIndex by remember { mutableStateOf(0) }
-    val sortOptions = listOf("downloads" to stringResource(R.string.s825), "relevance" to stringResource(R.string.s826), "newest" to stringResource(R.string.s827))
+    var sortIndex by rememberSaveable(title) { mutableIntStateOf(0) }
+    val sortOptions = listOf(
+        "downloads" to stringResource(R.string.s825),
+        "relevance" to stringResource(R.string.s826),
+        "newest" to stringResource(R.string.s827)
+    )
     var sortMenuOpen by remember { mutableStateOf(false) }
     var versionMenuOpen by remember { mutableStateOf(false) }
-    // 插件页统一使用 Modrinth 插件库（project_type=plugin，加载器以 bukkit/paper 为主）
-    val coreLoader = "bukkit"
+    var loadersExpanded by remember { mutableStateOf(false) }
 
-    McCard(title = stringResource(R.string.s1068)) {
-        Text(
-            stringResource(R.string.s1069),
-            color = Muted,
-            fontSize = 10.sp
+    val triggerSearch = {
+        if (query.isNotBlank()) {
+            onSearch(query.trim(), selectedLoaders.toList(), sortOptions[sortIndex].first, selectedVersion)
+        }
+    }
+
+    TonalSurfaceCard(animateSize = true) {
+        CardHeaderRow(
+            icon = Icons.Outlined.Search,
+            iconBg = IndigoSoft,
+            iconTint = Indigo,
+            title = title,
+            trailing = if (results.isNotEmpty()) {
+                { StatusDotPill(text = "${results.size}", color = Indigo, showDot = false) }
+            } else null
         )
-        Spacer(Modifier.height(6.dp))
-        // 搜索框 + 排序 + 搜索按钮
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(stringResource(R.string.s1070), fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(1f).skinTileOverlay(SkinTileSlots.INPUT_FIELD, McShape.ControlCompact),
-                shape = McShape.ControlCompact
+        Spacer(Modifier.height(5.dp))
+        Text(subtitle, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(10.dp))
+
+        // 行 1：完整宽度搜索框 + 搜索按钮（不再被排序按钮挤窄）
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            CompactSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = searchPlaceholder,
+                onSearch = triggerSearch,
+                modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.size(6.dp))
-            Box {
-                OutlinedButton(
-                    onClick = { sortMenuOpen = true },
-                    shape = McShape.ControlCompact
-                ) {
-                    Text(sortOptions[sortIndex].second, fontSize = 11.sp, color = Indigo)
-                }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                    sortOptions.forEachIndexed { i, (_, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label, fontSize = 12.sp) },
-                            onClick = { sortIndex = i; sortMenuOpen = false }
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.size(6.dp))
+            Spacer(Modifier.width(8.dp))
             Button(
-                modifier = Modifier.skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact),
-                onClick = { onSearch(query.trim(), selectedLoaders.toList(), sortOptions[sortIndex].first, selectedVersion) },
+                onClick = triggerSearch,
                 enabled = query.isNotBlank(),
                 colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
-                shape = McShape.ControlCompact
+                shape = McShape.ControlCompact,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact)
             ) {
-                Text(stringResource(R.string.s834), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.s834), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        // 版本筛选 ｜ 加载器 下拉
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.s1061), color = Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.size(6.dp))
+
+        Spacer(Modifier.height(9.dp))
+
+        // 行 2：版本 / 排序 / 加载器 三个整齐胶囊控件
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // MC 版本选择胶囊
             Box {
-                OutlinedButton(
-                    onClick = { versionMenuOpen = true },
-                    shape = McShape.ControlCompact
-                ) {
-                    Text(
-                        if (selectedVersion.isNotBlank()) selectedVersion else "--",
-                        fontSize = 11.sp,
-                        color = Indigo,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                FilterDropdownPill(
+                    label = "${stringResource(R.string.s1061)}: ${selectedVersion.ifBlank { "--" }}",
+                    highlighted = selectedVersion.isNotBlank(),
+                    expanded = versionMenuOpen,
+                    onClick = { versionMenuOpen = true }
+                )
                 DropdownMenu(expanded = versionMenuOpen, onDismissRequest = { versionMenuOpen = false }) {
                     if (gameVersions.isEmpty()) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.s1062), fontSize = 11.sp) }, onClick = { versionMenuOpen = false })
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.s1062), fontSize = 12.sp, color = Muted) },
+                            onClick = { versionMenuOpen = false }
+                        )
                     }
                     gameVersions.forEach { v ->
+                        val isCurrent = v == currentServerVersion
                         DropdownMenuItem(
-                            text = { Text(v, fontSize = 11.sp, color = if (v == currentServerVersion) Indigo else Muted) },
+                            text = {
+                                Text(
+                                    v,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) Indigo else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
                             onClick = { onSetVersion(v); versionMenuOpen = false }
                         )
                     }
                 }
             }
-            Spacer(Modifier.size(8.dp))
-            Text(stringResource(R.string.s835), color = Muted, fontSize = 10.sp)
-        }
-        if (selectedVersion.isNotBlank() && currentServerVersion.isNotBlank() && selectedVersion != currentServerVersion) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                stringResource(R.string.s1063, selectedVersion, currentServerVersion),
-                color = Coral,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        // 加载器多选筛选（可展开列表，避免元素零散排布）
-        if (loaders.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            LoaderFilterSection(
-                loaders = loaders,
-                selected = selectedLoaders,
-                onToggle = { loader ->
-                    selectedLoaders = if (loader in selectedLoaders) selectedLoaders - loader else selectedLoaders + loader
-                }
-            )
-        }
-        // 结果列表（条目下方红字提示版本不匹配）
-        if (results.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            results.forEach { hit ->
-                key(hit.slug) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 5.dp)
-                            .clickable { detailHit = hit },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                    ModrinthIcon(hit.icon_url)
-                    Spacer(Modifier.size(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(hit.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val downloadsText = formatModrinthDownloads(hit.downloads)
-                        Text(
-                            "${hit.author} · $downloadsText",
-                            color = Muted,
-                            fontSize = 10.sp
+
+            // 排序方式胶囊
+            Box {
+                FilterDropdownPill(
+                    label = sortOptions[sortIndex].second,
+                    highlighted = sortIndex != 0,
+                    expanded = sortMenuOpen,
+                    onClick = { sortMenuOpen = true }
+                )
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    sortOptions.forEachIndexed { i, (_, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (i == sortIndex) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (i == sortIndex) Indigo else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = { sortIndex = i; sortMenuOpen = false }
                         )
-                        if (hit.categories.isNotEmpty() && coreLoader !in hit.categories) {
-                            Text(
-                                stringResource(R.string.s1071, coreLoader),
-                                color = Coral,
-                                fontSize = 9.sp
-                            )
-                        }
-                        if (selectedVersion.isNotBlank() && currentServerVersion.isNotBlank() && selectedVersion != currentServerVersion) {
-                            Text(
-                                stringResource(R.string.s1063, selectedVersion, currentServerVersion),
-                                color = Coral,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        } else if (hit.description.isNotBlank()) {
-                            Text(hit.description, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Button(
-                        onClick = { onInstall(hit, selectedVersion) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Mint),
-                        shape = McShape.ControlCompact
-                    ) {
-                        Text(stringResource(R.string.s837), color = Color.White, fontSize = 11.sp)
-                    }
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            TextButton(
-                onClick = onLoadMore,
-                enabled = !isLoadingMore,
-                modifier = Modifier.fillMaxWidth().height(36.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-            ) { Text(if (isLoadingMore) stringResource(R.string.plx_loading) else stringResource(R.string.pl_load_more), color = Indigo, fontSize = 11.sp) }
+
+            // 加载器筛选展开胶囊
+            if (loaders.isNotEmpty()) {
+                Surface(
+                    onClick = { loadersExpanded = !loadersExpanded },
+                    shape = McShape.Circle,
+                    color = if (selectedLoaders.isNotEmpty() || loadersExpanded) IndigoSoft else FieldGray,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selectedLoaders.isNotEmpty() || loadersExpanded) Indigo.copy(alpha = 0.35f) else Line.copy(alpha = 0.7f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = if (selectedLoaders.isNotEmpty() || loadersExpanded) Indigo else Muted,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (selectedLoaders.isNotEmpty()) stringResource(R.string.ui_loader_selected, selectedLoaders.size)
+                            else stringResource(R.string.s835).substringBefore("（").substringBefore("(").trim(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedLoaders.isNotEmpty() || loadersExpanded) Indigo else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            if (loadersExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = if (selectedLoaders.isNotEmpty() || loadersExpanded) Indigo else Muted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 版本不匹配提醒
+        val versionMismatch = selectedVersion.isNotBlank() &&
+            currentServerVersion.isNotBlank() &&
+            selectedVersion != currentServerVersion
+        if (versionMismatch) {
+            Spacer(Modifier.height(8.dp))
+            NoticeBanner(
+                text = stringResource(R.string.s1063, selectedVersion, currentServerVersion),
+                color = Coral,
+                background = CoralSoft
+            )
+        }
+
+        // 可展开加载器多选芯片
+        if (loaders.isNotEmpty()) {
+            AnimatedCardVisibility(visible = loadersExpanded) {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.s835), color = Muted, fontSize = 10.5.sp)
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        loaders.forEach { loader ->
+                            val isSelected = loader in selectedLoaders
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedLoaders = if (isSelected) selectedLoaders - loader else selectedLoaders + loader
+                                },
+                                label = { Text(loader, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = IndigoSoft,
+                                    selectedLabelColor = Indigo
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 搜索结果列表
+        if (results.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                results.forEach { hit ->
+                    key(hit.slug) {
+                        val loaderIncompatible = hit.categories.isNotEmpty() && expectedLoader !in hit.categories
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pressScale(0.99f)
+                                .clickable { detailHit = hit },
+                            shape = McShape.Row,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(1.dp, Line.copy(alpha = 0.65f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ModrinthIcon(hit.icon_url, size = 42.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        hit.title,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "${hit.author} · ${formatModrinthDownloads(hit.downloads)}",
+                                        color = Muted,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (loaderIncompatible) {
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            loaderMismatchMessage(),
+                                            color = Coral,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (hit.description.isNotBlank()) {
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            hit.description,
+                                            color = Muted,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Button(
+                                    onClick = { onInstall(hit, selectedVersion) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Mint),
+                                    shape = McShape.ControlCompact,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.s837),
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                onClick = { if (!isLoadingMore) onLoadMore() },
+                shape = McShape.ControlCompact,
+                color = IndigoSoft.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (isLoadingMore) 0.75f else 1f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    if (isLoadingMore) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Indigo
+                        )
+                        Spacer(Modifier.width(7.dp))
+                    }
+                    Text(
+                        if (isLoadingMore) stringResource(R.string.plx_loading) else stringResource(R.string.pl_load_more),
+                        color = Indigo,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 
-    // 插件详情对话框（Modrinth 搜索结果）
     ModrinthDetailDialog(detailHit) { detailHit = null }
+}
+
+@Composable
+private fun FilterDropdownPill(
+    label: String,
+    highlighted: Boolean,
+    expanded: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = McShape.Circle,
+        color = if (highlighted) IndigoSoft else FieldGray,
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) Indigo.copy(alpha = 0.3f) else Line.copy(alpha = 0.7f)
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlighted) Indigo else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (highlighted) Indigo else Muted,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+    }
 }
 
 /** Modrinth 下载量格式化 */
@@ -1695,8 +2183,7 @@ private fun formatModrinthDownloads(d: Long): String = when {
     else -> stringResource(R.string.s840, d)
 }
 
-/** Modrinth 模组图标（网络加载，失败显示占位） */
-/** 可展开的加载器筛选列表：默认收起（显示标题+已选数量），点击展开多选，避免元素零散排布 */
+/** 保留旧预览与外部复用入口的加载器折叠组件。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LoaderFilterSection(
@@ -1709,16 +2196,16 @@ private fun LoaderFilterSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(McShape.Row)
                 .background(FieldGray)
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 stringResource(R.string.s835),
                 color = Muted,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
@@ -1726,22 +2213,28 @@ private fun LoaderFilterSection(
                 Text(
                     stringResource(R.string.ui_loader_selected, selected.size),
                     color = Indigo,
-                    fontSize = 10.sp
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
-                Spacer(Modifier.size(6.dp))
+                Spacer(Modifier.width(6.dp))
             }
-            Text(if (expanded) "▾" else "▸", color = Muted, fontSize = 11.sp)
+            Icon(
+                if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = Muted,
+                modifier = Modifier.size(16.dp)
+            )
         }
         AnimatedCardVisibility(visible = expanded) {
             Column {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     loaders.forEach { loader ->
                         val isSelected = loader in selected
                         FilterChip(
                             selected = isSelected,
                             onClick = { onToggle(loader) },
-                            label = { Text(loader, fontSize = 10.sp) },
+                            label = { Text(loader, fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = IndigoSoft,
                                 selectedLabelColor = Indigo
@@ -1755,6 +2248,7 @@ private fun LoaderFilterSection(
 }
 
 /** Modrinth 搜索结果详情对话框（模组/插件通用）：作者/下载量/分类/描述 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModrinthDetailDialog(hit: PluginManager.ModrinthHit?, onDismiss: () -> Unit) {
     val h = hit ?: return
@@ -1762,44 +2256,57 @@ private fun ModrinthDetailDialog(hit: PluginManager.ModrinthHit?, onDismiss: () 
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ModrinthIcon(h.icon_url, size = 30.dp)
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    h.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                ModrinthIcon(h.icon_url, size = 38.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        h.title,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "${h.author} · ${formatModrinthDownloads(h.downloads)}",
+                        color = Muted,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "${h.author} · ${formatModrinthDownloads(h.downloads)}",
-                    color = Muted,
-                    fontSize = 12.sp
-                )
                 if (h.categories.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        h.categories.forEach { cat ->
+                            BadgeChip(text = cat, color = Indigo, bg = IndigoSoft)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(McShape.Row)
+                        .background(FieldGray.copy(alpha = 0.55f))
+                        .padding(11.dp)
+                ) {
                     Text(
-                        h.categories.joinToString(" · "),
-                        color = Indigo,
-                        fontSize = 11.sp
+                        h.description.ifBlank { "-" },
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = Ink
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    h.description.ifBlank { "-" },
-                    fontSize = 13.sp,
-                    color = com.mineserve.mobile.ui.theme.Ink
-                )
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.s620))
+                Text(stringResource(R.string.s620), color = Indigo, fontWeight = FontWeight.SemiBold)
             }
         }
     )
@@ -1809,7 +2316,7 @@ private fun ModrinthDetailDialog(hit: PluginManager.ModrinthHit?, onDismiss: () 
 private val modrinthIconCache = LruCache<String, Bitmap>(64)
 
 @Composable
-private fun ModrinthIcon(url: String, size: Dp = 32.dp) {
+private fun ModrinthIcon(url: String, size: Dp = 36.dp) {
     var bitmap by remember(url) {
         mutableStateOf(if (url.isNotBlank()) modrinthIconCache.get(url) else null)
     }
@@ -1830,7 +2337,7 @@ private fun ModrinthIcon(url: String, size: Dp = 32.dp) {
                 com.mineserve.mobile.data.Tls13Compat.configure(connection)
                 connection.connectTimeout = 8000
                 connection.readTimeout = 8000
-                connection.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
+                connection.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
                 val bytes = connection.inputStream.use { it.readBytes() }
                 decodeModrinthIcon(bytes)?.also { decoded ->
                     modrinthIconCache.put(url, decoded)
@@ -1858,12 +2365,17 @@ private fun ModrinthIcon(url: String, size: Dp = 32.dp) {
                 contentScale = ContentScale.Crop
             )
         } else {
-            Text("🟦", fontSize = 14.sp)
+            Icon(
+                Icons.Outlined.Extension,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier.size(size * 0.52f)
+            )
         }
     }
 }
 
-/** Plugin cards render icons at 32dp, so retaining full-size remote artwork only wastes memory. */
+/** Plugin cards render icons at ~42dp, so retaining full-size remote artwork only wastes memory. */
 private fun decodeModrinthIcon(bytes: ByteArray): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)

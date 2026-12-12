@@ -192,6 +192,12 @@ internal class RuntimePaths(
 
         val javaHomeDir = resolvedJava?.first?.let { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
         val resolvedVendor = resolvedJava?.second
+        val bestJdkDir = (preferredJavaVersion
+            ?.takeIf { it != JavaVersion.Java8 }
+            ?.let { v -> resolveHostJavaHome(v, JavaVendor.Termux)?.first }
+            ?: listOf(JavaVersion.Java25, JavaVersion.Java21, JavaVersion.Java17, JavaVersion.Java11)
+                .firstNotNullOfOrNull { v -> resolveHostJavaHome(v, JavaVendor.Termux)?.first })
+            ?.let { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
         val baseRuntimeLibs = nativeRuntimeLibDirs()
             .map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
             .joinToString(":") { it.absolutePath }
@@ -204,6 +210,8 @@ internal class RuntimePaths(
             appendLine("export PREFIX='${nativeRuntimeDir.absolutePath}'")
             appendLine("export HOME='${homeDir.absolutePath}'")
             appendLine("export TMPDIR='${tmpDir.absolutePath}'")
+            appendLine("export TEMP='${tmpDir.absolutePath}'")
+            appendLine("export TMP='${tmpDir.absolutePath}'")
             appendLine("export MINEXA_NATIVE_LIB='$nativeLib'")
             appendLine("export FONTCONFIG_PATH='${fontConf.parentFile?.absolutePath ?: ""}'")
             appendLine("export FONTCONFIG_FILE='${fontConf.absolutePath}'")
@@ -223,8 +231,17 @@ internal class RuntimePaths(
                         (if (baseRuntimeLibs.isNotEmpty()) ":$baseRuntimeLibs" else "") +
                         ":/system/lib64\"; " +
                         "${ipv6Preload}JAVA_HOME=\"\$_jh\" EC_LIBJLI=\"\$_jli\" LD_LIBRARY_PATH=\"\$_lp\" " +
-                        "'$nativeLib/${NativeLibraryBundler.LAUNCHER_LIB}' -Djdk.lang.Process.launchMechanism=FORK \"\$@\"; }"
+                        "'$nativeLib/${NativeLibraryBundler.LAUNCHER_LIB}' -Djdk.lang.Process.launchMechanism=FORK -Djava.io.tmpdir=\"\${TMPDIR:-${tmpDir.absolutePath}}\" \"\$@\"; }"
                 )
+            }
+            if (bestJdkDir != null && nativeLib.isNotEmpty()) {
+                appendLine("export MINEXA_JDK_HOME='${bestJdkDir.absolutePath}'")
+                val jdkInvoke = "local _jdk=\"\${JAVA_HOME:-}\"; " +
+                    "[ -f \"\$_jdk/bin/javac\" ] || _jdk='${bestJdkDir.absolutePath}'; " +
+                    "JAVA_HOME=\"\$_jdk\" java"
+                appendLine("javac() { $jdkInvoke -m jdk.compiler/com.sun.tools.javac.Main \"\$@\"; }")
+                appendLine("jar() { $jdkInvoke -m jdk.jartool/sun.tools.jar.Main \"\$@\"; }")
+                appendLine("javap() { $jdkInvoke -m jdk.jdeps/com.sun.tools.javap.Main \"\$@\"; }")
             }
             if (nativeLib.isNotEmpty()) {
                 appendLine(

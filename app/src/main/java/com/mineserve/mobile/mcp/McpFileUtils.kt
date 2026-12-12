@@ -83,6 +83,33 @@ object McpFileUtils {
     }
 
     /**
+     * 读取文件从 [fromOffset] 之后新追加的日志行（UTF-8）。
+     * 若文件尚未存在、长度为 0 或无新增内容返回空列表；若发生日志轮转（当前长度小于 [fromOffset]）
+     * 或 [fromOffset] < 0，则安全回退读取文件末尾最多 [maxLines] 行。
+     */
+    fun readAppendedLines(
+        file: File,
+        fromOffset: Long,
+        maxLines: Int = 60,
+        maxBytes: Long = 32L * 1024
+    ): List<String> {
+        if (maxLines <= 0 || !file.isFile) return emptyList()
+        val size = file.length()
+        if (size <= 0L) return emptyList()
+        if (fromOffset < 0L || size < fromOffset) {
+            return tailLines(file, maxLines, maxBytes)
+        }
+        if (size == fromOffset) return emptyList()
+        RandomAccessFile(file, "r").use { raf ->
+            val actualSize = raf.length()
+            if (actualSize <= fromOffset) return emptyList()
+            val clippedStart = maxOf(fromOffset, actualSize - maxBytes)
+            val dropFirst = clippedStart > fromOffset
+            return readFrom(raf, clippedStart, actualSize, dropFirstLine = dropFirst).takeLast(maxLines)
+        }
+    }
+
+    /**
      * 递归删除目录/文件，返回实际删掉的条目数（不含失败的）。
      *
      * **绝不能自己写 `File.isDirectory` + `listFiles()` 递归**：`isDirectory` 会跟随
@@ -102,6 +129,95 @@ object McpFileUtils {
             val n = input.read(head)
             (0 until (n.coerceAtLeast(0))).any { head[it] == 0.toByte() }
         }
+
+    data class TextEdit(val oldText: String, val newText: String)
+
+    data class TextEditOutcome(
+        val updatedText: String,
+        val replacements: Int,
+        val firstChangedLine: Int,
+        val lineDelta: Int
+    )
+
+    /**
+     * 对文本内容按顺序原子执行一组精确字符串替换：
+     * - 自动兼容 CRLF/LF 换行符（匹配前统一按 LF，写回时恢复原文件是否使用 CRLF）；
+     * - 默认要求每条 `oldText` 唯一匹配（`replaceAll=false`），0 匹配或多匹配均报错且不产生半成品。
+     */
+    fun applyTextEdits(
+        original: String,
+        edits: List<TextEdit>,
+        replaceAll: Boolean = false
+    ): Result<TextEditOutcome> {
+        if (edits.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No edits provided: specify old_text/new_text or edits array."))
+        }
+        val usesCrlf = original.contains("\r\n")
+        var current = if (usesCrlf) original.replace("\r\n", "\n") else original
+        val originalLineCount = countLines(current)
+        var totalReplacements = 0
+        var firstChangedLine = Int.MAX_VALUE
+
+        for ((idx, rawEdit) in edits.withIndex()) {
+            val oldNorm = rawEdit.oldText.replace("\r\n", "\n")
+            val newNorm = rawEdit.newText.replace("\r\n", "\n")
+            if (oldNorm.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Edit #${idx + 1}: old_text must not be empty."))
+            }
+            val matchPositions = findOccurrences(current, oldNorm)
+            if (matchPositions.isEmpty()) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "Edit #${idx + 1}: old_text not found in file (verify exact text, quotes, and indentation)."
+                    )
+                )
+            }
+            if (matchPositions.size > 1 && !replaceAll) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "Edit #${idx + 1}: old_text matched ${matchPositions.size} locations; include more surrounding context or pass replace_all=true."
+                    )
+                )
+            }
+            val firstLine = 1 + current.substring(0, matchPositions.first()).count { it == '\n' }
+            if (firstLine < firstChangedLine) firstChangedLine = firstLine
+
+            current = if (replaceAll) {
+                totalReplacements += matchPositions.size
+                current.replace(oldNorm, newNorm)
+            } else {
+                totalReplacements += 1
+                val pos = matchPositions.first()
+                current.substring(0, pos) + newNorm + current.substring(pos + oldNorm.length)
+            }
+        }
+
+        val lineDelta = countLines(current) - originalLineCount
+        val restored = if (usesCrlf) current.replace("\n", "\r\n") else current
+        return Result.success(
+            TextEditOutcome(
+                updatedText = restored,
+                replacements = totalReplacements,
+                firstChangedLine = if (firstChangedLine == Int.MAX_VALUE) 1 else firstChangedLine,
+                lineDelta = lineDelta
+            )
+        )
+    }
+
+    private fun findOccurrences(haystack: String, needle: String): List<Int> {
+        val positions = mutableListOf<Int>()
+        var start = 0
+        while (start <= haystack.length - needle.length) {
+            val found = haystack.indexOf(needle, startIndex = start)
+            if (found < 0) break
+            positions += found
+            start = found + needle.length
+        }
+        return positions
+    }
+
+    private fun countLines(text: String): Int =
+        if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
 
     /**
      * 从远端下载 URL 推导安全的落盘文件名。

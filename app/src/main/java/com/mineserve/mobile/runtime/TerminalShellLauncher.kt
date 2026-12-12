@@ -130,6 +130,10 @@ internal class TerminalShellLauncher(
         if (!prootManager.repairUbuntuRootfs(profile)) return null
 
         val shellPaths = prepareProotShellPaths(profile)
+        val extraBinds = buildList {
+            add("${shellPaths.workspaceDir.absolutePath}:${TermuxRuntime.GUEST_SERVER_DIR}")
+            if (paths.serversDir.isDirectory) add("${paths.serversDir.absolutePath}:/mnt/servers")
+        }
         val cmd = ProotCommandBuilder.build(
             ProotCommandBuilder.Spec(
                 prootPath = proot.absolutePath,
@@ -139,7 +143,7 @@ internal class TerminalShellLauncher(
                 workDir = "/root",
                 killOnExit = true,
                 sysvipc = true,
-                extraBinds = listOf("${shellPaths.workspaceDir.absolutePath}:${TermuxRuntime.GUEST_SERVER_DIR}"),
+                extraBinds = extraBinds,
                 extraEnv = listOf("TERM=xterm-256color", "COLORTERM=true"),
                 includeDebianFrontend = false,
                 includeTimeZone = true,
@@ -207,20 +211,25 @@ internal class TerminalShellLauncher(
     /**
      * 执行 Termux shell 命令，输出逐行回调（Termux 终端面板专用，不与 MC 日志混流）。
      */
-    fun execTermux(command: String, onLine: (String) -> Unit): Int {
+    fun execTermux(
+        command: String,
+        onProcessStarted: ((Process) -> Unit)? = null,
+        onLine: (String) -> Unit
+    ): Int {
         val sh = paths.nativeShellBinary()?.absolutePath ?: "/system/bin/sh"
         val rc = runCatching { paths.ensureShellRcFile() }.getOrNull()
         val wrapped = if (rc != null) ". ${paths.shellQuote(rc.absolutePath)}; $command" else command
-        return executor.execWithOutput(sh, "-c", wrapped, onLine = onLine)
+        return executor.execWithOutput(sh, "-c", wrapped, onProcessStarted = onProcessStarted, onLine = onLine)
     }
 
     /** 按指定容器执行一次性终端命令（主要供无 PTY 场景降级使用）。 */
     fun execContainerCommand(
         container: TerminalContainer,
         command: String,
+        onProcessStarted: ((Process) -> Unit)? = null,
         onLine: (String) -> Unit
     ): Int = when (container) {
-        is TerminalContainer.Native -> execTermux(command, onLine)
+        is TerminalContainer.Native -> execTermux(command, onProcessStarted, onLine)
         is TerminalContainer.Termux -> {
             if (!termuxInstaller.isReady()) {
                 onLine("[termux] Termux 环境尚未安装")
@@ -250,6 +259,7 @@ internal class TerminalShellLauncher(
                             "PROOT_TMP_DIR" to tmpDir.absolutePath,
                             "TMPDIR" to tmpDir.absolutePath
                         ),
+                        onProcessStarted = onProcessStarted,
                         onLine = onLine
                     )
                 }
@@ -264,6 +274,10 @@ internal class TerminalShellLauncher(
             } else {
                 val proot = paths.nativeProotBinary()?.absolutePath ?: "proot"
                 val shellPaths = prepareProotShellPaths(profile)
+                val extraBinds = buildList {
+                    add("${shellPaths.workspaceDir.absolutePath}:${TermuxRuntime.GUEST_SERVER_DIR}")
+                    if (paths.serversDir.isDirectory) add("${paths.serversDir.absolutePath}:/mnt/servers")
+                }
                 val args = ProotCommandBuilder.build(
                     ProotCommandBuilder.Spec(
                         prootPath = proot,
@@ -273,7 +287,7 @@ internal class TerminalShellLauncher(
                         workDir = "/root",
                         killOnExit = true,
                         sysvipc = true,
-                        extraBinds = listOf("${shellPaths.workspaceDir.absolutePath}:${TermuxRuntime.GUEST_SERVER_DIR}"),
+                        extraBinds = extraBinds,
                         includeDebianFrontend = true,
                         includeTimeZone = true,
                         shellMode = ProotCommandBuilder.ShellMode.LOGIN,
@@ -285,6 +299,7 @@ internal class TerminalShellLauncher(
                 executor.execWithOutput(
                     *args.toTypedArray(),
                     env = prootManager.prootEnvironment(),
+                    onProcessStarted = onProcessStarted,
                     onLine = onLine
                 )
             }

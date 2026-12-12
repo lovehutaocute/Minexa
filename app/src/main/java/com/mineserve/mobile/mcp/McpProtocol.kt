@@ -8,12 +8,39 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** MCP 工具分类（供 UI 分组展示与 SKILL.md 生成，不暴露到 JSON-RPC schema） */
+enum class McpToolCategory(val id: String, val labelZh: String, val labelEn: String) {
+    Server("server", "服务器管理", "Server"),
+    Console("console", "控制台与命令", "Console"),
+    Properties("properties", "服务端配置", "Properties"),
+    Players("players", "玩家管理", "Players"),
+    Files("files", "文件管理", "Files"),
+    ModsPlugins("mods_plugins", "模组与插件", "Mods & Plugins"),
+    WorldsBackups("worlds_backups", "世界与备份", "Worlds & Backups"),
+    Bds("bds", "BDS 专项", "BDS"),
+    Runtime("runtime", "运行环境与依赖", "Runtime"),
+    Diagnostics("diagnostics", "日志与诊断", "Diagnostics"),
+    NetworkAutomation("network_automation", "网络与自动化", "Network & Automation"),
+    ConfigJobs("config_jobs", "应用配置与任务", "Config & Jobs")
+}
+
 /** 一个 MCP 工具的定义（协议数据，纯 JVM，可单测） */
 data class McpToolDef(
     val name: String,
     val description: String,
-    val inputSchema: JsonObject
-)
+    val inputSchema: JsonObject,
+    val category: McpToolCategory = McpToolCategory.Server
+) {
+    /** 提取入参名与是否必填，供 UI 展示工具参数概览 */
+    fun parameterSpecs(): List<Pair<String, Boolean>> {
+        val props = inputSchema["properties"] as? JsonObject ?: return emptyList()
+        val req = (inputSchema["required"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+            ?.toSet()
+            .orEmpty()
+        return props.keys.map { it to (it in req) }
+    }
+}
 
 /** 工具执行结果：text 会作为 text content 返回给客户端 */
 data class McpToolResult(val text: String, val isError: Boolean = false)

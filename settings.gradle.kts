@@ -20,4 +20,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MCServerManager"
-include(":app")
+include(":app", ":ai-agent-api", ":ai-agent-runtime")

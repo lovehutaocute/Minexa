@@ -212,14 +212,15 @@ internal class McProcessSupervisor(
      * 执行 Termux shell 命令，输出逐行回调（Termux 终端面板专用，不与 MC 日志混流）。
      */
     fun execTermux(command: String, onLine: (String) -> Unit): Int =
-        terminalShellLauncher.execTermux(command, onLine)
+        terminalShellLauncher.execTermux(command, onLine = onLine)
 
     /** 按指定容器执行一次性终端命令（主要供无 PTY 场景降级使用）。 */
     fun execContainerCommand(
         container: TerminalContainer,
         command: String,
+        onProcessStarted: ((Process) -> Unit)? = null,
         onLine: (String) -> Unit
-    ): Int = terminalShellLauncher.execContainerCommand(container, command, onLine)
+    ): Int = terminalShellLauncher.execContainerCommand(container, command, onProcessStarted, onLine)
 
     private fun launchManagedServerProcess(spec: ManagedProcessSpec): Process = launchManagedServerProcess(
         label = spec.label,

@@ -680,6 +680,9 @@ class McViewModel(
     /** 检查更新：manual=true 来自设置页（显示检查进度 + 失败提示）；auto=true 启动检查（失败静默 + 有新版发通知） */
     fun checkForUpdate(manual: Boolean = false) = appUpdateDelegate.checkForUpdate(manual)
 
+    /** 若本次会话尚未完成过有效更新检测，在回到前台且联网时轻量补检一次 */
+    fun retryAutoCheckForUpdateIfNeeded() = appUpdateDelegate.retryAutoCheckIfNeeded()
+
     fun showUpdateDialog() = appUpdateDelegate.showUpdateDialog()
 
     fun skipCurrentUpdate() = appUpdateDelegate.skipCurrentUpdate()

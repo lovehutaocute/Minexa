@@ -3,7 +3,6 @@ package com.mineserve.mobile.mcp
 import com.mineserve.mobile.data.InstalledCore
 import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.ServerRepository
-import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -36,13 +35,13 @@ internal object McpServers {
             )
     }
 
-    /** 读配置 + 解析目标服务器，供大部分工具直接用。 */
+    /** 读配置 + 解析目标服务器，供大部分工具直接用（读权威内存态，避免 DataStore 300ms debounce 窗口陈旧）。 */
     suspend fun resolve(
         repo: ServerRepository,
         args: JsonObject?,
         key: String = "server"
     ): Pair<McConfig, InstalledCore> {
-        val config = repo.configFlow.first()
+        val config = repo.currentConfig()
         return config to pick(config, McpArgs.string(args, key))
     }
 

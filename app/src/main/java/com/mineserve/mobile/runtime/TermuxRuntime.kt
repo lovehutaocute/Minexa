@@ -551,8 +551,11 @@ class TermuxRuntime(context: Context) {
     fun execContainerCommand(
         container: TerminalContainer,
         command: String,
+        onProcessStarted: ((Process) -> Unit)? = null,
         onLine: (String) -> Unit
-    ): Int = processSupervisor.execContainerCommand(container, command, onLine)
+    ): Int = processSupervisor.execContainerCommand(container, command, onProcessStarted, onLine)
+
+    fun destroyProcessTree(process: Process) = executor.destroyProcessTree(process)
 
     fun sendTermuxInput(input: String): Boolean = executor.sendInteractiveInput(input)
 

@@ -1,6 +1,10 @@
 package com.mineserve.mobile.ui.screens
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,10 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.HealthAndSafety
@@ -27,10 +35,21 @@ import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import com.mineserve.ai.api.AiPermissionMode
+import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -39,12 +58,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.McSurfaceCard
+import com.mineserve.mobile.ui.StatusDotPill
+import com.mineserve.mobile.ui.theme.Coral
+import com.mineserve.mobile.ui.theme.CoralSoft
 import com.mineserve.mobile.ui.theme.Indigo
+import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.LocalSkin
 import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
+import com.mineserve.mobile.ui.theme.Mint
+import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.pressScale
+import com.mineserve.mobile.ui.theme.rememberTickHaptic
 
 private data class MoreEntry(val title: String, val description: String, val icon: ImageVector, val onClick: () -> Unit)
 
@@ -65,6 +92,7 @@ private const val DESC_MAX_LINES = 3
 
 @Composable
 fun MoreScreen(
+    onAiAgent: () -> Unit = {},
     onNetwork: () -> Unit,
     onBackup: () -> Unit,
     onDiagnostics: () -> Unit,
@@ -113,6 +141,133 @@ fun MoreScreen(
             horizontalArrangement = Arrangement.spacedBy(McSpacing.Row),
             verticalArrangement = Arrangement.spacedBy(McSpacing.Row)
         ) {
+            item(key = "ai-agent-featured", span = { GridItemSpan(2) }) {
+                val appContext = LocalContext.current.applicationContext as McApplication
+                val aiMgr = remember(appContext) { appContext.aiAgentManager }
+                val aiBusy by aiMgr.isBusy.collectAsState()
+                val aiApproval by aiMgr.pendingApproval.collectAsState()
+                val aiSettings by aiMgr.settings.collectAsState()
+                val tickHaptic = rememberTickHaptic()
+                val accentColor = when {
+                    aiApproval != null -> Coral
+                    aiBusy -> Mint
+                    else -> Indigo
+                }
+                McSurfaceCard(
+                    onClick = {
+                        tickHaptic()
+                        onAiAgent()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressScale(pressedScale = 0.985f),
+                    shape = McShape.Card
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        accentColor.copy(alpha = 0.08f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = accentColor.copy(alpha = 0.22f),
+                                shape = McShape.Card
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(accentColor.copy(alpha = 0.08f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = accentColor.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(13.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_minexa_ai),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(38.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.ai_agent_title),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    when {
+                                        aiApproval != null -> StatusDotPill(
+                                            text = "待确认",
+                                            color = Coral,
+                                            pulsing = true
+                                        )
+                                        aiBusy -> StatusDotPill(
+                                            text = "运行中",
+                                            color = Mint,
+                                            pulsing = true
+                                        )
+                                        aiSettings.permissionMode == AiPermissionMode.FullTrust -> StatusDotPill(
+                                            text = "完全信任",
+                                            color = Coral
+                                        )
+                                        else -> StatusDotPill(
+                                            text = "Agent",
+                                            color = Indigo
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    stringResource(R.string.ai_agent_desc),
+                                    fontSize = 12.sp,
+                                    color = Muted,
+                                    lineHeight = 16.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor.copy(alpha = 0.10f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             items(entries, key = { it.title }, contentType = { "more-entry" }) { entry ->
                 McSurfaceCard(
                     onClick = entry.onClick,

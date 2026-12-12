@@ -161,6 +161,7 @@ tasks.withType(org.gradle.api.tasks.testing.Test::class.java).configureEach {
 }
 
 dependencies {
+    implementation(project(":ai-agent-api"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -196,6 +197,8 @@ dependencies {
     // 用于验证「隧道启动是否把网络请求切出主线程」—— 见 FrpcBackendStartThreadTest。
     testImplementation(libs.robolectric)
     testImplementation(libs.kotlinx.coroutines.test)
+    // 单测环境允许直接验证宿主与动态运行时契约的端到端交互；不会打包进 APK
+    testImplementation(project(":ai-agent-runtime"))
 
     debugImplementation(libs.androidx.ui.tooling)
 }

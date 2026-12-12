@@ -24,6 +24,48 @@
 -keep public class bin.mt.file.content.MTDataFilesProvider { *; }
 -keep public class bin.mt.file.content.MTDataFilesWakeUpActivity { *; }
 
+# ---------- AI Agent 动态 DEX 宿主契约与运行库边界 ----------
+# 1) 必须原样保留公共接口与数据模型，防止 R8 改名导致联网下载的 ai-agent-runtime.dex 反射/调用失败。
+-keep class com.mineserve.ai.api.** { *; }
+-keepclassmembers class com.mineserve.ai.api.** { *; }
+# 2) 动态下载的 ai-agent-runtime.dex 以 parent-first 委托宿主 APK 加载 Kotlin 标准库、协程与 JSON 解析类，
+#    必须保留对应公开签名，防止 R8 裁剪或混淆导致真机 ART 报 NoClassDefFoundError / Failed resolution。
+-keep class kotlin.Pair { *; }
+-keep class kotlin.Triple { *; }
+-keep class kotlin.TuplesKt { *; }
+-keep class kotlin.Unit { *; }
+-keep class kotlin.Result { *; }
+-keep class kotlin.Result$* { *; }
+-keep class kotlin.ResultKt { *; }
+-keep class kotlin.NoWhenBranchMatchedException { *; }
+-keep class kotlin.collections.** { *; }
+-keep class kotlin.coroutines.** { *; }
+-keep class kotlin.io.** { *; }
+-keep class kotlin.jvm.** { *; }
+-keep class kotlin.ranges.** { *; }
+-keep class kotlin.sequences.** { *; }
+-keep class kotlin.text.** { *; }
+-keep class kotlinx.coroutines.BuildersKt { *; }
+-keep class kotlinx.coroutines.BuildersKt__* { *; }
+-keep class kotlinx.coroutines.CoroutineDispatcher { *; }
+-keep class kotlinx.coroutines.CoroutineScope { *; }
+-keep class kotlinx.coroutines.DelayKt { *; }
+-keep class kotlinx.coroutines.Dispatchers { *; }
+-keep class kotlinx.coroutines.DisposableHandle { *; }
+-keep class kotlinx.coroutines.Job { *; }
+-keep class kotlinx.coroutines.Job$* { *; }
+-keep class kotlinx.coroutines.JobKt { *; }
+-keep class kotlinx.coroutines.JobKt__* { *; }
+-keep class kotlinx.coroutines.CancellationException { *; }
+-keep class kotlinx.coroutines.TimeoutKt { *; }
+-keep class kotlinx.coroutines.TimeoutCancellationException { *; }
+-keep class kotlinx.coroutines.channels.** { *; }
+-keep class kotlinx.serialization.json.** { *; }
+-keep class kotlinx.serialization.StringFormat { *; }
+-keep class kotlinx.serialization.KSerializer { *; }
+-keep class kotlinx.serialization.SerializationStrategy { *; }
+-keep class kotlinx.serialization.DeserializationStrategy { *; }
+
 # ---------- kotlinx.serialization ----------
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt

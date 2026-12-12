@@ -1454,7 +1454,28 @@
     <string name="more_mcp">MCP 服務</string>
     <string name="more_mcp_desc">讓 AI 助手透過 MCP 協議管理伺服器</string>
     <string name="mcp_title">MCP 服務</string>
-    <string name="mcp_intro">內嵌 Model Context Protocol 伺服器：局域網內的 AI 助手（Claude、ZCode 等 MCP 客戶端）連接後，可查詢狀態、開關服、切換伺服器、發送控制台命令與 Termux 命令、管理修改伺服器檔案、搜尋安裝 Modrinth 模組、讀取控制台日誌。</string>
+    <string name="mcp_intro">內嵌 Model Context Protocol 伺服器：AI 助手連接後，可啟停與建立伺服器、操作控制台與容器 Shell、讀寫 server.properties 與檔案、管理玩家與模組外掛、執行 BDS 與區塊優化、執行診斷並控制內網穿透與自動化任務。</string>
+    <string name="mcp_subtitle">JSON-RPC 2.0 · %1$d 個工具</string>
+    <string name="mcp_metric_tools">可用工具</string>
+    <string name="mcp_metric_requests">請求次數</string>
+    <string name="mcp_metric_jobs">背景任務</string>
+    <string name="mcp_access_title">存取與安全</string>
+    <string name="mcp_apply">套用</string>
+    <string name="mcp_port_updated">監聽連接埠已更新</string>
+    <string name="mcp_token_regenerated">訪問權杖已重新生成</string>
+    <string name="mcp_regen_confirm_title">重新生成訪問權杖？</string>
+    <string name="mcp_regen_confirm_body">舊權杖將立即失效，所有已連線的 AI 用戶端都需要同步更新設定。</string>
+    <string name="mcp_cancel">取消</string>
+    <string name="mcp_tab_json">MCP JSON</string>
+    <string name="mcp_tab_curl">cURL</string>
+    <string name="mcp_tab_skill">SKILL.md</string>
+    <string name="mcp_activity_title">即時活動與背景任務</string>
+    <string name="mcp_activity_clear">清空</string>
+    <string name="mcp_activity_empty">服務就緒後，來自 AI 用戶端的工具呼叫紀錄與長任務進度會即時顯示在這裡。</string>
+    <string name="mcp_tools_search_hint">搜尋工具名稱、用途或參數…</string>
+    <string name="mcp_tools_all">全部</string>
+    <string name="mcp_tools_empty">沒有符合目前篩選條件的工具</string>
+    <string name="mcp_param_required">必填</string>
     <string name="mcp_enable">啟用 MCP 服務</string>
     <string name="mcp_enable_desc">透過 HTTP 在局域網開放 MCP 端點，需訪問權杖鑑權</string>
     <string name="mcp_status_running">運行中</string>
@@ -3050,4 +3071,7 @@
     <string name="appearance_theme_pack_title">主題包</string>
     <string name="appearance_theme_pack_desc">匯入、切換或管理 .mctheme 主題包</string>
     <string name="appearance_theme_pack_active">目前主題包：%1$s</string>
+    <string name="ai_agent_title">AI 智慧體</string>
+    <string name="ai_agent_desc">自帶 API Key 自主規劃並真實操作伺服器全功能</string>
+    <string name="ai_agent_entry_desc">開啟 AI 智慧體</string>
 </resources>

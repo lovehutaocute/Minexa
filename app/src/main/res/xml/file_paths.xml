@@ -5,4 +5,6 @@
     <cache-path name="update_apk" path="update/" />
     <!-- 崩溃报告分享：全量日志可能有几 MB，只能走文件，不能塞进 Intent extra -->
     <cache-path name="crash_share" path="crash-share/" />
+    <!-- AI 智能体生成的脱敏 TXT 诊断报告（用户点击「分享给作者」后通过系统分享发送） -->
+    <files-path name="ai_diagnostics" path="ai-agent/diagnostics/" />
 </paths>

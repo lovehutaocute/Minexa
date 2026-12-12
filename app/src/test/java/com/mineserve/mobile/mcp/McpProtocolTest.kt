@@ -68,37 +68,66 @@ class McpProtocolTest {
         val names = tools.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet()
         assertEquals(
             setOf(
-                // 服务器管理 / 控制台 / 文件 / 模组（原有）
-                "get_server_status", "list_servers", "select_server", "start_server", "stop_server",
-                "send_command", "get_console_logs", "get_crash_insight", "run_termux_command",
-                "list_files", "read_file", "write_file", "delete_file", "rename_file", "make_dir",
-                "upload_file", "extract_archive", "import_server",
-                "list_mods", "search_mods", "install_mod",
+                // 服务器管理
+                "get_server_status", "list_servers", "select_server", "create_server", "delete_server",
+                "start_server", "stop_server", "restart_server", "import_server",
+                // 控制台与命令
+                "send_command", "get_console_logs", "run_shell_command",
+                // 服务端配置
+                "get_server_properties", "set_server_properties",
+                // 玩家管理
+                "list_players", "manage_player",
+                // 文件管理
+                "list_files", "read_file", "write_file", "edit_file", "delete_file", "rename_file", "make_dir",
+                "upload_file", "extract_archive", "search_files", "file_hash",
+                // 模组与插件
+                "list_plugins", "install_plugin", "toggle_plugin", "delete_plugin",
+                "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod",
+                // 世界与备份
+                "list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks",
+                "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot", "backup_server",
+                // BDS 专项
+                "get_bds_status", "init_bds_environment", "list_bds_addons", "toggle_bds_addon",
+                "list_bds_versions", "update_bds_core",
                 // 运行环境与依赖
-                "get_runtime_info", "install_java", "remove_java", "reinstall_java",
+                "get_runtime_info", "select_java", "install_java", "remove_java", "reinstall_java", "delete_proot_container",
                 "install_php", "remove_php", "install_dependencies", "remove_dependencies",
                 "install_apt_package", "repair_runtime", "check_command",
                 "set_download_mirror", "set_apt_mirror",
-                // 核心与实例
-                "list_core_versions", "create_server", "delete_server",
-                // 应用配置
-                "get_config", "set_config",
-                // 快照
-                "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot",
-                // 插件
-                "list_plugins", "install_plugin", "toggle_plugin", "delete_plugin",
                 // 日志与诊断
+                "run_diagnostics", "get_crash_insight", "list_crash_reports", "read_crash_report",
                 "get_app_log", "clear_app_log", "get_last_run_log", "get_device_info",
                 "check_port", "http_probe",
-                // 自动化测试辅助
-                "wait_for_server", "wait_for_log", "file_hash",
-                // 后台任务
-                "get_job", "list_jobs"
+                // 网络与自动化
+                "get_tunnel_status", "control_tunnel", "get_ftp_status", "control_ftp",
+                "list_automation_tasks", "run_automation_task", "toggle_automation_task",
+                "create_automation_task", "update_automation_task", "delete_automation_task",
+                // 应用配置与任务
+                "get_config", "set_config", "list_core_versions",
+                "wait_for_server", "wait_for_log", "get_job", "list_jobs"
             ),
             names
         )
         // 每个工具都有 object 类型的 inputSchema
         tools.forEach { assertTrue(it.jsonObject["inputSchema"] is JsonObject) }
+    }
+
+    @Test
+    fun toolCatalogCategoriesAndParameterSpecsAreWellFormed() {
+        val defs = McpToolCatalog.definitions()
+        assertEquals(McpToolCategory.entries.toSet(), defs.map { it.category }.toSet())
+        defs.forEach { def ->
+            val props = def.inputSchema["properties"] as JsonObject
+            val required = (def.inputSchema["required"] as? JsonArray)
+                ?.map { it.jsonPrimitive.content }
+                .orEmpty()
+            required.forEach { reqKey ->
+                assertTrue("tool '${def.name}' requires missing property '$reqKey'", reqKey in props)
+            }
+        }
+        val serverPropSet = defs.first { it.name == "set_server_properties" }.parameterSpecs().toMap()
+        assertEquals(true, serverPropSet["properties"])
+        assertEquals(false, serverPropSet["server"])
     }
 
     @Test

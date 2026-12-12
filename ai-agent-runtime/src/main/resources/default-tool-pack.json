@@ -1,0 +1,221 @@
+{
+  "version": "1.4.5",
+  "groups": [
+    {
+      "id": "server",
+      "title": "服务器管理与创建导入",
+      "description": "查询、切换、创建、导入、启停、重启、查核心版本与删除服务器实例",
+      "tools": ["get_server_status", "list_servers", "list_core_versions", "select_server", "create_server", "delete_server", "start_server", "stop_server", "restart_server", "import_server"]
+    },
+    {
+      "id": "console",
+      "title": "控制台与 Shell 环境",
+      "description": "发送 MC 控制台指令、查看日志与在 native/proot/termux 执行 Shell",
+      "tools": ["send_command", "get_console_logs", "run_shell_command"]
+    },
+    {
+      "id": "properties",
+      "title": "服务端配置属性",
+      "description": "读写 server.properties 与 PowerNukkitX pnx.yml",
+      "tools": ["get_server_properties", "set_server_properties"]
+    },
+    {
+      "id": "players",
+      "title": "玩家与权限管理",
+      "description": "查看在线/OP/白名单/封禁列表并执行玩家操作",
+      "tools": ["list_players", "manage_player"]
+    },
+    {
+      "id": "files",
+      "title": "服务器文件与压缩包管理",
+      "description": "浏览、读写、搜索、重命名、删除、上传、解压与哈希校验",
+      "tools": ["list_files", "read_file", "write_file", "edit_file", "delete_file", "rename_file", "make_dir", "upload_file", "extract_archive", "search_files", "file_hash"]
+    },
+    {
+      "id": "mods_plugins",
+      "title": "模组与插件管理",
+      "description": "Modrinth 模组搜索安装、插件直链安装、启停与冲突检测",
+      "tools": ["list_plugins", "install_plugin", "toggle_plugin", "delete_plugin", "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod"]
+    },
+    {
+      "id": "worlds_backups",
+      "title": "世界存档、区块优化与备份",
+      "description": "世界列表、切换、新建、删除、Anvil 区块清理、内部快照与外部备份",
+      "tools": ["list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks", "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot", "backup_server"]
+    },
+    {
+      "id": "bds",
+      "title": "官方 BDS 专项运维",
+      "description": "BDS 环境初始化、版本列表查询、安全换版、行为包与资源包管理",
+      "tools": ["get_bds_status", "init_bds_environment", "list_bds_addons", "toggle_bds_addon", "list_bds_versions", "update_bds_core"]
+    },
+    {
+      "id": "runtime",
+      "title": "Java / PHP / PRoot 运行环境",
+      "description": "查询/切换/安装/重装/卸载 Java 与 PHP、PRoot 容器、APT 包、证书/字体修复与镜像切换",
+      "tools": ["get_runtime_info", "select_java", "install_java", "remove_java", "reinstall_java", "delete_proot_container", "install_php", "remove_php", "install_dependencies", "remove_dependencies", "install_apt_package", "repair_runtime", "check_command", "set_download_mirror", "set_apt_mirror"]
+    },
+    {
+      "id": "diagnostics",
+      "title": "运行诊断与崩溃分析",
+      "description": "健康体检、结构化崩溃分析、读取崩溃报告与日志、端口与 HTTP 探测",
+      "tools": ["run_diagnostics", "get_crash_insight", "list_crash_reports", "read_crash_report", "get_app_log", "clear_app_log", "get_last_run_log", "get_device_info", "check_port", "http_probe"]
+    },
+    {
+      "id": "network_automation",
+      "title": "内网穿透、FTP 与自动化",
+      "description": "FRP/Playit/STUN/EasyTier 隧道控制、FTP 启停与自动化任务增删改执行",
+      "tools": ["get_tunnel_status", "control_tunnel", "get_ftp_status", "control_ftp", "list_automation_tasks", "run_automation_task", "toggle_automation_task", "create_automation_task", "update_automation_task", "delete_automation_task"]
+    },
+    {
+      "id": "config_jobs",
+      "title": "应用配置与任务轮询",
+      "description": "读写 Minexa 全局配置、拉取核心版本、等待开服/日志与查询后台任务",
+      "tools": ["get_config", "set_config", "list_core_versions", "wait_for_server", "wait_for_log", "get_job", "list_jobs"]
+    }
+  ],
+  "toolLabels": {
+    "get_server_status": "查询服务器状态",
+    "list_servers": "列出已安装服务器",
+    "select_server": "切换活动服务器",
+    "create_server": "下载创建新服务器",
+    "delete_server": "删除服务器实例",
+    "start_server": "启动服务器",
+    "stop_server": "停止服务器",
+    "restart_server": "重启服务器",
+    "send_command": "发送控制台命令",
+    "get_console_logs": "读取控制台日志",
+    "run_shell_command": "执行 Shell 命令",
+    "get_server_properties": "读取服务端配置",
+    "set_server_properties": "修改服务端配置",
+    "list_players": "查询玩家与名单",
+    "manage_player": "执行玩家管理",
+    "list_files": "浏览服务器目录",
+    "read_file": "读取文本文件",
+    "write_file": "写入服务器文件",
+    "edit_file": "局部修改服务器文件",
+    "delete_file": "删除文件或目录",
+    "search_files": "搜索文件内容",
+    "list_plugins": "列出已装插件",
+    "install_plugin": "安装插件",
+    "toggle_plugin": "启停插件",
+    "delete_plugin": "删除插件",
+    "list_mods": "列出已装模组",
+    "search_mods": "搜索 Modrinth 模组",
+    "install_mod": "安装模组",
+    "toggle_mod": "启停模组",
+    "delete_mod": "删除模组",
+    "list_worlds": "列出世界存档",
+    "switch_world": "切换当前世界",
+    "create_world": "新建世界存档",
+    "delete_world": "删除/重置世界",
+    "optimize_chunks": "优化世界区块",
+    "create_snapshot": "创建世界快照",
+    "restore_snapshot": "还原世界快照",
+    "backup_server": "创建外部备份",
+    "get_bds_status": "查询 BDS 运行环境",
+    "list_bds_versions": "查询 BDS 可用版本",
+    "update_bds_core": "安全更换 BDS 核心",
+    "get_runtime_info": "查看运行环境总览",
+    "select_java": "切换默认 Java 运行时",
+    "install_java": "安装 Java 运行时",
+    "list_core_versions": "查询核心可用版本",
+    "run_diagnostics": "执行全面健康体检",
+    "get_crash_insight": "分析最新崩溃根因",
+    "get_tunnel_status": "查询内网穿透状态",
+    "control_tunnel": "启停内网穿透",
+    "get_ftp_status": "查询 FTP 服务状态",
+    "control_ftp": "启停 FTP 服务",
+    "list_automation_tasks": "列出自动化任务",
+    "create_automation_task": "创建自动化任务",
+    "update_automation_task": "修改自动化任务",
+    "delete_automation_task": "删除自动化任务",
+    "web_search": "联网搜索网页",
+    "web_fetch": "抓取网页正文",
+    "generate_diagnostic_report": "生成问题反馈报告",
+    "ui_get_screen_info": "读取当前页面路由",
+    "ui_inspect_screen": "读取原生界面组件树",
+    "ui_navigate": "切换应用内页面",
+    "ui_click": "点击原生界面组件",
+    "ui_input_text": "向原生输入框写入文本",
+    "ui_scroll": "滚动界面列表",
+    "ui_set_value": "调节滑块或面板状态",
+    "ui_go_back": "界面返回上一级"
+  },
+  "quickPrompts": [
+    {
+      "id": "health_check",
+      "title": "全面体检与排障",
+      "subtitle": "检查运行环境、端口、磁盘与最新崩溃",
+      "prompt": "请对当前服务器和运行环境执行全面体检，查看运行状态与最近日志，汇总存在的问题并给出可立即执行的优化建议。"
+    },
+    {
+      "id": "crash_fix",
+      "title": "分析崩溃并定位修复",
+      "subtitle": "读取结构化崩溃报告与控制台堆栈",
+      "prompt": "帮我分析最近的服务器崩溃报告和上次启动日志，找出根本原因，并列出具体的修复步骤；如果可以通过调整配置或环境修复，请协助执行。"
+    },
+    {
+      "id": "backup_optimize",
+      "title": "世界备份与区块体检",
+      "subtitle": "先检查世界大小与低活跃区块（预演）",
+      "prompt": "请先查看当前服务器的世界列表与状态；如果服务器已停止，帮我对当前世界做一次区块优化预演扫描（dry_run=true），并评估是否需要创建世界快照备份。"
+    },
+    {
+      "id": "network_check",
+      "title": "公网连接与穿透巡检",
+      "subtitle": "核对游戏端口、内网穿透与 FTP 状态",
+      "prompt": "请检查当前服务器监听端口、内网穿透（FRP/Playit/STUN/EasyTier）状态以及 FTP 服务状态，确认外部玩家能否正常连接。"
+    },
+    {
+      "id": "perf_tune",
+      "title": "服务端参数性能调优",
+      "subtitle": "审查 server.properties 与堆内存配置",
+      "prompt": "请读取当前服务器的 server.properties 与应用内存配置，结合手机端运行特点检查视距、模拟距离、最大玩家数和堆内存，提出合理调优方案。"
+    },
+    {
+      "id": "auto_schedule",
+      "title": "配置定时备份自动化",
+      "subtitle": "查看现有自动化任务并规划定时备份",
+      "prompt": "请先列出当前所有自动化任务；如果还没有定时世界备份任务，帮我规划并创建一个每天凌晨 4 点自动备份世界、保留最近 5 份的自动化任务。"
+    }
+  ],
+  "playbooks": [
+    {
+      "id": "modpack_server_setup",
+      "title": "服务端与整合包快速建服流程",
+      "triggers": ["整合包", "modpack", "mrpack", "pvp", "开服", "安装", "fabric", "forge", "neoforge", "服务端"],
+      "guidance": "1. 优先复用 App 原生能力：先查 get_runtime_info，缺 Java 直接 install_java（MC 1.20.5+ 用 Java 21；若已知 FCL 兼容问题优先选 Proot Jammy Java 21），再用 create_server 创建对应核心。\n2. 严禁在 run_shell_command 里循环 curl 下载几十个整合包 jar，也严禁在独立服务端安装纯客户端渲染/HUD 模组（如 sodium/iris/immediatelyfast/ebe/entityculling/moreculling/betterf3/armor_hud/zoomify/appleskin/dynamic-fps/modmenu）。模组一律用 install_mod 安装真正的服务端模组（如 fabric-api/lithium/ferrite-core/krypton/modernfix/c2me-fabric/clumps/spark），或直接用 Paper/Purpur 服务端；Modrinth 网页是 SPA，不要用 web_fetch 抓取，优先用 search_mods 或 Modrinth API v2。\n3. 若工具被用户中止（Cancelled），严禁原样重跑同一命令，应立即切换更快的原生工具。启动后一律用 wait_for_server（崩溃时自动快速失败并附带日志，禁止 shell sleep 干等），汇报时如实核对 mods/ 实际文件列表。"
+    },
+    {
+      "id": "crash_triage",
+      "title": "崩溃排障标准流程",
+      "triggers": ["崩溃", "crash", "闪退", "起不来", "报错", "启动失败", "error", "exception"],
+      "guidance": "1. 第一时间调用 get_crash_insight 与 get_console_logs(lines=150) 定位根因，注意区分下载阶段的镜像回退日志与真正的 [crash] 退出原因。\n2. 若出现 FCL Java 的 exit=134 / SIGABRT / Pointer tag truncated，直接展开 runtime 工具组调用 install_java(vendor=Proot, version=21, distro=Jammy)（安装完成会自动切换默认 Java），然后直接 start_server + wait_for_server，不要手工在 shell 中用 java -jar 折腾。\n3. 若为模组/插件冲突，展开 mods_plugins 工具组查看列表并停用客户端专用或冲突项后再试。"
+    },
+    {
+      "id": "world_maintenance",
+      "title": "世界维护与安全操作流程",
+      "triggers": ["世界", "存档", "区块", "备份", "快照", "world", "chunk", "backup"],
+      "guidance": "1. 展开 worlds_backups 工具组并先检查 get_server_status。\n2. 区块清理必须先执行 dry_run=true 汇报可释放空间，再征得用户同意后执行真实裁剪。\n3. 任何删除/还原世界前优先确保已有快照或外部备份。"
+    },
+    {
+      "id": "network_tunnel",
+      "title": "联机与内网穿透排障流程",
+      "triggers": ["穿透", "联机", "公网", "端口", "frp", "playit", "stun", "easytier", "ftp", "连不上"],
+      "guidance": "1. 展开 network_automation 与 diagnostics 工具组。\n2. 检查 get_server_status 里的真实 serverPort、get_tunnel_status 的通道状态，并用 check_port 探测本地端口（Java 用 tcp，基岩版用 udp）。"
+    },
+    {
+      "id": "bds_ops",
+      "title": "官方 BDS 基岩版运维流程",
+      "triggers": ["bds", "基岩", "box64", "行为包", "资源包", "bedrock"],
+      "guidance": "1. 展开 bds 工具组，先调用 get_bds_status 检查 glibc/box64 环境就绪情况。\n2. 换版前确保服务器已停止，先查 list_bds_versions 再调用 update_bds_core（自带备份与失败回滚）。"
+    },
+    {
+      "id": "plugin_dev",
+      "title": "Paper/Spigot 插件本地编译与安装流程",
+      "triggers": ["制作插件", "写一个插件", "编写插件", "自定义插件", "开发插件", "天空盒", "plugin", "编译插件"],
+      "guidance": "1. 严禁下载百兆外部 JDK 压缩包或翻找 PRoot rootfs 路径！在 run_shell_command(container=native) 中，minexa.mkshrc 已通过 liblaunch.so 封装好了 java / javac / jar / javap 命令（自动调用已装 Termux JDK，如 Java 25/21），且可直接读写 /storage/emulated/0/Minexa/Minecraftserver/<dirName>；注意 native 环境下 /tmp 不可写，临时文件请写到 \"$TMPDIR\" 或当前目录。\n2. 若缺少匹配版本的 Termux JDK（例如 Paper 26.x 需 Java 25），直接 install_java(vendor=Termux, version=25) 即可（装完自动切换为默认 Java，无需操作 UI）。\n3. 高效闭环：先启动一次 Paper 让它解压出 libraries/ → 写精简可编译的 Java 源码与 plugin.yml → 用全量依赖 classpath 直接编译（CP=$(find libraries -name '*.jar' | tr '\\n' ':') && javac -cp \"$CP\" -d out ...，切勿只传单个 paper-api.jar 导致缺 Kyori/Adventure 依赖，也勿对 Paper 26.x 硬加 --release 21，默认对齐当前运行 JDK 即可）并用 jar cf 打包至 plugins/<Name>.jar → 重启服务器并用 list_plugins + send_command(commands=[...], wait_ms=1000) 一次批量完成控制台验证（严禁逐条拆十轮单发 send_command）。"
+    }
+  ]
+}

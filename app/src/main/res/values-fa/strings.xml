@@ -1439,7 +1439,28 @@
     <string name="more_mcp">سرویس MCP</string>
     <string name="more_mcp_desc">اجازه مدیریت سرور توسط دستیار هوش مصنوعی از طریق پروتکل MCP</string>
     <string name="mcp_title">سرویس MCP</string>
-    <string name="mcp_intro">سرور داخلی Model Context Protocol: دستیار هوش مصنوعی داخل شبکه محلی (کلاینت‌های MCP مثل Claude و ZCode) پس از اتصال می‌تواند وضعیت را بخواند، سرور را روشن و خاموش کند، بین سرورها جابه‌جا شود، فرمان کنسول و Termux بفرستد، فایل‌های سرور را مدیریت و ویرایش کند، مادهای Modrinth را جستجو و نصب کند و گزارش کنسول را بخواند.</string>
+    <string name="mcp_intro">سرور داخلی Model Context Protocol: دستیارهای هوش مصنوعی پس از اتصال می‌توانند سرورها را راه‌اندازی و کنترل کنند، فرمان کنسول و Shell کانتینر بفرستند، تنظیمات server.properties و فایل‌ها را ویرایش کنند، بازیکنان و ماد/افزونه‌ها و بسته‌های BDS را مدیریت کنند و عیب‌یابی، تانل‌ها و کارهای خودکار را اجرا کنند.</string>
+    <string name="mcp_subtitle">JSON-RPC 2.0 · %1$d ابزار</string>
+    <string name="mcp_metric_tools">ابزارها</string>
+    <string name="mcp_metric_requests">درخواست‌ها</string>
+    <string name="mcp_metric_jobs">کارها</string>
+    <string name="mcp_access_title">دسترسی و امنیت</string>
+    <string name="mcp_apply">اعمال</string>
+    <string name="mcp_port_updated">پورت شنود به‌روزرسانی شد</string>
+    <string name="mcp_token_regenerated">توکن دسترسی دوباره تولید شد</string>
+    <string name="mcp_regen_confirm_title">تولید دوباره توکن دسترسی؟</string>
+    <string name="mcp_regen_confirm_body">توکن فعلی بلافاصله از کار می‌افتد و همه کلاینت‌های متصل باید پیکربندی جدید را دریافت کنند.</string>
+    <string name="mcp_cancel">لغو</string>
+    <string name="mcp_tab_json">MCP JSON</string>
+    <string name="mcp_tab_curl">cURL</string>
+    <string name="mcp_tab_skill">SKILL.md</string>
+    <string name="mcp_activity_title">فعالیت زنده و کارها</string>
+    <string name="mcp_activity_clear">پاک کردن</string>
+    <string name="mcp_activity_empty">فراخوانی ابزارها از کلاینت‌های هوش مصنوعی و پیشرفت کارهای پس‌زمینه به‌صورت زنده اینجا نمایش داده می‌شود.</string>
+    <string name="mcp_tools_search_hint">جستجوی نام ابزار، توضیح یا پارامتر…</string>
+    <string name="mcp_tools_all">همه</string>
+    <string name="mcp_tools_empty">هیچ ابزاری با فیلتر فعلی مطابقت ندارد</string>
+    <string name="mcp_param_required">الزامی</string>
     <string name="mcp_enable">فعال کردن سرویس MCP</string>
     <string name="mcp_enable_desc">باز کردن نقطه پایانی MCP روی شبکه محلی از طریق HTTP؛ نیازمند احراز هویت با توکن دسترسی است</string>
     <string name="mcp_status_running">در حال اجرا</string>
@@ -3006,4 +3027,7 @@
     <string name="appearance_theme_pack_title">بسته‌های پوسته</string>
     <string name="appearance_theme_pack_desc">واردکردن، جابه‌جایی یا مدیریت بسته‌های .mctheme</string>
     <string name="appearance_theme_pack_active">بسته فعال: %1$s</string>
+    <string name="ai_agent_title">عامل هوشمند AI</string>
+    <string name="ai_agent_desc">با کلید API خودتان سرور را به‌صورت خودکار مدیریت و عیب‌یابی کنید</string>
+    <string name="ai_agent_entry_desc">باز کردن عامل هوشمند AI</string>
 </resources>

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.StrictMode
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.mineserve.mobile.ai.AiAgentManager
 import com.mineserve.mobile.crash.CrashReporter
 import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.ServerRepository
@@ -47,6 +48,10 @@ class McApplication : Application(), Configuration.Provider {
 
     /** 内嵌 MCP 服务器管理器（局域网 AI 助手接入） */
     lateinit var mcpServerManager: McpServerManager
+        private set
+
+    /** 应用级内置 AI Agent 管理器（独立按需下载运行时，复用 McpServerManager 真实工具引擎） */
+    lateinit var aiAgentManager: AiAgentManager
         private set
 
     /** 应用级内网穿透管理器（供 UI 与后台自动化共同复用同一通道状态） */
@@ -258,6 +263,22 @@ class McApplication : Application(), Configuration.Provider {
         scope().launch { runCatching { bdsEnvironment.refresh() } }
         container = AppContainer(this)
         mcpServerManager = McpServerManager(this, repository)
+        aiAgentManager = AiAgentManager(this, repository, mcpServerManager)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
+            override fun onActivityStarted(activity: android.app.Activity) {}
+            override fun onActivityResumed(activity: android.app.Activity) {
+                aiAgentManager.uiController.onActivityResumed(activity)
+            }
+            override fun onActivityPaused(activity: android.app.Activity) {
+                aiAgentManager.uiController.onActivityPaused(activity)
+            }
+            override fun onActivityStopped(activity: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: android.app.Activity) {
+                aiAgentManager.uiController.onActivityDestroyed(activity)
+            }
+        })
 
         mcpServerManager.start()
         // 通知通道注册涉及 NotificationManagerService Binder IPC，挪到 IO 线程；

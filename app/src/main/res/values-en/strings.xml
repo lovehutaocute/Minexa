@@ -1019,7 +1019,28 @@
     <string name="more_mcp">MCP Service</string>
     <string name="more_mcp_desc">Let AI assistants manage the server via MCP</string>
     <string name="mcp_title">MCP Service</string>
-    <string name="mcp_intro">Built-in Model Context Protocol server: AI assistants on the LAN (Claude, ZCode and other MCP clients) can query status, start/stop and switch servers, send console and Termux commands, manage server files, install Modrinth mods, and read console logs.</string>
+    <string name="mcp_intro">Built-in Model Context Protocol server: connected AI assistants can manage servers, send console and container shell commands, edit server.properties and files, manage players, mods/plugins, BDS addons, chunks, diagnostics, tunnels, and automation.</string>
+    <string name="mcp_subtitle">JSON-RPC 2.0 · %1$d tools</string>
+    <string name="mcp_metric_tools">Tools</string>
+    <string name="mcp_metric_requests">Requests</string>
+    <string name="mcp_metric_jobs">Jobs</string>
+    <string name="mcp_access_title">Access &amp; Security</string>
+    <string name="mcp_apply">Apply</string>
+    <string name="mcp_port_updated">Listen port updated</string>
+    <string name="mcp_token_regenerated">Access token regenerated</string>
+    <string name="mcp_regen_confirm_title">Regenerate access token?</string>
+    <string name="mcp_regen_confirm_body">The existing token will stop working immediately and connected AI clients will need the updated configuration.</string>
+    <string name="mcp_cancel">Cancel</string>
+    <string name="mcp_tab_json">MCP JSON</string>
+    <string name="mcp_tab_curl">cURL</string>
+    <string name="mcp_tab_skill">SKILL.md</string>
+    <string name="mcp_activity_title">Live Activity &amp; Jobs</string>
+    <string name="mcp_activity_clear">Clear</string>
+    <string name="mcp_activity_empty">Tool invocations from AI clients and background job progress will appear here in real time.</string>
+    <string name="mcp_tools_search_hint">Search tools, descriptions, or args…</string>
+    <string name="mcp_tools_all">All</string>
+    <string name="mcp_tools_empty">No tools match the current filter</string>
+    <string name="mcp_param_required">required</string>
     <string name="mcp_enable">Enable MCP service</string>
     <string name="mcp_enable_desc">Exposes an MCP endpoint over HTTP on the LAN, protected by an access token</string>
     <string name="mcp_status_running">Running</string>
@@ -3087,4 +3108,7 @@
     <string name="appearance_theme_pack_title">Theme Packs</string>
     <string name="appearance_theme_pack_desc">Import, switch, or manage .mctheme packs</string>
     <string name="appearance_theme_pack_active">Active pack: %1$s</string>
+    <string name="ai_agent_title">AI Agent</string>
+    <string name="ai_agent_desc">Bring your own API key to plan and operate server tools autonomously</string>
+    <string name="ai_agent_entry_desc">Open AI Agent</string>
 </resources>

@@ -99,6 +99,8 @@ class CommandExecutor(
             "HOME" to "$prefix/home",
             "PATH" to pathDirs,
             "TMPDIR" to tmpDir,
+            "TEMP" to tmpDir,
+            "TMP" to tmpDir,
             "LD_LIBRARY_PATH" to libPath,
             "FONTCONFIG_PATH" to (fontConf.parentFile?.absolutePath ?: "$effectivePrefix/etc/fonts"),
             "FONTCONFIG_FILE" to fontConf.absolutePath,
@@ -124,7 +126,7 @@ class CommandExecutor(
         val rcFile = File(nativeRuntime, "etc/minexa.mkshrc").takeIf { it.isFile }
         val rcPrefix = if (nativeShell != null && rcFile != null) ". ${shellQuote(rcFile.absolutePath)}; " else ""
         val envSetup = buildString {
-            listOf("PATH", "LD_LIBRARY_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "PREFIX", "HOME", "TMPDIR", "TZ").forEach { key ->
+            listOf("PATH", "LD_LIBRARY_PATH", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "PREFIX", "HOME", "TMPDIR", "TEMP", "TMP", "TZ").forEach { key ->
                 envMap[key]?.let { value -> append("export ").append(key).append('=').append(shellQuote(value)).append("; ") }
             }
             append(rcPrefix)
@@ -263,6 +265,7 @@ class CommandExecutor(
     fun execWithOutput(
         vararg command: String,
         env: Map<String, String> = emptyMap(),
+        onProcessStarted: ((Process) -> Unit)? = null,
         onLine: (String) -> Unit
     ): Int {
         val full = buildExecCommand(command.toList())
@@ -280,16 +283,82 @@ class CommandExecutor(
             env.forEach { (k, v) -> environment()[k] = v }
         }
         val process = pb.start()
+        onProcessStarted?.invoke(process)
         interactiveInput = process.outputStream
         try {
             BufferedReader(InputStreamReader(process.inputStream)).useLines { seq ->
                 seq.forEach(onLine)
             }
             return process.waitFor()
+        } catch (e: InterruptedException) {
+            destroyProcessTree(process)
+            Thread.currentThread().interrupt()
+            return 130
         } finally {
             if (interactiveInput === process.outputStream) interactiveInput = null
             runCatching { process.outputStream.close() }
         }
+    }
+
+    /**
+     * 强制终止子进程及其后代进程树（例如 sh -c 内部派生出的 curl / tar / proot），
+     * 防止用户中止或命令超时后残留僵尸下载进程继续占锁或写坏 mods/ 文件。
+     */
+    fun destroyProcessTree(process: Process) {
+        val rootPid = resolveProcessPid(process)
+        if (rootPid != null && rootPid > 1) {
+            val descendants = collectDescendantPids(rootPid)
+            // 先从叶子向根发送 SIGKILL，避免父进程死亡后子进程被 init 收养继续运行
+            descendants.asReversed().forEach { pid ->
+                runCatching { android.os.Process.killProcess(pid) }
+            }
+            runCatching { android.os.Process.killProcess(rootPid) }
+        }
+        runCatching { process.destroyForcibly() }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
+        runCatching { process.outputStream.close() }
+    }
+
+    private fun resolveProcessPid(process: Process): Int? {
+        runCatching {
+            val field = process.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            val v = field.get(process)
+            if (v is Number) return v.toInt()
+        }
+        val match = Regex("""\bpid=(\d+)\b""").find(process.toString())
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun collectDescendantPids(rootPid: Int): List<Int> {
+        val childrenByParent = HashMap<Int, MutableList<Int>>()
+        val procDir = File("/proc")
+        val entries = runCatching { procDir.listFiles() }.getOrNull() ?: return emptyList()
+        for (entry in entries) {
+            val pid = entry.name.toIntOrNull() ?: continue
+            val stat = runCatching { File(entry, "stat").readText() }.getOrNull() ?: continue
+            val closeParen = stat.lastIndexOf(')')
+            if (closeParen < 0 || closeParen + 2 >= stat.length) continue
+            val rest = stat.substring(closeParen + 2).trim().split(Regex("\\s+"))
+            // /proc/<pid>/stat 在 ") " 之后依次为: state(0) ppid(1) ...
+            val ppid = rest.getOrNull(1)?.toIntOrNull() ?: continue
+            childrenByParent.getOrPut(ppid) { ArrayList() }.add(pid)
+        }
+        val result = ArrayList<Int>()
+        val queue = ArrayDeque<Int>()
+        queue.add(rootPid)
+        val visited = HashSet<Int>().apply { add(rootPid) }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (child in childrenByParent[cur].orEmpty()) {
+                if (visited.add(child)) {
+                    result.add(child)
+                    queue.add(child)
+                }
+            }
+        }
+        return result
     }
 
     fun sendInteractiveInput(input: String): Boolean = runCatching {

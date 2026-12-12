@@ -23,6 +23,8 @@ import androidx.compose.ui.res.stringResource
 import com.mineserve.mobile.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -82,9 +84,11 @@ import com.mineserve.mobile.ui.screens.WidgetSettingsScreen
 import com.mineserve.mobile.ui.screens.CrashReportsScreen
 import com.mineserve.mobile.ui.screens.CrashReportDialog
 import com.mineserve.mobile.ui.screens.AddonsScreen
+import com.mineserve.mobile.ui.screens.AiAgentScreen
 import com.mineserve.mobile.ui.screens.WorldsScreen
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Security
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Muted
@@ -186,14 +190,16 @@ fun McApp() {
         // 回到前台先与磁盘对齐：核心目录可能已被文件管理器删掉，
         // 列表里那条登记此刻是幽灵条目（点进去空、启动报找不到 jar）。
         vm.syncInstalledCoresWithDisk()
+        // 若冷启动时离线或探测瞬时失败，回前台恢复网络后自动补检一次（内置冷却防抖）。
+        vm.retryAutoCheckForUpdateIfNeeded()
         onPauseOrDispose { vm.setUiVisible(false) }
     }
 
-    // 启动自动检查更新（后台执行，发现新版发通知）
+    // 启动自动检查更新（后台执行，发现新版立即弹窗并同步发系统通知）
     LaunchedEffect(Unit) {
-        // Let the first screen settle before starting a best-effort network request.
-        delay(1_000)
-        // 无网络时跳过：不做注定失败的 12 秒连接尝试（手动检查不受此约束）。
+        // 首帧稳定后立即探测，消除原先固定 1 秒空等。
+        delay(250)
+        // 无网络时跳过：回前台联网后由 retryAutoCheckForUpdateIfNeeded 自动补检。
         if (NetworkState.isOnline(McApplication.get())) {
             vm.checkForUpdate(manual = false)
         }
@@ -257,6 +263,34 @@ fun McApp() {
     // 系统返回键 / 侧滑返回：与悬浮返回键共用 [goBack] 的层级规则。
     // 逐级返回，只有在一级页面（概览）时这才交给系统退出应用。
     BackHandler { goBack() }
+
+    // ── AI Agent 原生应用内 UI 导航桥接（零额外权限、零截图） ────────
+    val aiManager = remember { McApplication.get().aiAgentManager }
+    val aiBusy by aiManager.isBusy.collectAsState()
+    val aiPendingApproval by aiManager.pendingApproval.collectAsState()
+    val aiActiveSession by aiManager.activeSession.collectAsState()
+    val latestRouteSummary by androidx.compose.runtime.rememberUpdatedState(
+        when {
+            showLogs -> "二级页: 实时日志 (logs)"
+            current != null -> "二级页: ${current.page.name}${if (current.arg.isNotBlank()) "#${current.arg}" else ""}"
+            else -> "一级 Tab: ${tab.name}"
+        }
+    )
+    val latestSelectTab by androidx.compose.runtime.rememberUpdatedState<(McTab) -> Unit>({ selectTab(it) })
+    val latestNavigate by androidx.compose.runtime.rememberUpdatedState<(SubPage, String) -> Unit>({ p, a -> navigate(p, a) })
+    val latestOpenLogs by androidx.compose.runtime.rememberUpdatedState<() -> Unit>({ showLogs = true })
+    val latestGoBack by androidx.compose.runtime.rememberUpdatedState<() -> Unit>({ goBack() })
+    androidx.compose.runtime.DisposableEffect(aiManager) {
+        val bridge = object : com.mineserve.mobile.ai.InAppUiController.NavBridge {
+            override fun currentRouteSummary(): String = latestRouteSummary
+            override fun selectTab(tab: McTab) = latestSelectTab(tab)
+            override fun navigateSubPage(page: SubPage, arg: String) = latestNavigate(page, arg)
+            override fun openLogs() = latestOpenLogs()
+            override fun goBack() = latestGoBack()
+        }
+        aiManager.uiController.attachNavBridge(bridge)
+        onDispose { aiManager.uiController.detachNavBridge(bridge) }
+    }
 
     // 页面状态容器：每个页面一个 key，离开组合时 Compose 会把它的
     // rememberSaveable（滚动位置、列表位置、选中项）存起来，回来时原样恢复。
@@ -460,6 +494,96 @@ fun McApp() {
                 onRepairTrustStore = { vm.repairJavaTrustStore() }
             )
         }
+
+        // ── AI 跨页操作界面时的应用内状态悬浮条（零 SYSTEM_ALERT_WINDOW 权限） ──
+        if ((aiBusy || aiPendingApproval != null) && current?.page != SubPage.AiAgent) {
+            val execPhase = aiActiveSession?.executionState?.phase
+            val isWaitingApproval = aiPendingApproval != null ||
+                execPhase == com.mineserve.ai.api.AiExecutionPhase.WaitingApproval
+            val statusMsg = aiActiveSession?.executionState?.message.orEmpty().ifBlank { "AI 正在执行操作…" }
+            androidx.compose.material3.Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 38.dp, start = 58.dp, end = 12.dp)
+                    .zIndex(20f)
+                    .then(
+                        Modifier.semantics {
+                            testTag = com.mineserve.mobile.ai.InAppUiController.AI_UI_OVERLAY_TAG
+                        }
+                    ),
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shadowElevation = 6.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    (if (isWaitingApproval) com.mineserve.mobile.ui.theme.Coral else Indigo).copy(alpha = 0.4f)
+                )
+            ) {
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isWaitingApproval) {
+                        Icon(
+                            imageVector = Icons.Outlined.Security,
+                            contentDescription = null,
+                            tint = com.mineserve.mobile.ui.theme.Coral,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Indigo
+                        )
+                    }
+                    Text(
+                        text = statusMsg,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    androidx.compose.material3.TextButton(
+                        onClick = { navigate(SubPage.AiAgent, "") },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) { Text("对话", fontSize = 12.sp) }
+                    androidx.compose.material3.TextButton(
+                        onClick = { aiManager.stopActiveRun() },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) { Text("停止", fontSize = 12.sp, color = com.mineserve.mobile.ui.theme.Coral) }
+                }
+            }
+        }
+
+        val crossPageApproval = aiPendingApproval
+        if (crossPageApproval != null && current?.page != SubPage.AiAgent) {
+            com.mineserve.mobile.ui.components.AppDialog(
+                onDismissRequest = { aiManager.resolveApproval(com.mineserve.ai.api.AiApprovalDecision.Deny) },
+                title = { Text("需要确认高危操作：${crossPageApproval.displayName}") },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(crossPageApproval.riskReason, fontSize = 13.sp, color = com.mineserve.mobile.ui.theme.Coral)
+                        if (crossPageApproval.argumentsSummary.isNotBlank()) {
+                            Text("参数：${crossPageApproval.argumentsSummary}", fontSize = 12.sp, color = Muted)
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = { aiManager.resolveApproval(com.mineserve.ai.api.AiApprovalDecision.AllowOnce) }
+                    ) { Text("允许一次") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { aiManager.resolveApproval(com.mineserve.ai.api.AiApprovalDecision.Deny) }
+                    ) { Text("拒绝", color = com.mineserve.mobile.ui.theme.Coral) }
+                }
+            )
+        }
     }
     }
     }
@@ -537,7 +661,9 @@ private fun SubPageContent(
             onNavigateOpGuide = { onNavigate(SubPage.OpLevelGuide, "") }
         )
         SubPage.Donate -> DonateScreen(onBack = onBack)
+        SubPage.AiAgent -> AiAgentScreen(vm = vm, onBack = onBack)
         SubPage.More -> MoreScreen(
+            onAiAgent = { onNavigate(SubPage.AiAgent, "") },
             onNetwork = { onNavigate(SubPage.Network, "") },
             onBackup = { onNavigate(SubPage.Backup, "") },
             onDiagnostics = { onNavigate(SubPage.Diagnostics, "") },
@@ -581,7 +707,8 @@ private fun PageForKey(
                     onShowDownloadHelp = { onNavigate(SubPage.DownloadHelp, "") },
                     onShowDiagnostics = { onNavigate(SubPage.Diagnostics, "") },
                     onEnvManager = { module -> onNavigate(SubPage.EnvManager, module.toString()) },
-                    onOpenPlayers = { onNavigate(SubPage.Players, "") }
+                    onOpenPlayers = { onNavigate(SubPage.Players, "") },
+                    onOpenAiAgent = { onNavigate(SubPage.AiAgent, "") }
                 )
                 McTab.Download -> DownloadScreen(
                     vm = vm,

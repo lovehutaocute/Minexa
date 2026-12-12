@@ -74,6 +74,13 @@ class NavStackTest {
     }
 
     @Test
+    fun aiAgentSubPageRoundTripsAndIsNotRootLevel() {
+        val entry = NavEntry(SubPage.AiAgent)
+        assertEquals(entry, NavEntry.decode(entry.encode()))
+        assertEquals(false, entry.isRootLevel)
+    }
+
+    @Test
     fun dropsUnknownPagesInsteadOfCrashing() {
         // 旧版本残留 / 枚举被删时丢弃该层，而不是启动即崩
         assertNull(NavEntry.decode("SubPageThatNoLongerExists"))

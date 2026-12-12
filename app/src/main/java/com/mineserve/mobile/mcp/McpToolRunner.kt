@@ -8,66 +8,102 @@ import com.mineserve.mobile.BuildConfig
 import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.data.AptMirror
 import com.mineserve.mobile.data.AutoBackupType
+import com.mineserve.mobile.data.AutomationFrequency
+import com.mineserve.mobile.data.AutomationScheduler
+import com.mineserve.mobile.data.AutomationServerCondition
+import com.mineserve.mobile.data.AutomationTask
+import com.mineserve.mobile.data.AutomationTaskType
+import com.mineserve.mobile.data.AutomationTriggerType
+import com.mineserve.mobile.data.BdsChannel
+import com.mineserve.mobile.data.BdsDigestStore
+import com.mineserve.mobile.data.BdsVersionCatalogLoader
+import com.mineserve.mobile.data.CronExpression
 import com.mineserve.mobile.data.DownloadMirror
+import com.mineserve.mobile.data.FileOps
+import com.mineserve.mobile.data.FrpLocalTarget
+import com.mineserve.mobile.data.FrpProfiles
+import com.mineserve.mobile.data.InstalledCore
 import com.mineserve.mobile.data.JavaRuntime
 import com.mineserve.mobile.data.JavaVendor
 import com.mineserve.mobile.data.JavaVersion
 import com.mineserve.mobile.data.JvmFlavor
 import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.PhpVersion
+import com.mineserve.mobile.data.ProotContainerProfile
+import com.mineserve.mobile.data.ProotDistro
 import com.mineserve.mobile.data.RuntimeKind
 import com.mineserve.mobile.data.ServerCore
+import com.mineserve.mobile.data.ServerPort
 import com.mineserve.mobile.data.ServerRepository
+import com.mineserve.mobile.data.ServerStorage
 import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.data.StepStatus
+import com.mineserve.mobile.data.StorageLocation
+import com.mineserve.mobile.data.TunnelType
+import com.mineserve.mobile.ftp.FtpServerManager
 import com.mineserve.mobile.server.BackupManager
+import com.mineserve.mobile.server.BdsPacks
+import com.mineserve.mobile.server.BdsSupport
+import com.mineserve.mobile.server.BdsUpdater
+import com.mineserve.mobile.server.BdsWorldGen
+import com.mineserve.mobile.server.ChunkOptimizer
 import com.mineserve.mobile.server.CrashCaseStore
 import com.mineserve.mobile.server.CrashInsight
 import com.mineserve.mobile.server.CrashInsightEngine
 import com.mineserve.mobile.server.CrashReportAnalyzer
 import com.mineserve.mobile.server.CrashReportManager
 import com.mineserve.mobile.server.EnvInfo
-import com.mineserve.mobile.server.TriggerInfo
+import com.mineserve.mobile.server.ExternalBackupStore
+import com.mineserve.mobile.server.JavaWorldGen
 import com.mineserve.mobile.server.McServerController
+import com.mineserve.mobile.server.PlayerManager
 import com.mineserve.mobile.server.PluginManager
+import com.mineserve.mobile.server.PowerNukkitXConfigManager
+import com.mineserve.mobile.server.ServerCoreDetector
+import com.mineserve.mobile.server.ServerPropertiesManager
+import com.mineserve.mobile.server.TriggerInfo
+import com.mineserve.mobile.server.WorldManager
 import com.mineserve.mobile.server.Worlds
+import com.mineserve.mobile.service.AutomationRunner
+import com.mineserve.mobile.ui.TerminalContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * MCP 的「开发/测试」工具集：运行环境与依赖管理、核心安装、应用配置读写、
- * 快照、插件、日志与设备诊断、以及给自动化测试用的等待/探针工具。
- *
- * 与 [McpServerManager] 的分工：后者保留原有的服务器/文件/模组工具与 HTTP 传输，
- * 这里只负责新增的这一批。`call` 返回 null 表示「不是本类负责的工具名」，
- * 由调用方继续兜底，避免两处维护同一份名字清单。
- *
- * 约定：
- *  - 工具描述（tools/list 可见的部分）在 [McpToolCatalog]；
- *  - 结果文本用英文，与既有工具保持一致；
- *  - 任何可能跑上几分钟的操作都走 [McpJobRegistry]，不在 HTTP 线程里同步等；
- *  - 破坏性操作要求显式 `confirm=true`。
+ * MCP 工具执行器：覆盖运行环境、核心实例、服务端属性、玩家、世界与区块、BDS、
+ * 诊断与崩溃报告、网络穿透、自动化任务、快照、插件/模组下载与后台任务管理。
  */
 internal class McpToolRunner(
     private val app: McApplication,
     private val repo: ServerRepository,
     private val controller: McServerController,
     private val pluginManager: PluginManager,
-    private val jobs: McpJobRegistry
+    private val jobs: McpJobRegistry,
+    private val startKeepAlive: () -> Unit = {}
 ) {
     private val termux get() = repo.termuxRuntime
     private val backups = BackupManager(repo.termuxRuntime)
@@ -76,9 +112,11 @@ internal class McpToolRunner(
     suspend fun call(name: String, args: JsonObject?): McpToolResult? = when (name) {
         // 运行环境与依赖
         "get_runtime_info" -> runtimeInfo()
+        "select_java" -> selectJava(args)
         "install_java" -> installJava(args)
         "remove_java" -> removeJava(args)
         "reinstall_java" -> reinstallJava(args)
+        "delete_proot_container" -> deleteProotContainer(args)
         "install_php" -> installPhp(args)
         "remove_php" -> removePhp(args)
         "install_dependencies" -> installDependencies(args)
@@ -92,32 +130,64 @@ internal class McpToolRunner(
         "list_core_versions" -> listCoreVersions(args)
         "create_server" -> createServer(args)
         "delete_server" -> deleteServer(args)
-        // 应用配置
-        "get_config" -> getConfig()
-        "set_config" -> setConfig(args)
-        // 快照
+        "restart_server" -> restartServer(args)
+        // 服务端配置与玩家
+        "get_server_properties" -> getServerProperties(args)
+        "set_server_properties" -> setServerProperties(args)
+        "list_players" -> listPlayers(args)
+        "manage_player" -> managePlayer(args)
+        // 世界与备份
+        "list_worlds" -> listWorlds(args)
+        "switch_world" -> switchWorld(args)
+        "create_world" -> createWorld(args)
+        "delete_world" -> deleteWorld(args)
+        "optimize_chunks" -> optimizeChunks(args)
+        "backup_server" -> backupServer(args)
         "list_snapshots" -> listSnapshots()
         "create_snapshot" -> createSnapshot(args)
         "restore_snapshot" -> restoreSnapshot(args)
         "delete_snapshot" -> deleteSnapshot(args)
-        // 插件
+        // BDS 专项
+        "get_bds_status" -> getBdsStatus(args)
+        "init_bds_environment" -> initBdsEnvironment(args)
+        "list_bds_addons" -> listBdsAddons(args)
+        "toggle_bds_addon" -> toggleBdsAddon(args)
+        "list_bds_versions" -> listBdsVersions(args)
+        "update_bds_core" -> updateBdsCore(args)
+        // 插件与模组
         "list_plugins" -> listPlugins(args)
         "install_plugin" -> installPlugin(args)
         "toggle_plugin" -> togglePlugin(args)
         "delete_plugin" -> deletePlugin(args)
+        "install_mod" -> installMod(args)
         // 日志与诊断
+        "run_diagnostics" -> runDiagnostics(args)
         "get_app_log" -> appLog(args)
         "clear_app_log" -> clearAppLog()
         "get_last_run_log" -> lastRunLog(args)
         "get_crash_insight" -> crashInsight(args)
+        "list_crash_reports" -> listCrashReports(args)
+        "read_crash_report" -> readCrashReport(args)
         "get_device_info" -> deviceInfo()
         "check_port" -> checkPort(args)
         "http_probe" -> httpProbe(args)
-        // 自动化测试辅助
+        // 网络、FTP 与自动化
+        "get_tunnel_status" -> getTunnelStatus()
+        "control_tunnel" -> controlTunnel(args)
+        "get_ftp_status" -> getFtpStatus()
+        "control_ftp" -> controlFtp(args)
+        "list_automation_tasks" -> listAutomationTasks()
+        "run_automation_task" -> runAutomationTask(args)
+        "toggle_automation_task" -> toggleAutomationTask(args)
+        "create_automation_task" -> createAutomationTask(args)
+        "update_automation_task" -> updateAutomationTask(args)
+        "delete_automation_task" -> deleteAutomationTask(args)
+        // 应用配置与任务
+        "get_config" -> getConfig()
+        "set_config" -> setConfig(args)
         "wait_for_server" -> waitForServer(args)
         "wait_for_log" -> waitForLog(args)
         "file_hash" -> fileHash(args)
-        // 后台任务
         "get_job" -> getJob(args)
         "list_jobs" -> listJobs()
         else -> null
@@ -133,19 +203,22 @@ internal class McpToolRunner(
         val installedPhp = PhpVersion.entries.filter { termux.isPhpInstalled(it) }
         val deps = termux.installedDependencySteps()
         val doneDeps = deps.count { it.status == StepStatus.Done }
+        app.bdsEnvironment.refresh()
+        val bdsEnv = app.bdsEnvironment.status.value
         val json = buildJsonObject {
             put("appVersion", BuildConfig.VERSION_NAME)
             put("bootstrapReady", termux.isReady())
+            put("nativeShellReady", termux.hasNativeShell())
+            put("termuxContainerReady", termux.isTermuxEnvReady())
             put("serverRunning", termux.isMcRunning())
             put("rootDir", termux.installer.rootDir.absolutePath)
             put("serversDir", termux.serversDir.absolutePath)
             put("selectedJavaVendor", config.selectedJavaVendor.name)
             put("selectedJavaVersion", config.selectedJavaVersion.name)
+            put("prootDistro", config.prootDistro.name)
             put("selectedPhpVersion", config.selectedPhpVersion.name)
             put("downloadMirror", config.downloadMirror.name)
             put("aptMirror", config.aptMirror.name)
-            // 键是 "来源.版本"（如 Fcl.Java21）：两套 JDK 的版本号大量重合，
-            // 只按版本号列会在 JSON 里互相覆盖。
             put("java", buildJsonObject {
                 JavaVendor.entries.forEach { vendor ->
                     vendor.versions.forEach { v ->
@@ -161,6 +234,34 @@ internal class McpToolRunner(
                     }
                 }
             })
+            put("prootContainers", buildJsonObject {
+                ProotDistro.entries.forEach { distro ->
+                    val st = termux.prootContainerState(distro)
+                    val sizeMb = termux.prootContainerSizeBytes(distro) / MIB
+                    put(distro.name, buildJsonObject {
+                        put("label", distro.displayName)
+                        put("rootfsPresent", st.rootfsPresent)
+                        put("shellUsable", st.shellUsable)
+                        put("ready", st.readyMarkerPresent)
+                        put("sizeMb", sizeMb)
+                        put("availableJavaVersions", buildJsonArray {
+                            distro.availableJavaVersions.forEach { add(JsonPrimitive(it.name)) }
+                        })
+                        put("installedJavaVersions", buildJsonArray {
+                            st.installedVersions.forEach { add(JsonPrimitive(it.name)) }
+                        })
+                    })
+                }
+            })
+            put("bdsEnvironment", buildJsonObject {
+                put("installed", bdsEnv.installed)
+                put("upgradeRequired", bdsEnv.upgradeRequired)
+                put("installing", bdsEnv.installing)
+                put("stage", bdsEnv.stage?.name ?: "")
+                put("box64Version", bdsEnv.box64Version ?: "")
+                put("distroLabel", bdsEnv.distroLabel ?: "")
+                put("error", bdsEnv.error?.name ?: "")
+            })
             put("phpInstalled", buildJsonArray { installedPhp.forEach { add(JsonPrimitive(it.name)) } })
             put("dependencies", buildJsonArray {
                 deps.forEach { state ->
@@ -173,7 +274,7 @@ internal class McpToolRunner(
                 }
             })
             put("commands", buildJsonObject {
-                listOf("bash", "java", "frpc", "proot", "php").forEach { cmd ->
+                listOf("sh", "bash", "java", "frpc", "proot", "php", "easyTier").forEach { cmd ->
                     put(cmd, termux.isCommandInstalled(cmd))
                 }
             })
@@ -188,96 +289,219 @@ internal class McpToolRunner(
                 installedRuntimes.joinToString(",") { "${it.vendor.name}.${it.version.name}" }
                     .ifEmpty { "none" }
                 ) +
+            " prootDistro=${config.prootDistro.name}" +
+            " bdsEnv=" + (if (bdsEnv.installed) "ready" else "not_installed") +
             " php=" + (installedPhp.joinToString(",") { it.name }.ifEmpty { "none" }) +
             " dependencies=$doneDeps/${deps.size}"
         return McpToolResult(summary + "\n" + json)
     }
 
     private suspend fun installJava(args: JsonObject?): McpToolResult {
+        val config0 = repo.currentConfig()
         val vendor = parseJavaVendor(args) ?: return bad(
             "Unknown vendor. Use one of: " + JavaVendor.entries.joinToString(", ") { it.name }
         )
-        // FCL 与新的 Termux Java（纯 Kotlin APT + liblaunch.so）均已不再前置依赖 Termux bootstrap。
-        if (vendor == JavaVendor.Proot && !termux.isReady()) return notReady()
-        // 与 install_dependencies 同规则：共用一个 rootfs，实测会把正在跑的 MC 进程杀掉
         if (termux.isMcRunning()) return serverBusyError("installing a Java runtime")
-        val version = parseJavaVersion(McpArgs.string(args, "version"), vendor)
-            ?: return bad("Missing/invalid argument: version. Use one of: " + javaVersionNames(vendor))
-        return runJob(args, "install_java:${vendor.name}.${version.name}") { job ->
-            job.log("Installing ${vendor.logName} ${version.displayName}; this usually takes a few minutes on first run...")
-            if (!termux.installJava(version, vendor)) {
+        val rawVersion = McpArgs.string(args, "version")
+        val rawDistro = McpArgs.string(args, "distro")?.trim()?.takeIf { it.isNotEmpty() }
+        val distro = if (rawDistro != null) {
+            parseProotDistro(rawDistro) ?: return bad(
+                "Unknown distro '$rawDistro'. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
+            )
+        } else {
+            val parsedGuess = parseJavaVersion(rawVersion, null)
+            if (vendor == JavaVendor.Proot && parsedGuess == JavaVersion.Java8) ProotDistro.Focal else config0.prootDistro
+        }
+        val allowed = vendor.availableVersions(distro)
+        val version = parseJavaVersion(rawVersion, vendor, distro)
+            ?: return bad(
+                "Missing/invalid argument: version for ${vendor.name}" +
+                    (if (vendor == JavaVendor.Proot) "/${distro.name}" else "") +
+                    ". Use one of: " + allowed.joinToString(", ") { it.name }
+            )
+        if (vendor == JavaVendor.Proot && !termux.isCommandInstalled("proot")) {
+            return bad("PRoot native loader is unavailable on this build/device.")
+        }
+        val label = "${vendor.name}" + (if (vendor == JavaVendor.Proot) "(${distro.name})" else "") + ".${version.name}"
+        return runJob(args, "install_java:$label") { job ->
+            job.log("Installing ${vendor.logName} ${version.displayName} (distro=${distro.displayName})...")
+            val lastPct = AtomicInteger(-10)
+            val ok = termux.installJava(
+                version = version,
+                vendor = vendor,
+                onProgress = { pct ->
+                    if (pct >= 0 && pct / 10 != lastPct.get() / 10) {
+                        lastPct.set(pct)
+                        job.log("  $pct%")
+                    }
+                },
+                distro = distro
+            )
+            if (!ok) {
                 dumpAppLog(job)
-                throw IllegalStateException("${vendor.logName} ${version.displayName} installation reported failure")
+                throw IllegalStateException("$label installation reported failure")
             }
-            // 与 UI 一致：Java 8 走独立安装器、FCL 那套默认不在选用列表里，装完都直接设为所选运行时
-            if (vendor == JavaVendor.Fcl || version == JavaVersion.Java8) {
-                repo.updateAndSaveConfig {
-                    it.copy(selectedJavaVendor = vendor, selectedJavaVersion = version)
-                }
+            val updatedCfg = repo.updateAndSaveConfig {
+                it.copy(
+                    selectedJavaVendor = vendor,
+                    selectedJavaVersion = version,
+                    prootDistro = if (vendor == JavaVendor.Proot) distro else it.prootDistro
+                )
             }
+            termux.selectedProotVendor = vendor
+            if (vendor == JavaVendor.Proot) termux.selectedProotDistro = distro
+            runCatching { termux.ensureShellRcFile(version, vendor, updatedCfg.jvmFlavor) }
             val (usable, detail) = termux.javaRuntimeDiagnostic(version, vendor)
             if (!usable) dumpAppLog(job)
-            "${vendor.name}.${version.name} installed (usable=$usable, detail=$detail)"
+            "$label installed (usable=$usable, detail=$detail). Default Java runtime has been automatically switched to $label; call start_server + wait_for_server directly without UI clicking or manual shell workarounds."
         }
     }
 
-    private suspend fun removeJava(args: JsonObject?): McpToolResult {
+    private suspend fun selectJava(args: JsonObject?): McpToolResult {
+        val config0 = repo.currentConfig()
         val vendor = parseJavaVendor(args) ?: return bad(
             "Unknown vendor. Use one of: " + JavaVendor.entries.joinToString(", ") { it.name }
         )
-        val version = parseJavaVersion(McpArgs.string(args, "version"), vendor)
-            ?: return bad("Missing/invalid argument: version. Use one of: " + javaVersionNames(vendor))
-        val label = "${vendor.logName} ${version.displayName}"
+        val rawVersion = McpArgs.string(args, "version")
+        val rawDistro = McpArgs.string(args, "distro")?.trim()?.takeIf { it.isNotEmpty() }
+        val distro = if (rawDistro != null) {
+            parseProotDistro(rawDistro) ?: return bad(
+                "Unknown distro '$rawDistro'. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
+            )
+        } else {
+            val parsedGuess = parseJavaVersion(rawVersion, null)
+            if (vendor == JavaVendor.Proot && parsedGuess == JavaVersion.Java8) ProotDistro.Focal else config0.prootDistro
+        }
+        val allowed = vendor.availableVersions(distro)
+        val version = parseJavaVersion(rawVersion, vendor, distro)
+            ?: return bad(
+                "Missing/invalid argument: version for ${vendor.name}" +
+                    (if (vendor == JavaVendor.Proot) "/${distro.name}" else "") +
+                    ". Use one of: " + allowed.joinToString(", ") { it.name }
+            )
+        val label = "${vendor.name}" + (if (vendor == JavaVendor.Proot) "(${distro.name})" else "") + ".${version.name}"
+        if (vendor == JavaVendor.Proot) termux.selectedProotDistro = distro
+        val (usable, detail) = withContext(Dispatchers.IO) { termux.javaRuntimeDiagnostic(version, vendor) }
+        if (!usable) {
+            return bad("$label is not installed or usable ($detail). Install it first with install_java.")
+        }
+        val updatedCfg = repo.updateAndSaveConfig {
+            it.copy(
+                selectedJavaVendor = vendor,
+                selectedJavaVersion = version,
+                prootDistro = if (vendor == JavaVendor.Proot) distro else it.prootDistro
+            )
+        }
+        termux.selectedProotVendor = vendor
+        if (vendor == JavaVendor.Proot) termux.selectedProotDistro = distro
+        runCatching { termux.ensureShellRcFile(version, vendor, updatedCfg.jvmFlavor) }
+        return McpToolResult("Default Java runtime switched to $label ($detail).")
+    }
+
+    private suspend fun removeJava(args: JsonObject?): McpToolResult {
+        val config0 = repo.currentConfig()
+        val vendor = parseJavaVendor(args) ?: return bad(
+            "Unknown vendor. Use one of: " + JavaVendor.entries.joinToString(", ") { it.name }
+        )
+        val rawDistro = McpArgs.string(args, "distro")?.trim()?.takeIf { it.isNotEmpty() }
+        val distro = if (rawDistro != null) {
+            parseProotDistro(rawDistro) ?: return bad(
+                "Unknown distro '$rawDistro'. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
+            )
+        } else {
+            val parsedGuess = parseJavaVersion(McpArgs.string(args, "version"), null)
+            if (vendor == JavaVendor.Proot && parsedGuess == JavaVersion.Java8) ProotDistro.Focal else config0.prootDistro
+        }
+        val version = parseJavaVersion(McpArgs.string(args, "version"), vendor, distro)
+            ?: return bad(
+                "Missing/invalid argument: version. Use one of: " +
+                    vendor.availableVersions(distro).joinToString(", ") { it.name }
+            )
+        val label = "${vendor.logName}" + (if (vendor == JavaVendor.Proot) "(${distro.name})" else "") + " ${version.displayName}"
         requireConfirm(args, "remove $label")?.let { return it }
         if (termux.isMcRunning()) return bad("The server is running; stop it before removing a Java runtime.")
-        if (!termux.isJavaInstalled(version, vendor)) {
-            return McpToolResult("$label is not installed; nothing to remove.")
+        val ok = if (vendor == JavaVendor.Proot) {
+            if (!termux.isJavaReadyForDistro(version, distro)) {
+                return McpToolResult("$label is not installed; nothing to remove.")
+            }
+            termux.uninstallProotJava(ProotContainerProfile(distro, version))
+        } else {
+            if (!termux.isJavaInstalled(version, vendor)) {
+                return McpToolResult("$label is not installed; nothing to remove.")
+            }
+            termux.deleteJava(version, vendor)
         }
-        val ok = termux.deleteJava(version, vendor)
         return McpToolResult(
             if (ok) "Removed $label." else "Failed to remove $label; it is still present.",
             isError = !ok
         )
     }
 
-    /**
-     * 重装修复。
-     *
-     * Termux 来源走 [TermuxRuntime.clearAndReinstallJava]（真正的修复路径：wrapper、JVM 目录一起重建）；
-     * FCL 来源没有 wrapper 这回事，按 (来源, 版本) 删掉再重下即可。
-     */
     private suspend fun reinstallJava(args: JsonObject?): McpToolResult {
         val config0 = repo.currentConfig()
         val vendor = parseJavaVendor(args, config0.selectedJavaVendor) ?: return bad(
             "Unknown vendor. Use one of: " + JavaVendor.entries.joinToString(", ") { it.name }
         )
         if (termux.isMcRunning()) return bad("The server is running; stop it before reinstalling the Java runtime.")
-        val version = parseJavaVersion(McpArgs.string(args, "version"), vendor)
-            ?: config0.selectedJavaVersion.takeIf { it in vendor.versions }
-            ?: vendor.versions.first()
-        if (vendor == JavaVendor.Termux) {
-            if (!termux.isReady()) return notReady()
-            return runJob(args, "reinstall_java:Termux") { job ->
-                job.log("Clearing and reinstalling the Termux Java runtime (repair path for a broken wrapper)...")
-                if (!termux.clearAndReinstallJava()) {
-                    dumpAppLog(job)
-                    throw IllegalStateException("clearAndReinstallJava reported failure")
-                }
-                val (usable, detail) = termux.javaRuntimeDiagnostic(version, vendor)
-                "reinstalled; ${vendor.name}.${version.name} usable=$usable detail=$detail"
-            }
+        val rawDistro = McpArgs.string(args, "distro")?.trim()?.takeIf { it.isNotEmpty() }
+        val distro = if (rawDistro != null) {
+            parseProotDistro(rawDistro) ?: return bad(
+                "Unknown distro '$rawDistro'. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
+            )
+        } else {
+            val parsedGuess = parseJavaVersion(McpArgs.string(args, "version"), null)
+            if (vendor == JavaVendor.Proot && parsedGuess == JavaVersion.Java8) ProotDistro.Focal else config0.prootDistro
         }
-        return runJob(args, "reinstall_java:${vendor.name}.${version.name}") { job ->
-            job.log("Re-downloading ${vendor.logName} ${version.displayName}...")
-            termux.deleteJava(version, vendor)
-            if (!termux.installJava(version, vendor)) {
+        val available = vendor.availableVersions(distro)
+        val rawVer = McpArgs.string(args, "version")
+        val version = if (!rawVer.isNullOrBlank()) {
+            parseJavaVersion(rawVer, vendor, distro) ?: return bad(
+                "Invalid version '$rawVer' for ${vendor.name}" +
+                    (if (vendor == JavaVendor.Proot) "/${distro.name}" else "") +
+                    ". Use one of: " + available.joinToString(", ") { it.name }
+            )
+        } else {
+            config0.selectedJavaVersion.takeIf { it in available } ?: available.first()
+        }
+        val label = "${vendor.name}" + (if (vendor == JavaVendor.Proot) "(${distro.name})" else "") + ".${version.name}"
+        return runJob(args, "reinstall_java:$label") { job ->
+            job.log("Re-installing ${vendor.logName} ${version.displayName} (distro=${distro.displayName})...")
+            if (vendor == JavaVendor.Proot) {
+                termux.uninstallProotJava(ProotContainerProfile(distro, version))
+            } else {
+                termux.deleteJava(version, vendor)
+            }
+            if (!termux.installJava(version, vendor, distro = distro)) {
                 dumpAppLog(job)
-                throw IllegalStateException("${vendor.logName} ${version.displayName} install reported failure")
+                throw IllegalStateException("$label reinstallation reported failure")
+            }
+            if (vendor == JavaVendor.Proot) {
+                termux.selectedProotDistro = distro
+                repo.updateAndSaveConfig { it.copy(selectedJavaVendor = vendor, selectedJavaVersion = version, prootDistro = distro) }
             }
             val (usable, detail) = termux.javaRuntimeDiagnostic(version, vendor)
             if (!usable) dumpAppLog(job)
-            "reinstalled; ${vendor.name}.${version.name} usable=$usable detail=$detail"
+            "reinstalled; $label usable=$usable detail=$detail"
         }
+    }
+
+    private suspend fun deleteProotContainer(args: JsonObject?): McpToolResult {
+        val rawDistro = McpArgs.string(args, "distro")?.trim()
+        val distro = parseProotDistro(rawDistro) ?: return bad(
+            "Missing/invalid argument: distro. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
+        )
+        requireConfirm(args, "permanently delete the entire PRoot ${distro.displayName} container")?.let { return it }
+        if (termux.isMcRunning()) return bad("The server is running; stop it before deleting a PRoot container.")
+        val st = termux.prootContainerState(distro)
+        if (!st.rootfsPresent) {
+            return McpToolResult("PRoot container ${distro.displayName} (${distro.name}) is not installed; nothing to remove.")
+        }
+        val ok = withContext(Dispatchers.IO) { termux.deleteProotContainer(distro) }
+        return McpToolResult(
+            if (ok) "Deleted PRoot container ${distro.displayName} (${distro.name})."
+            else "Failed to delete PRoot container ${distro.displayName}; check file locks.",
+            isError = !ok
+        )
     }
 
     private suspend fun installPhp(args: JsonObject?): McpToolResult {
@@ -340,24 +564,57 @@ internal class McpToolRunner(
         if (invalid != null) {
             return bad("Invalid package name '$invalid'. Allowed: letters, digits, '.', '+', '-', '_' (max 64 chars).")
         }
-        return runJob(args, "install_apt_package:${packages.joinToString("+")}") { job ->
-            job.log("apt(kotlin): resolving & installing ${packages.joinToString(" ")}")
-            val res = termux.installAptPackagesNative(packages) { msg -> job.log(msg) }
-            if (!res.success) {
-                throw IllegalStateException(res.error ?: "Native APT installation failed; try set_apt_mirror")
+        val container = McpArgs.string(args, "container")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "proot"
+        val rawDistro = McpArgs.string(args, "distro")?.trim()?.takeIf { it.isNotEmpty() }
+        val distro = if (rawDistro != null) {
+            parseProotDistro(rawDistro) ?: return bad(
+                "Unknown distro '$rawDistro'. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
+            )
+        } else repo.currentConfig().prootDistro
+
+        return when (container) {
+            "native" -> runJob(args, "install_apt_package:native:${packages.joinToString("+")}") { job ->
+                job.log("apt(native): resolving & unpacking ${packages.joinToString(" ")} into native-runtime")
+                val res = termux.installAptPackagesNative(packages) { msg -> job.log(msg) }
+                if (!res.success) {
+                    throw IllegalStateException(res.error ?: "Native APT installation failed; try set_apt_mirror")
+                }
+                "installed ${res.installedPackages.joinToString(", ")} (${res.filesWritten} files)"
             }
-            "installed ${res.installedPackages.joinToString(", ")} (${res.filesWritten} files)"
+            "proot" -> {
+                val st = termux.prootContainerState(distro)
+                if (!st.shellUsable) {
+                    return bad(
+                        "PRoot ${distro.displayName} container is not initialized yet. " +
+                            "Install a PRoot Java runtime first (install_java vendor=Proot distro=${distro.name}), " +
+                            "or pass container=native for shared libraries/fonts."
+                    )
+                }
+                runJob(args, "install_apt_package:proot(${distro.name}):${packages.joinToString("+")}") { job ->
+                    val pkgList = packages.joinToString(" ")
+                    val cmd = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgList"
+                    job.log("apt(proot/${distro.name}): $cmd")
+                    val code = withContext(Dispatchers.IO) {
+                        termux.execContainerCommand(TerminalContainer.Proot(distro), cmd) { line ->
+                            job.log(line)
+                        }
+                    }
+                    if (code != 0) {
+                        throw IllegalStateException("apt-get inside PRoot ${distro.name} exited with code $code")
+                    }
+                    "installed $pkgList inside PRoot ${distro.displayName}"
+                }
+            }
+            else -> bad("Unknown container '$container'. Use: proot (default) or native")
         }
     }
 
     private suspend fun repairRuntime(args: JsonObject?): McpToolResult {
-        if (!termux.isReady()) return notReady()
         val target = McpArgs.string(args, "target")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "auto"
         if (target !in REPAIR_TARGETS) {
             return bad("Unknown target '$target'. Use one of: " + REPAIR_TARGETS.joinToString(", "))
         }
-        // auto / apt / jvm / rootfs 这几个目标都要在 rootfs 里重装或改写文件，
-        // 与「运行中不能装依赖」是同一条理由。
+        if (target != "bootstrap" && !termux.isReady()) return notReady()
         if (target in REPAIR_TARGETS_TOUCHING_ROOTFS && termux.isMcRunning()) {
             return serverBusyError("repairing the runtime (target=$target)")
         }
@@ -365,25 +622,28 @@ internal class McpToolRunner(
             val config = repo.currentConfig()
             job.log("repair target=$target")
             when (target) {
+                "bootstrap" -> {
+                    val ok = termux.bootstrap { phase, pct -> job.log("  bootstrap $phase $pct%") }
+                    if (!ok) throw IllegalStateException("bootstrap reported failure")
+                    "native-runtime skeleton rebuilt"
+                }
                 "refresh" -> "refreshTermux applied ${termux.refreshTermux()} fix(es)"
-                "rootfs" -> "ensureRootfsExecutable -> ${termux.ensureRootfsExecutable()}"
-                "permissions" -> "fixRootfsPermissions -> ${termux.fixRootfsPermissions()}"
-                "commands" -> "repairInstalledCommands -> ${termux.repairInstalledCommands()}"
-                "scripts" -> "fixScriptsOnce -> ${termux.fixScriptsOnce()}"
-                "dpkg" -> "fixDpkgWrapper -> ${termux.fixDpkgWrapper()}"
-                "aptconfig" -> "ensureAptConfigs -> ${termux.ensureAptConfigs()}"
-                "usrbin" -> "fixUsrBin -> ${termux.fixUsrBin()}"
-                "apt" -> "fixAptSources -> ${termux.fixAptSources()}, ensureAptWorking -> ${termux.ensureAptWorking()}"
-                "jvm" -> if (config.selectedJavaVendor == JavaVendor.Fcl) {
-                    // FCL 那套没有 bin/java wrapper、也不在 $PREFIX/lib/jvm 下，
-                    // 它的「修复」等价于重下一次 —— 指向它做 ensureJvmComplete 只会修错对象。
-                    "selected runtime is FCL (${config.selectedJavaVersion.name}); " +
-                        "use reinstall_java with vendor=Fcl"
-                } else {
-                    // 先求值再拼字符串：ensureJvmComplete 现在是 suspend，模板里直接调用
-                    // 虽然能编译，但可读性差、也不方便加日志
-                    val fixed = termux.ensureJvmComplete(config.selectedJavaVersion)
-                    "ensureJvmComplete(${config.selectedJavaVersion.name}) -> $fixed"
+                "jvm" -> when (config.selectedJavaVendor) {
+                    JavaVendor.Fcl -> "selected runtime is FCL (${config.selectedJavaVersion.name}); use reinstall_java with vendor=Fcl"
+                    JavaVendor.Proot -> {
+                        val tr = termux.repairTrustStore(config.selectedJavaVersion, JavaVendor.Proot)
+                        val st = termux.prootContainerState(config.prootDistro)
+                        "PRoot ${config.prootDistro.name} shellUsable=${st.shellUsable}; truststore=${tr.summary}"
+                    }
+                    JavaVendor.Termux -> {
+                        val fixed = termux.ensureJvmComplete(config.selectedJavaVersion)
+                        val tr = termux.repairTrustStore(config.selectedJavaVersion, JavaVendor.Termux)
+                        "ensureJvmComplete(${config.selectedJavaVersion.name}) -> $fixed; truststore=${tr.summary}"
+                    }
+                }
+                "truststore" -> {
+                    val tr = termux.repairTrustStore(config.selectedJavaVersion, config.selectedJavaVendor)
+                    "repairTrustStore(${config.selectedJavaVendor.name}.${config.selectedJavaVersion.name}) ok=${tr.ok} (${tr.summary})"
                 }
                 "fonts" -> "repairFontRuntime -> ${termux.repairFontRuntime()}"
                 else -> {
@@ -405,14 +665,18 @@ internal class McpToolRunner(
             ?: return bad("Missing required argument: command")
         // diagnoseCommand 会真的去跑一遍探测命令，只在「没装上」时才调用，避免无谓开销
         val installed = termux.isCommandInstalled(command)
-        val detail = if (installed) "(present in the Termux PATH)" else termux.diagnoseCommand(command)
+        val detail = if (installed) "(present in the native PATH)" else termux.diagnoseCommand(command)
         return McpToolResult("$command installed=$installed\n$detail")
     }
 
     private suspend fun setDownloadMirror(args: JsonObject?): McpToolResult {
         val raw = McpArgs.string(args, "mirror")?.trim()
-        val mirror = DownloadMirror.entries.firstOrNull { it.name.equals(raw, true) || it.displayName == raw }
-            ?: return bad("Unknown mirror '$raw'. Use one of: " + DownloadMirror.entries.joinToString(", ") { it.name })
+        val mirror = DownloadMirror.entries.firstOrNull {
+            !it.retired && (it.name.equals(raw, true) || it.displayName == raw)
+        } ?: return bad(
+            "Unknown or retired mirror '$raw'. Use one of: " +
+                DownloadMirror.entries.filter { !it.retired }.joinToString(", ") { it.name }
+        )
         repo.updateAndSaveConfig { it.copy(downloadMirror = mirror) }
         termux.setDownloadMirror(mirror)
         return McpToolResult("downloadMirror = ${mirror.name} (${mirror.displayName}). Takes effect on the next download.")
@@ -420,13 +684,15 @@ internal class McpToolRunner(
 
     private suspend fun setAptMirror(args: JsonObject?): McpToolResult {
         val raw = McpArgs.string(args, "mirror")?.trim()
-        val picked = AptMirror.entries.firstOrNull { it.name.equals(raw, true) || it.displayName == raw }
-            ?: return bad("Unknown mirror '$raw'. Use one of: " + AptMirror.entries.joinToString(", ") { it.name })
-        // 与 UI 保持一致：Official 只是旧配置的兼容值，落盘时归一到清华
-        val effective = if (picked == AptMirror.Official) AptMirror.Tuna else picked
-        repo.updateAndSaveConfig { it.copy(aptMirror = effective) }
-        withContext(Dispatchers.IO) { termux.setAptMirror(effective) }
-        return McpToolResult("aptMirror = ${effective.name} (${effective.displayName}). Termux sources rewritten.")
+        val picked = AptMirror.entries.firstOrNull {
+            !it.retired && (it.name.equals(raw, true) || it.displayName == raw)
+        } ?: return bad(
+            "Unknown or retired mirror '$raw'. Use one of: " +
+                AptMirror.entries.filter { !it.retired }.joinToString(", ") { it.name }
+        )
+        repo.updateAndSaveConfig { it.copy(aptMirror = picked) }
+        withContext(Dispatchers.IO) { termux.setAptMirror(picked) }
+        return McpToolResult("aptMirror = ${picked.name} (${picked.displayName}). APT mirror updated.")
     }
 
     // ══════════════════════════════════════════════════════════
@@ -457,6 +723,9 @@ internal class McpToolRunner(
             ?: return bad("Missing/invalid argument: core. Use one of: " + coreNames())
         val version = McpArgs.string(args, "version")?.trim()?.takeIf { it.isNotEmpty() }
             ?: return bad("Missing required argument: version (see list_core_versions)")
+        runCatching { ServerStorage.requireInternalWritable(app) }.onFailure {
+            return bad(it.message ?: "Servers directory is not writable.")
+        }
         val config = repo.currentConfig()
         val name = McpArgs.string(args, "name")?.trim()?.takeIf { it.isNotEmpty() }
             ?: "${core.displayName} $version"
@@ -470,30 +739,23 @@ internal class McpToolRunner(
                     "Install it first (install_java) and then retry."
             )
         }
-        // PocketMine 走 PHP 解释器：这里不校验的话，创建会成功、而随后 start_server 抛
-        // 「需要 PHP 运行环境」——它只回一句 "Start initiated"，AI 得翻 get_app_log 才知道失败。
-        if (core == com.mineserve.mobile.data.ServerCore.PocketMine && !termux.isPhpInstalled()) {
+        if (core == ServerCore.PocketMine && !termux.isPhpInstalled()) {
             return bad(
                 "PocketMine-MP runs on PHP. Install the PHP runtime first (install_php) and then retry create_server."
             )
         }
-        // runtimeKind 必须跟着核心一起落位：它决定 start_server 走 JVM 还是 PHP 解释器。
-        // downloadCore 从不改这个字段，于是「装好了 PocketMine 但 runtimeKind 还是 Java」
-        // 会让每一次启动都失败。
-        val launchKind = if (core == com.mineserve.mobile.data.ServerCore.PocketMine) {
-            com.mineserve.mobile.data.RuntimeKind.Php
-        } else {
-            com.mineserve.mobile.data.RuntimeKind.Java
-        }
+        val launchKind = if (core == ServerCore.PocketMine) RuntimeKind.Php else RuntimeKind.Java
         val launch = config.copy(selectedCore = core, mcVersion = version, runtimeKind = launchKind)
         if (config.runtimeKind != launchKind) {
             repo.updateAndSaveConfig { it.copy(runtimeKind = launchKind) }
         }
         return runJob(args, "create_server:$name") { job ->
             job.log("Downloading ${core.displayName} $version as '$name'...")
+            if (core == ServerCore.Bds && !app.bdsEnvironment.status.value.installed) {
+                job.log("note: BDS glibc/box64 environment is not initialized yet; call init_bds_environment before starting.")
+            }
             val lastPct = AtomicInteger(-1)
             val dirName = controller.downloadCore(launch, name) { done, total, speed ->
-                // 进度回调很密（每个数据块一次），只在每跨过 5% 时记一行，否则日志会被刷爆
                 val pct = if (total > 0) ((done * 100) / total).toInt() else -1
                 if (pct >= 0 && pct / 5 != lastPct.get() / 5) {
                     lastPct.set(pct)
@@ -501,26 +763,26 @@ internal class McpToolRunner(
                 }
             }
             val serverDir = termux.serverDirFor(dirName)
-            if (!File(serverDir, "eula.txt").exists()) {
+            if (!core.isBedrock && !File(serverDir, "eula.txt").exists()) {
                 job.log("warning: eula.txt was not created; the server may refuse to start")
             }
-            "created '$name' at home/servers/$dirName (set active). Start it with start_server."
+            "created '$name' at ${serverDir.absolutePath} (dirName=$dirName, active). Start it with start_server."
         }
     }
 
     private suspend fun deleteServer(args: JsonObject?): McpToolResult {
         val (config, core) = McpServers.resolve(repo, args)
+        val dir = termux.serverDirFor(core.dirName)
         if (McpArgs.bool(args, "confirm") != true) {
             return bad(
-                "Refusing to delete '${core.name}': this permanently removes home/servers/${core.dirName} " +
+                "Refusing to delete '${core.name}': this permanently removes ${dir.absolutePath} " +
                     "including its world, configs and plugins. Re-issue with \"confirm\": true to proceed."
             )
         }
         if (termux.isMcRunning() && config.activeCoreName == core.name) {
             return bad("'${core.name}' is the running server; stop it first (stop_server).")
         }
-        val dir = termux.serverDirFor(core.dirName)
-        if (dir.exists() && !dir.deleteRecursively()) {
+        if (dir.exists() && !FileOps.deleteRecursively(dir)) {
             return bad("Failed to delete ${dir.absolutePath}; some files may be in use.")
         }
         repo.updateAndSaveConfig { current ->
@@ -546,18 +808,16 @@ internal class McpToolRunner(
         put("autoRestartOnCrash", c.autoRestartOnCrash)
         put("selectedJavaVendor", c.selectedJavaVendor.name)
         put("selectedJavaVersion", c.selectedJavaVersion.name)
+        put("prootDistro", c.prootDistro.name)
         put("selectedPhpVersion", c.selectedPhpVersion.name)
         put("runtimeKind", c.runtimeKind.name)
-        // 当前这套 JDK 能不能监听 IPv6（决定 server-ip 能不能写 ::）。
-        // FCL 来源自带；Termux 来源取决于 jvmFlavor 是否为 PatchedJdk。
         put("javaIpv6ListenAvailable", c.ipv6ListenAvailable)
-        // Java 核心用哪套 JVM 实现（Termux 原版 / 带 IPv6 兼容层的补丁版）。
-        // UI 上已不再暴露这个开关（默认就是 PatchedJdk），保留给 MCP 做对照实验。
         put("jvmFlavor", c.jvmFlavor.name)
         put("autoBackupIntervalMin", c.autoBackupIntervalMin)
         put("autoBackupType", c.autoBackupType.name)
         put("maxSnapshots", c.maxSnapshots)
         put("stopAutoBackup", c.stopAutoBackup)
+        put("standbyAutoWakeEnabled", c.standbyAutoWakeEnabled)
         put("downloadMirror", c.downloadMirror.name)
         put("aptMirror", c.aptMirror.name)
         put("keepWifiLock", c.keepWifiLock)
@@ -567,12 +827,6 @@ internal class McpToolRunner(
         put("skipStartupProgress", c.skipStartupProgress)
         put("advancedCustomCommandEnabled", c.advancedCustomCommandEnabled)
         put("advancedCustomCommand", c.advancedCustomCommand)
-        put("dailyStartEnabled", c.dailyStartEnabled)
-        put("dailyStartHour", c.dailyStartHour)
-        put("dailyStartMinute", c.dailyStartMinute)
-        put("dailyStopEnabled", c.dailyStopEnabled)
-        put("dailyStopHour", c.dailyStopHour)
-        put("dailyStopMinute", c.dailyStopMinute)
         put("installedCores", buildJsonArray { c.installedCores.forEach { add(JsonPrimitive(it.name)) } })
     }
 
@@ -583,7 +837,7 @@ internal class McpToolRunner(
         val text = raw.trim()
 
         var transform: ((McConfig) -> McConfig)? = null
-        // 越界/类型错误统一收集，避免每个分支都要写一遍 return
+        var syncAptMirror: AptMirror? = null
         var invalid: String? = null
         val intVal = text.toIntOrNull()
         val boolVal = McpArgs.bool(args, "value")
@@ -610,12 +864,6 @@ internal class McpToolRunner(
             "maxHeapMb" -> intField(128..65536) { c, v -> c.copy(maxHeapMb = v) }
             "autoBackupIntervalMin" -> intField(0..10080) { c, v -> c.copy(autoBackupIntervalMin = v) }
             "maxSnapshots" -> intField(1..100) { c, v -> c.copy(maxSnapshots = v) }
-            "dailyStartHour", "dailyStopHour" -> intField(0..23) { c, v ->
-                if (key == "dailyStartHour") c.copy(dailyStartHour = v) else c.copy(dailyStopHour = v)
-            }
-            "dailyStartMinute", "dailyStopMinute" -> intField(0..59) { c, v ->
-                if (key == "dailyStartMinute") c.copy(dailyStartMinute = v) else c.copy(dailyStopMinute = v)
-            }
             "autoRestartOnCrash" -> boolField { c, v -> c.copy(autoRestartOnCrash = v) }
             "keepWifiLock" -> boolField { c, v -> c.copy(keepWifiLock = v) }
             "keepCpuWakelock" -> boolField { c, v -> c.copy(keepCpuWakelock = v) }
@@ -623,20 +871,43 @@ internal class McpToolRunner(
             "keepStatusOverlay" -> boolField { c, v -> c.copy(keepStatusOverlay = v) }
             "skipStartupProgress" -> boolField { c, v -> c.copy(skipStartupProgress = v) }
             "stopAutoBackup" -> boolField { c, v -> c.copy(stopAutoBackup = v) }
-            "dailyStartEnabled" -> boolField { c, v -> c.copy(dailyStartEnabled = v) }
-            "dailyStopEnabled" -> boolField { c, v -> c.copy(dailyStopEnabled = v) }
+            "standbyAutoWakeEnabled" -> boolField { c, v -> c.copy(standbyAutoWakeEnabled = v) }
             "advancedCustomCommandEnabled" -> boolField { c, v -> c.copy(advancedCustomCommandEnabled = v) }
             "advancedCustomCommand" -> transform = { c -> c.copy(advancedCustomCommand = raw) }
-            "selectedJavaVersion" -> {
-                val v = parseJavaVersion(text)
-                if (v == null) {
-                    invalid = "Unknown Java version '$text'. Termux 来源可用: " + javaVersionNames() +
-                        "; FCL 来源可用: " + javaVersionNames(JavaVendor.Fcl)
+            "prootDistro" -> {
+                val d = parseProotDistro(text)
+                if (d == null) {
+                    invalid = "Unknown prootDistro '$text'. Use one of: " + ProotDistro.entries.joinToString(", ") { it.name }
                 } else transform = { c ->
-                    // 版本必须与该来源匹配：FCL 上游没有 8/11，留着会写出启动时找不到 java 的组合。
-                    // 与 UI 的 applyRuntimeSelection 同规则 —— 不匹配时回到支持该版本的 Termux 来源。
-                    if (v in c.selectedJavaVendor.versions) c.copy(selectedJavaVersion = v)
-                    else c.copy(selectedJavaVendor = JavaVendor.Termux, selectedJavaVersion = v)
+                    val nextVer = if (c.selectedJavaVendor == JavaVendor.Proot) {
+                        c.selectedJavaVersion.takeIf { it in d.availableJavaVersions } ?: d.availableJavaVersions.first()
+                    } else c.selectedJavaVersion
+                    c.copy(prootDistro = d, selectedJavaVersion = nextVer)
+                }
+            }
+            "selectedJavaVersion" -> {
+                val v = parseJavaVersion(text, null)
+                if (v == null) {
+                    invalid = "Unknown Java version '$text'. Valid versions: " + JavaVersion.entries.joinToString(", ") { it.name }
+                } else transform = { c ->
+                    when {
+                        v in c.selectedJavaVendor.availableVersions(c.prootDistro) -> c.copy(selectedJavaVersion = v)
+                        v == JavaVersion.Java8 -> c.copy(
+                            selectedJavaVendor = JavaVendor.Proot,
+                            prootDistro = ProotDistro.Focal,
+                            selectedJavaVersion = v
+                        )
+                        v in JavaVendor.Termux.versions -> c.copy(
+                            selectedJavaVendor = JavaVendor.Termux,
+                            selectedJavaVersion = v
+                        )
+                        else -> {
+                            val matchingDistro = ProotDistro.entries.firstOrNull { v in it.availableJavaVersions }
+                            if (matchingDistro != null) {
+                                c.copy(selectedJavaVendor = JavaVendor.Proot, prootDistro = matchingDistro, selectedJavaVersion = v)
+                            } else c.copy(selectedJavaVersion = v)
+                        }
+                    }
                 }
             }
             "selectedJavaVendor" -> {
@@ -647,11 +918,10 @@ internal class McpToolRunner(
                     invalid = "Unknown selectedJavaVendor '$text'. Use one of: " +
                         JavaVendor.entries.joinToString(", ") { it.name }
                 } else transform = { c ->
-                    // 来源与版本必须同时合法，单独换来源会留下 Fcl.Java8 这种不存在的组合
+                    val pool = v.availableVersions(c.prootDistro)
                     c.copy(
                         selectedJavaVendor = v,
-                        selectedJavaVersion = c.selectedJavaVersion.takeIf { it in v.versions }
-                            ?: v.versions.first()
+                        selectedJavaVersion = c.selectedJavaVersion.takeIf { it in pool } ?: pool.first()
                     )
                 }
             }
@@ -676,17 +946,20 @@ internal class McpToolRunner(
                 else transform = { c -> c.copy(autoBackupType = v) }
             }
             "downloadMirror" -> {
-                val v = DownloadMirror.entries.firstOrNull { it.name.equals(text, true) }
-                if (v == null) invalid = "Unknown downloadMirror '$text'. Use one of: " + DownloadMirror.entries.joinToString(", ") { it.name }
-                else transform = { c -> c.copy(downloadMirror = v) }
+                val v = DownloadMirror.entries.firstOrNull { !it.retired && it.name.equals(text, true) }
+                if (v == null) {
+                    invalid = "Unknown or retired downloadMirror '$text'. Use one of: " +
+                        DownloadMirror.entries.filter { !it.retired }.joinToString(", ") { it.name }
+                } else transform = { c -> c.copy(downloadMirror = v) }
             }
             "aptMirror" -> {
-                val picked = AptMirror.entries.firstOrNull { it.name.equals(text, true) }
+                val picked = AptMirror.entries.firstOrNull { !it.retired && it.name.equals(text, true) }
                 if (picked == null) {
-                    invalid = "Unknown aptMirror '$text'. Use one of: " + AptMirror.entries.joinToString(", ") { it.name }
+                    invalid = "Unknown or retired aptMirror '$text'. Use one of: " +
+                        AptMirror.entries.filter { !it.retired }.joinToString(", ") { it.name }
                 } else {
-                    val effective = if (picked == AptMirror.Official) AptMirror.Tuna else picked
-                    transform = { c -> c.copy(aptMirror = effective) }
+                    syncAptMirror = picked
+                    transform = { c -> c.copy(aptMirror = picked) }
                 }
             }
             in SELF_LOCKOUT_KEYS -> return bad(
@@ -699,7 +972,11 @@ internal class McpToolRunner(
         invalid?.let { return bad(it) }
         val apply = transform ?: return bad("Invalid value '$raw' for '$key'.")
         repo.updateAndSaveConfig(apply)
-        val applied = (configJson(repo.currentConfig())[key] as? JsonPrimitive)?.content ?: ""
+        val after = repo.currentConfig()
+        termux.selectedProotDistro = after.prootDistro
+        termux.selectedProotVendor = after.selectedJavaVendor
+        syncAptMirror?.let { mirror -> withContext(Dispatchers.IO) { termux.setAptMirror(mirror) } }
+        val applied = (configJson(after)[key] as? JsonPrimitive)?.content ?: ""
         return McpToolResult("config.$key = $applied")
     }
 
@@ -991,14 +1268,45 @@ internal class McpToolRunner(
             ?: return bad("Missing required argument: port")
         if (port !in 1..65535) return bad("port must be 1-65535")
         val host = McpArgs.string(args, "host")?.trim()?.takeIf { it.isNotEmpty() } ?: "127.0.0.1"
+        val protocol = McpArgs.string(args, "protocol")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "tcp"
+        if (protocol != "tcp" && protocol != "udp") {
+            return bad("Invalid protocol '$protocol'. Use: tcp or udp")
+        }
         val timeoutMs = (McpArgs.int(args, "timeout_ms") ?: 1500).coerceIn(200, 10_000)
         val reachable = withContext(Dispatchers.IO) {
-            runCatching {
-                Socket().use { it.connect(InetSocketAddress(host, port), timeoutMs) }
-            }.isSuccess
+            if (protocol == "udp") {
+                probeBedrockUdp(host, port, timeoutMs)
+            } else {
+                runCatching {
+                    Socket().use { it.connect(InetSocketAddress(host, port), timeoutMs) }
+                }.isSuccess
+            }
         }
-        return McpToolResult("tcp $host:$port reachable=$reachable (timeout ${timeoutMs}ms)")
+        return McpToolResult("$protocol $host:$port reachable=$reachable (timeout ${timeoutMs}ms)")
     }
+
+    private fun probeBedrockUdp(host: String, port: Int, timeoutMs: Int): Boolean = runCatching {
+        DatagramSocket().use { socket ->
+            socket.soTimeout = timeoutMs
+            val packet = ByteBuffer.allocate(33).order(ByteOrder.BIG_ENDIAN)
+                .put(0x01.toByte())
+                .putLong(System.currentTimeMillis())
+                .put(
+                    byteArrayOf(
+                        0x00, 0xff.toByte(), 0xff.toByte(), 0x00,
+                        0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(),
+                        0xfd.toByte(), 0xfd.toByte(), 0xfd.toByte(), 0xfd.toByte(),
+                        0x12, 0x34, 0x56, 0x78
+                    )
+                )
+                .putLong(System.nanoTime())
+                .array()
+            socket.send(DatagramPacket(packet, packet.size, InetAddress.getByName(host), port))
+            val response = DatagramPacket(ByteArray(2048), 2048)
+            socket.receive(response)
+            response.length > 0
+        }
+    }.getOrDefault(false)
 
     private suspend fun httpProbe(args: JsonObject?): McpToolResult {
         val raw = McpArgs.string(args, "url")?.trim()?.takeIf { it.isNotEmpty() }
@@ -1107,8 +1415,18 @@ internal class McpToolRunner(
         }
         val startedAt = System.currentTimeMillis()
         val deadline = startedAt + timeoutSec * 1000L
+        val failFastOnCrash = normalized in setOf("ready", "running") ||
+            (phaseWanted != null &&
+                !phaseWanted.equals("failed", ignoreCase = true) &&
+                !phaseWanted.equals("idle", ignoreCase = true))
+        var sawActive = false
         while (true) {
             val state = repo.serverState.value
+            if (state.isRunning ||
+                (state.startupPhase != StartupPhase.Idle && state.startupPhase != StartupPhase.Failed)
+            ) {
+                sawActive = true
+            }
             val met = when {
                 phaseWanted != null -> state.startupPhase.name.equals(phaseWanted, ignoreCase = true)
                 normalized == "ready" -> state.isRunning && state.startupPhase == StartupPhase.Ready
@@ -1117,7 +1435,8 @@ internal class McpToolRunner(
                 normalized == "failed" -> state.startupPhase == StartupPhase.Failed
                 else -> false
             }
-            val elapsed = (System.currentTimeMillis() - startedAt) / 1000
+            val elapsedMs = System.currentTimeMillis() - startedAt
+            val elapsed = elapsedMs / 1000
             if (met) {
                 // 静默期。「就绪」是从日志里的 "Done (...)" 行判出来的，但 Paper 在那之后
                 // 还有极短的一段时间控制台的 CommandSourceStack 尚未挂上世界：这段时间内
@@ -1139,6 +1458,26 @@ internal class McpToolRunner(
                 return McpToolResult(
                     "condition '$condition' met after ${elapsed}s$settleNote " + stateLine(settled)
                 )
+            }
+            if (failFastOnCrash) {
+                val failedNow = state.startupPhase == StartupPhase.Failed && (sawActive || elapsedMs >= 3_000L)
+                val exitedEarly = sawActive && !state.isRunning
+                if (failedNow || exitedEarly) {
+                    val tailLines = runCatching {
+                        val (_, core) = McpServers.resolve(repo, args)
+                        val logFile = termux.mcLogFileFor(core.dirName)
+                        if (logFile != null) withContext(Dispatchers.IO) { McpFileUtils.tailLines(logFile, 25) }
+                        else emptyList()
+                    }.getOrDefault(emptyList())
+                    val tailSection = if (tailLines.isNotEmpty()) {
+                        "\n--- last ${tailLines.size} log lines ---\n" + tailLines.joinToString("\n")
+                    } else ""
+                    return McpToolResult(
+                        "Server startup FAILED or exited early while waiting for '$condition' after ${elapsed}s " +
+                            stateLine(state) + tailSection,
+                        isError = true
+                    )
+                }
             }
             if (System.currentTimeMillis() >= deadline) {
                 return McpToolResult(
@@ -1317,12 +1656,1224 @@ internal class McpToolRunner(
         if (McpArgs.bool(args, "confirm") == true) null
         else bad("Refusing to $what. Re-issue with \"confirm\": true to proceed.")
 
+    // ══════════════════════════════════════════════════════════
+    // 重启 / 属性 / 玩家 / 模组 / 世界 / 备份 / BDS / 诊断 / 隧道 / 自动化
+    // ══════════════════════════════════════════════════════════
+
+    private suspend fun restartServer(args: JsonObject?): McpToolResult {
+        val (config0, target) = McpServers.resolve(repo, args)
+        if (target.location == StorageLocation.Legacy) {
+            return bad("Server '${target.name}' is still in Legacy private storage and must be migrated in the app UI before starting.")
+        }
+        if (target.core != ServerCore.Bds && !termux.isReady()) {
+            return notReady()
+        }
+        return runJob(args, "restart_server:${target.name}") { job ->
+            if (termux.isMcRunning()) {
+                job.log("Stopping running server gracefully...")
+                controller.stopGracefully()
+                val stopDeadline = System.currentTimeMillis() + 45_000L
+                while (termux.isMcRunning() && System.currentTimeMillis() < stopDeadline) {
+                    delay(500)
+                }
+                if (termux.isMcRunning()) {
+                    job.log("Graceful stop timed out after 45s; forcing stop...")
+                    controller.forceStop()
+                    delay(800)
+                }
+            }
+            if (config0.activeCoreName != target.name) {
+                repo.updateAndSaveConfigImmediate { it.copy(activeCoreName = target.name) }
+            }
+            val latest = repo.currentConfig()
+            termux.selectedProotDistro = latest.prootDistro
+            termux.selectedProotVendor = latest.selectedJavaVendor
+            repo.updateServerState {
+                it.copy(
+                    isRunning = true,
+                    runningSinceMs = 0L,
+                    startupPhase = StartupPhase.PreparingEnvironment
+                )
+            }
+            job.log("Starting '${target.name}' (${target.core.displayName} ${target.version})...")
+            try {
+                controller.start(latest)
+                if (repo.serverState.value.isRunning) {
+                    startKeepAlive()
+                }
+            } catch (e: Exception) {
+                repo.updateServerState {
+                    it.copy(isRunning = false, runningSinceMs = 0L, startupPhase = StartupPhase.Failed)
+                }
+                throw e
+            }
+            "restarted '${target.name}'; phase=${repo.serverState.value.startupPhase.name}"
+        }
+    }
+
+    private fun readConfiguredProps(core: InstalledCore): Map<String, String> =
+        if (core.core == ServerCore.PowerNukkitX) {
+            PowerNukkitXConfigManager(termux).read(core.dirName)
+        } else {
+            ServerPropertiesManager(termux).readProperties(core.dirName)
+        }
+
+    private suspend fun getServerProperties(args: JsonObject?): McpToolResult {
+        val (_, core) = McpServers.resolve(repo, args)
+        val isPnx = core.core == ServerCore.PowerNukkitX
+        val payload = withContext(Dispatchers.IO) {
+            if (isPnx) {
+                val mgr = PowerNukkitXConfigManager(termux)
+                val exists = mgr.exists(core.dirName)
+                val props = if (exists) mgr.read(core.dirName) else emptyMap()
+                Triple(exists, "pnx.yml", props)
+            } else {
+                val mgr = ServerPropertiesManager(termux)
+                val exists = mgr.exists(core.dirName)
+                val props = if (exists) mgr.readProperties(core.dirName) else emptyMap()
+                Triple(exists, "server.properties", props)
+            }
+        }
+        val (exists, fileName, props) = payload
+        val json = buildJsonObject {
+            put("server", core.name)
+            put("dirName", core.dirName)
+            put("file", fileName)
+            put("exists", exists)
+            put("count", props.size)
+            put("properties", buildJsonObject {
+                props.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) }
+            })
+        }
+        return McpToolResult("${core.name} ($fileName, exists=$exists, ${props.size} keys)\n$json")
+    }
+
+    private suspend fun setServerProperties(args: JsonObject?): McpToolResult {
+        val (_, core) = McpServers.resolve(repo, args)
+        val updatesObj = McpArgs.obj(args, "properties")
+            ?: return bad("Missing required argument: properties (JSON object)")
+        if (updatesObj.isEmpty()) return bad("properties object must not be empty.")
+        val updates = LinkedHashMap<String, String>()
+        for ((k, el) in updatesObj) {
+            val prim = el as? JsonPrimitive
+                ?: return bad("Property '$k' must be a scalar string/number/boolean.")
+            updates[k] = prim.content
+        }
+        val isPnx = core.core == ServerCore.PowerNukkitX
+        if (isPnx && termux.isMcRunning()) {
+            return bad("PowerNukkitX pnx.yml cannot be modified safely while the server is running; stop the server first.")
+        }
+        if (isPnx) {
+            val supported = PowerNukkitXConfigManager(termux).supportedKeys()
+            val unknown = updates.keys.filter { it !in supported }
+            if (unknown.isNotEmpty()) {
+                return bad("Unsupported pnx.yml key(s): ${unknown.joinToString(", ")}. Supported: ${supported.joinToString(", ")}")
+            }
+        }
+        val ok = withContext(Dispatchers.IO) {
+            if (isPnx) {
+                PowerNukkitXConfigManager(termux).write(core.dirName, updates)
+            } else {
+                val mgr = ServerPropertiesManager(termux)
+                val merged = mgr.readProperties(core.dirName).toMutableMap()
+                merged.putAll(updates)
+                mgr.writeProperties(merged, core.dirName)
+            }
+        }
+        if (!ok) return bad("Failed to write properties for '${core.name}'.")
+        val newPort = ServerPort.parse(updates["server-port"])
+        if (newPort != null) {
+            repo.updateAndSaveConfig { it.copy(localPort = newPort) }
+        }
+        return McpToolResult(
+            "Updated ${updates.size} key(s) in ${if (isPnx) "pnx.yml" else "server.properties"} for '${core.name}': " +
+                updates.keys.joinToString(", ")
+        )
+    }
+
+    private suspend fun listPlayers(args: JsonObject?): McpToolResult {
+        val (_, core) = McpServers.resolve(repo, args)
+        val bds = core.core.isBedrock
+        val mgr = PlayerManager(termux)
+        val state = repo.serverState.value
+        val (ops, whitelist, banned, props) = withContext(Dispatchers.IO) {
+            if (bds) mgr.loadBedrockXuidNames(core.dirName)
+            val o = mgr.readOps(core.dirName, bds)
+            val w = mgr.readWhitelist(core.dirName, bds)
+            val ban = mgr.readBanned(core.dirName, bds)
+            val p = readConfiguredProps(core)
+            listOf(o, w, ban, p)
+        }.let {
+            @Suppress("UNCHECKED_CAST")
+            Quad(
+                it[0] as List<PlayerManager.OpEntry>,
+                it[1] as List<PlayerManager.WhitelistEntry>,
+                it[2] as List<PlayerManager.BannedEntry>,
+                it[3] as Map<String, String>
+            )
+        }
+        val wlKey = if (core.core == ServerCore.Bds) "allow-list" else "white-list"
+        val whitelistEnabled = props[wlKey]?.equals("true", ignoreCase = true) == true
+        val json = buildJsonObject {
+            put("server", core.name)
+            put("isBedrock", bds)
+            put("running", termux.isMcRunning())
+            put("onlinePlayers", state.onlinePlayers)
+            put("maxPlayers", state.maxPlayers)
+            put("whitelistEnabled", whitelistEnabled)
+            put("ops", buildJsonArray {
+                ops.forEach { op ->
+                    add(buildJsonObject {
+                        put("name", op.name)
+                        put("uuidOrXuid", op.uuid)
+                        put("level", op.level)
+                    })
+                }
+            })
+            put("whitelist", buildJsonArray {
+                whitelist.forEach { w ->
+                    add(buildJsonObject {
+                        put("name", w.name)
+                        put("uuidOrXuid", w.uuid)
+                    })
+                }
+            })
+            put("banned", buildJsonArray {
+                banned.forEach { b ->
+                    add(buildJsonObject {
+                        put("name", b.name)
+                        put("reason", b.reason)
+                        put("expires", b.expires)
+                    })
+                }
+            })
+        }
+        return McpToolResult(
+            "${core.name}: online=${state.onlinePlayers}/${state.maxPlayers}, ops=${ops.size}, whitelist=${whitelist.size}, banned=${banned.size}\n$json"
+        )
+    }
+
+    private suspend fun managePlayer(args: JsonObject?): McpToolResult {
+        val action = McpArgs.string(args, "action")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: action")
+        val (_, core) = McpServers.resolve(repo, args)
+        val bds = core.core == ServerCore.Bds
+        if (!termux.isMcRunning()) {
+            return bad("Server is not running; start it first before executing player actions.")
+        }
+        val player = McpArgs.string(args, "player")?.trim().orEmpty()
+        fun needPlayer(): McpToolResult? = if (player.isEmpty()) bad("Missing required argument: player for action '$action'") else null
+
+        val mgr = PlayerManager(termux)
+        val ok = when (action) {
+            "whitelist_on" -> mgr.whitelistOn(bds)
+            "whitelist_off" -> mgr.whitelistOff(bds)
+            "op" -> {
+                needPlayer()?.let { return it }
+                val level = McpArgs.int(args, "level")
+                if (!bds && level != null && level in 1..4) mgr.opPlayerWithLevel(player, level, core.dirName, bds = false)
+                else mgr.opPlayer(player, bds)
+            }
+            "deop" -> {
+                needPlayer()?.let { return it }
+                mgr.deopPlayer(player, core.dirName, bds)
+            }
+            "whitelist_add" -> {
+                needPlayer()?.let { return it }
+                mgr.whitelistAdd(player, bds)
+            }
+            "whitelist_remove" -> {
+                needPlayer()?.let { return it }
+                mgr.whitelistRemove(player, bds)
+            }
+            "kick" -> {
+                needPlayer()?.let { return it }
+                mgr.kickPlayer(player, McpArgs.string(args, "reason")?.trim().orEmpty())
+            }
+            "ban" -> {
+                if (bds) return bad("Official BDS does not provide the console 'ban' command.")
+                needPlayer()?.let { return it }
+                mgr.banPlayer(player, McpArgs.string(args, "reason")?.trim()?.takeIf { it.isNotEmpty() } ?: "Banned by admin")
+            }
+            "tempban" -> {
+                if (bds) return bad("Official BDS does not provide 'tempban'.")
+                needPlayer()?.let { return it }
+                val duration = McpArgs.string(args, "duration")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return bad("Missing required argument: duration (e.g. 30m, 1h)")
+                mgr.tempBanPlayer(player, duration, McpArgs.string(args, "reason")?.trim().orEmpty())
+            }
+            "pardon" -> {
+                if (bds) return bad("Official BDS does not provide 'pardon'.")
+                needPlayer()?.let { return it }
+                mgr.pardonPlayer(player)
+            }
+            "gamemode" -> {
+                needPlayer()?.let { return it }
+                val rawMode = McpArgs.string(args, "mode")?.trim()?.lowercase(Locale.ROOT)
+                    ?: return bad("Missing required argument: mode (survival/creative/adventure/spectator or 0-3)")
+                val modeInt = when (rawMode) {
+                    "0", "s", "survival" -> 0
+                    "1", "c", "creative" -> 1
+                    "2", "a", "adventure" -> 2
+                    "3", "sp", "spectator" -> 3
+                    else -> return bad("Invalid gamemode '$rawMode'. Use survival/creative/adventure/spectator or 0-3.")
+                }
+                mgr.setGameMode(player, modeInt)
+            }
+            "xp" -> {
+                needPlayer()?.let { return it }
+                val amount = McpArgs.int(args, "amount")
+                    ?: return bad("Missing required argument: amount (integer)")
+                if (amount <= 0) return bad("amount must be > 0")
+                mgr.giveXp(player, amount, bds)
+            }
+            else -> return bad(
+                "Unknown action '$action'. Use: op, deop, whitelist_add, whitelist_remove, whitelist_on, whitelist_off, kick, ban, tempban, pardon, gamemode, xp"
+            )
+        }
+        return if (ok) {
+            McpToolResult("Executed '$action'" + (if (player.isNotEmpty()) " on '$player'" else "") + " (bds=$bds).")
+        } else {
+            bad("Failed to dispatch '$action' to console.")
+        }
+    }
+
+    private suspend fun installMod(args: JsonObject?): McpToolResult {
+        if (termux.isMcRunning()) return bad("Server is running; stop it before installing mods.")
+        val slug = McpArgs.string(args, "slug")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: slug")
+        val (_, core) = McpServers.resolve(repo, args)
+        val mcVersion = McpArgs.string(args, "mc_version")?.trim()?.takeIf { it.isNotEmpty() } ?: core.version
+        val inferredLoader = when (core.core) {
+            ServerCore.Fabric -> "fabric"
+            ServerCore.Forge -> "forge"
+            ServerCore.NeoForge -> "neoforge"
+            ServerCore.Quilt -> "quilt"
+            else -> ""
+        }
+        val loader = McpArgs.string(args, "loader")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: inferredLoader
+        val allowClientOnly = McpArgs.bool(args, "allow_client_only") == true
+        return runJob(args, "install_mod:$slug") { job ->
+            if (!allowClientOnly) {
+                val info = withContext(Dispatchers.IO) {
+                    pluginManager.fetchModrinthProjectInfo(slug)
+                }
+                if (info != null && info.server_side.equals("unsupported", ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "Refused to install '${info.slug.ifBlank { slug }}' (${info.title.ifBlank { slug }}): " +
+                            "Modrinth marks this project as client-only (server_side=unsupported, client_side=${info.client_side}). " +
+                            "Do NOT install client-only rendering/HUD mods on a dedicated server; skip it and choose server-compatible mods instead."
+                    )
+                }
+            }
+            job.log("Resolving Modrinth project '$slug' (mc=$mcVersion, loader=${loader.ifEmpty { "any" }})...")
+            val url = withContext(Dispatchers.IO) {
+                pluginManager.resolveModrinthDownload(slug, mcVersion, loader)
+            } ?: throw IllegalStateException("No matching release found on Modrinth for '$slug' (mc=$mcVersion, loader=$loader)")
+            val fileName = McpFileUtils.safeRemoteFileName(url, "$slug.jar")
+            job.log("Downloading $url -> mods/$fileName")
+            val lastPct = AtomicInteger(-10)
+            val dest = pluginManager.installModFromUrl(url, fileName, core.dirName) { done, total, _ ->
+                val pct = if (total > 0) ((done * 100) / total).toInt() else -1
+                if (pct >= 0 && pct / 10 != lastPct.get() / 10) {
+                    lastPct.set(pct)
+                    job.log("  $pct%")
+                }
+            }
+            "installed ${dest.name} (${dest.length()} bytes) in ${core.name} mods/"
+        }
+    }
+
+    private suspend fun listWorlds(args: JsonObject?): McpToolResult {
+        val (_, core) = McpServers.resolve(repo, args)
+        val wm = WorldManager(termux)
+        val worlds = withContext(Dispatchers.IO) { wm.listWorlds(core.dirName) }
+        val activeLevel = withContext(Dispatchers.IO) { wm.readLevelName(core.dirName) }
+        val json = buildJsonObject {
+            put("server", core.name)
+            put("activeLevelName", activeLevel)
+            put("worldsRoot", wm.worldsRoot(core.dirName).absolutePath)
+            put("worlds", buildJsonArray {
+                worlds.forEach { w ->
+                    val meta = if (w.kind == Worlds.Kind.Bedrock) wm.readBedrockMeta(core.dirName, w.name) else null
+                    add(buildJsonObject {
+                        put("name", w.name)
+                        put("kind", w.kind.name)
+                        put("isActive", w.isActive)
+                        put("sizeBytes", w.sizeBytes)
+                        put("sizeTruncated", w.sizeTruncated)
+                        put("path", w.dir.absolutePath)
+                        if (meta != null) {
+                            put("seed", meta.seed?.toString() ?: "")
+                            put("generator", meta.generator?.toString() ?: "")
+                            put("generated", meta.generated)
+                        }
+                    })
+                }
+            })
+        }
+        return McpToolResult("${core.name}: active='$activeLevel', ${worlds.size} world(s)\n$json")
+    }
+
+    private suspend fun switchWorld(args: JsonObject?): McpToolResult {
+        if (termux.isMcRunning()) return bad("Server is running; stop it before switching the active world.")
+        val targetWorld = McpArgs.string(args, "world")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: world")
+        val (_, core) = McpServers.resolve(repo, args)
+        val wm = WorldManager(termux)
+        val worlds = withContext(Dispatchers.IO) { wm.listWorlds(core.dirName) }
+        val match = worlds.firstOrNull { it.name == targetWorld }
+            ?: return bad("World '$targetWorld' not found in '${core.name}'. Available: " + worlds.joinToString(", ") { it.name })
+        val ok = withContext(Dispatchers.IO) { wm.setLevelName(core.dirName, match.name) }
+        return if (ok) McpToolResult("Active world for '${core.name}' switched to '${match.name}'.")
+        else bad("Failed to update level-name for '${core.name}'.")
+    }
+
+    private suspend fun optimizeChunks(args: JsonObject?): McpToolResult {
+        if (termux.isMcRunning()) return bad("Server is running; stop it before scanning or pruning world chunks.")
+        val (_, core) = McpServers.resolve(repo, args)
+        if (core.core.isBedrock) {
+            return bad("ChunkOptimizer only supports Java Anvil (.mca) worlds; '${core.name}' uses ${core.core.displayName}.")
+        }
+        val dryRun = McpArgs.bool(args, "dry_run") ?: true
+        if (!dryRun && McpArgs.bool(args, "confirm") != true) {
+            return bad("Refusing to prune chunks with dry_run=false. Re-issue with \"confirm\": true to modify region files.")
+        }
+        val presetRaw = McpArgs.string(args, "preset")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "uninhabited"
+        val customTicks = McpArgs.long(args, "threshold_ticks")
+        val thresholdTicks = if (customTicks != null) {
+            customTicks.coerceAtLeast(0L)
+        } else {
+            when (presetRaw) {
+                "uninhabited", "0" -> ChunkOptimizer.PrunePreset.UNINHABITED.ticks
+                "10s", "under_10_sec" -> ChunkOptimizer.PrunePreset.UNDER_10_SEC.ticks
+                "1m", "under_1_min" -> ChunkOptimizer.PrunePreset.UNDER_1_MIN.ticks
+                "5m", "under_5_min" -> ChunkOptimizer.PrunePreset.UNDER_5_MIN.ticks
+                "15m", "under_15_min" -> ChunkOptimizer.PrunePreset.UNDER_15_MIN.ticks
+                else -> return bad("Unknown preset '$presetRaw'. Use: uninhabited / 10s / 1m / 5m / 15m")
+            }
+        }
+        val wm = WorldManager(termux)
+        val worlds = withContext(Dispatchers.IO) { wm.listWorlds(core.dirName) }
+        val activeName = withContext(Dispatchers.IO) { wm.readLevelName(core.dirName) }
+        val requestedWorld = McpArgs.string(args, "world")?.trim()?.takeIf { it.isNotEmpty() } ?: activeName
+        val allNames = worlds.map { it.name }.toSet()
+        val worldDir = wm.worldDir(core.dirName, requestedWorld)
+        if (!worldDir.isDirectory) {
+            return bad("World directory not found: ${worldDir.absolutePath}")
+        }
+        val roots = Worlds.includeDimensions(worldDir, allNames)
+        return runJob(args, "optimize_chunks:${core.dirName}:$requestedWorld:dry=$dryRun") { job ->
+            job.log("Optimizing world '$requestedWorld' (dryRun=$dryRun, thresholdTicks=$thresholdTicks, roots=${roots.size})...")
+            val lastPct = AtomicInteger(-10)
+            val res = ChunkOptimizer.optimizeWorld(roots, thresholdTicks, dryRun = dryRun) { phase, pct ->
+                if (pct / 10 != lastPct.get() / 10) {
+                    lastPct.set(pct)
+                    job.log("  $pct% $phase")
+                }
+            }
+            "dryRun=$dryRun regions=${res.scannedRegions} deletedRegions=${res.deletedRegions} " +
+                "chunks=${res.prunedChunks}/${res.scannedChunks} pruned, skipped=${res.skippedChunks}, " +
+                "failedRegions=${res.failedRegions}, savedBytes=${res.savedBytes}"
+        }
+    }
+
+    private suspend fun backupServer(args: JsonObject?): McpToolResult {
+        val kind = McpArgs.string(args, "kind")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "world"
+        if (kind != "world" && kind != "server") {
+            return bad("Unknown backup kind '$kind'. Use: world or server")
+        }
+        if (!ExternalBackupStore.ensure()) {
+            return bad("External backup directory unavailable (${ExternalBackupStore.rootDir.absolutePath}). Grant MANAGE_EXTERNAL_STORAGE if on Android 11+.")
+        }
+        val (_, core) = McpServers.resolve(repo, args)
+        return runJob(args, "backup_server:$kind:${core.dirName}") { job ->
+            job.log("Creating external $kind backup for '${core.name}'...")
+            val path = withContext(Dispatchers.IO) {
+                if (kind == "server") backups.backupServerToExternal(core.dirName, core.core.name)
+                else backups.backupWorldToExternal(core.dirName)
+            } ?: throw IllegalStateException("External backup failed or nothing to archive.")
+            "backed up to $path (${File(path).length()} bytes)"
+        }
+    }
+
+    private suspend fun getBdsStatus(args: JsonObject?): McpToolResult {
+        app.bdsEnvironment.refresh()
+        val env = app.bdsEnvironment.status.value
+        val config = repo.currentConfig()
+        val targetCore = if (config.installedCores.isNotEmpty()) {
+            runCatching { McpServers.resolve(repo, args).second }.getOrNull()
+        } else null
+        val json = buildJsonObject {
+            put("environment", buildJsonObject {
+                put("installed", env.installed)
+                put("upgradeRequired", env.upgradeRequired)
+                put("installing", env.installing)
+                put("stage", env.stage?.name ?: "")
+                put("percent", env.percent)
+                put("box64Version", env.box64Version ?: "")
+                put("distroLabel", env.distroLabel ?: "")
+                put("error", env.error?.name ?: "")
+                put("rawDetail", env.rawDetail ?: "")
+            })
+            if (targetCore != null) {
+                val dir = termux.serverDirFor(targetCore.dirName)
+                val isBds = targetCore.core == ServerCore.Bds || BdsSupport.isBdsDir(dir)
+                val launchCheck = if (isBds) BdsSupport.checkLaunch(dir, Build.SUPPORTED_ABIS.toList()) else null
+                put("server", buildJsonObject {
+                    put("name", targetCore.name)
+                    put("dirName", targetCore.dirName)
+                    put("isBds", isBds)
+                    put("installedVersion", if (isBds) controller.bdsInstalledVersion(targetCore.dirName) ?: "" else "")
+                    if (launchCheck != null) {
+                        put("launchOk", launchCheck.ok)
+                        put("launchMode", launchCheck.mode.name)
+                        put("needsBox64", launchCheck.needsBox64)
+                        put("arch", launchCheck.arch?.name ?: "")
+                        put("reason", launchCheck.reason)
+                    }
+                })
+            }
+        }
+        return McpToolResult("bdsEnv installed=${env.installed} upgradeRequired=${env.upgradeRequired}\n$json")
+    }
+
+    private suspend fun initBdsEnvironment(args: JsonObject?): McpToolResult {
+        if (termux.isMcRunning()) return bad("Server is running; stop it before initializing the BDS environment.")
+        return runJob(args, "init_bds_environment") { job ->
+            job.log("Starting BDS glibc/box64 environment initialization...")
+            app.bdsEnvironment.startInitialize()
+            val deadline = System.currentTimeMillis() + 15 * 60_000L
+            while (System.currentTimeMillis() < deadline) {
+                delay(1_000)
+                val st = app.bdsEnvironment.status.value
+                if (!st.installing) {
+                    if (st.installed) {
+                        return@runJob "BDS environment ready (box64=${st.box64Version ?: "n/a"}, distro=${st.distroLabel ?: "n/a"})"
+                    }
+                    throw IllegalStateException("BDS init failed: error=${st.error} ${st.rawDetail ?: ""}".trim())
+                }
+            }
+            throw IllegalStateException("Timed out waiting for BDS environment initialization")
+        }
+    }
+
+    private suspend fun listBdsAddons(args: JsonObject?): McpToolResult {
+        val (_, core) = McpServers.resolve(repo, args)
+        val serverDir = termux.serverDirFor(core.dirName)
+        if (core.core != ServerCore.Bds && !BdsSupport.isBdsDir(serverDir)) {
+            return bad("'${core.name}' is not an official BDS server.")
+        }
+        val worldName = withContext(Dispatchers.IO) { WorldManager(termux).readLevelName(core.dirName) }
+        val scan = withContext(Dispatchers.IO) {
+            val builtin = BdsPacks.readBuiltinUuids(serverDir)
+            BdsPacks.scan(serverDir, worldName, builtin)
+        }
+        val json = buildJsonObject {
+            put("server", core.name)
+            put("world", worldName)
+            put("behaviorRegistryBroken", scan.behaviorRegistryBroken)
+            put("resourceRegistryBroken", scan.resourceRegistryBroken)
+            put("packs", buildJsonArray {
+                scan.packs.forEach { p ->
+                    add(buildJsonObject {
+                        put("uuid", p.uuid)
+                        put("name", p.name)
+                        put("kind", p.kind.jsonName)
+                        put("scope", p.scope.name)
+                        put("version", p.versionText)
+                        put("enabled", scan.isEnabled(p))
+                        put("valid", p.valid)
+                        put("problems", buildJsonArray { p.problems.forEach { add(JsonPrimitive(it)) } })
+                        put("dirName", p.dirName)
+                    })
+                }
+            })
+            put("archives", buildJsonArray {
+                scan.archives.forEach { a ->
+                    add(buildJsonObject {
+                        put("fileName", a.file.name)
+                        put("kind", a.kind.jsonName)
+                        put("scope", a.scope.name)
+                    })
+                }
+            })
+        }
+        return McpToolResult("${core.name} ($worldName): ${scan.packs.size} pack(s), ${scan.archives.size} archive(s)\n$json")
+    }
+
+    private suspend fun toggleBdsAddon(args: JsonObject?): McpToolResult {
+        if (termux.isMcRunning()) return bad("Server is running; stop it before toggling BDS addons.")
+        val uuid = McpArgs.string(args, "uuid")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: uuid")
+        val kindStr = McpArgs.string(args, "kind")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: kind (behavior or resource)")
+        val enabled = McpArgs.bool(args, "enabled")
+            ?: return bad("Missing required argument: enabled (true/false)")
+        val kind = when (kindStr) {
+            "behavior", "b" -> BdsPacks.Kind.BEHAVIOR
+            "resource", "r" -> BdsPacks.Kind.RESOURCE
+            else -> return bad("Unknown kind '$kindStr'. Use: behavior or resource")
+        }
+        val (_, core) = McpServers.resolve(repo, args)
+        val serverDir = termux.serverDirFor(core.dirName)
+        if (core.core != ServerCore.Bds && !BdsSupport.isBdsDir(serverDir)) {
+            return bad("'${core.name}' is not an official BDS server.")
+        }
+        val wm = WorldManager(termux)
+        val worldName = withContext(Dispatchers.IO) { wm.readLevelName(core.dirName) }
+        val worldDir = wm.worldDir(core.dirName, worldName)
+        val scan = withContext(Dispatchers.IO) {
+            BdsPacks.scan(serverDir, worldName, BdsPacks.readBuiltinUuids(serverDir))
+        }
+        val pack = scan.packs.firstOrNull { it.kind == kind && it.uuid.equals(uuid, true) }
+            ?: return bad("Pack uuid=$uuid kind=${kind.jsonName} not found in '${core.name}'.")
+        val ok = withContext(Dispatchers.IO) {
+            BdsPacks.setEnabled(worldDir, kind, BdsPacks.Entry(pack.uuid, pack.version), enabled)
+        }
+        return if (ok) {
+            McpToolResult("${if (enabled) "Enabled" else "Disabled"} ${pack.name} (${pack.uuid}) for world '$worldName'.")
+        } else {
+            bad("Failed to update ${kind.registryName}; the registry JSON may be malformed.")
+        }
+    }
+
+    private suspend fun runDiagnostics(args: JsonObject?): McpToolResult {
+        val config = repo.currentConfig()
+        val active = if (config.installedCores.isNotEmpty()) {
+            runCatching { McpServers.resolve(repo, args).second }.getOrNull()
+        } else null
+        val checks = withContext(Dispatchers.IO) {
+            val list = mutableListOf<Triple<String, String, String>>()
+            val ready = termux.isReady()
+            list += Triple("runtime", if (ready) "pass" else "failed", "bootstrapReady=$ready nativeShell=${termux.hasNativeShell()}")
+            val (javaOk, javaDetail) = termux.javaRuntimeDiagnostic(config.selectedJavaVersion, config.selectedJavaVendor)
+            list += Triple(
+                "java",
+                if (javaOk) "pass" else "failed",
+                "${config.selectedJavaVendor.name}.${config.selectedJavaVersion.name}: $javaDetail"
+            )
+            if (config.selectedJavaVendor == JavaVendor.Proot) {
+                val st = termux.prootContainerState(config.prootDistro)
+                list += Triple("proot", if (st.shellUsable) "pass" else "failed", "${config.prootDistro.name} shellUsable=${st.shellUsable}")
+            }
+            val cmds = listOf("sh", "java", "proot", "frpc", "php").associateWith { termux.isCommandInstalled(it) }
+            list += Triple("commands", if (cmds["sh"] == true) "pass" else "warning", cmds.entries.joinToString { "${it.key}=${it.value}" })
+            app.bdsEnvironment.refresh()
+            val bds = app.bdsEnvironment.status.value
+            list += Triple("bds_env", if (bds.installed) "pass" else "info", "installed=${bds.installed} upgradeRequired=${bds.upgradeRequired}")
+            if (active != null) {
+                val dir = termux.serverDirFor(active.dirName)
+                val entryOk = if (active.core == ServerCore.Bds) {
+                    BdsSupport.checkLaunch(dir, Build.SUPPORTED_ABIS.toList()).ok
+                } else dir.isDirectory
+                list += Triple("server_entry", if (entryOk) "pass" else "failed", "${active.name} (${active.core.name}) dirExists=${dir.isDirectory}")
+                val rawPort = readConfiguredProps(active)["server-port"]
+                val port = ServerPort.resolve(rawPort, active.core, config.localPort)
+                val reachable = if (active.core.isBedrock) probeBedrockUdp("127.0.0.1", port, 1200)
+                else runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 1200) }; true }.getOrDefault(false)
+                list += Triple("port", if (termux.isMcRunning() == reachable) "pass" else "warning", "port=$port running=${termux.isMcRunning()} reachable=$reachable")
+            }
+            val freeMb = runCatching { StatFs(termux.serversDir.absolutePath).availableBytes / MIB }.getOrDefault(-1L)
+            list += Triple("storage", if (freeMb >= 200 || freeMb < 0) "pass" else "warning", "serversFreeMb=$freeMb")
+            val latestCrash = CrashReportManager(termux).listCrashReports().maxByOrNull { it.createdTime }
+            list += Triple("latest_crash", if (latestCrash == null) "pass" else "warning", latestCrash?.fileName ?: "none")
+            list
+        }
+        val json = buildJsonObject {
+            put("serverRunning", termux.isMcRunning())
+            put("checks", buildJsonArray {
+                checks.forEach { (id, status, detail) ->
+                    add(buildJsonObject {
+                        put("id", id)
+                        put("status", status)
+                        put("detail", detail)
+                    })
+                }
+            })
+        }
+        return McpToolResult("diagnostics (${checks.size} checks)\n$json")
+    }
+
+    private suspend fun listCrashReports(args: JsonObject?): McpToolResult {
+        val mgr = CrashReportManager(termux)
+        val target = if (repo.currentConfig().installedCores.isNotEmpty()) {
+            runCatching { McpServers.resolve(repo, args).second }.getOrNull()
+        } else null
+        val (appReports, nativeReports) = withContext(Dispatchers.IO) {
+            mgr.listCrashReports() to (target?.let { mgr.listNativeCrashReports(it.dirName) } ?: emptyList())
+        }
+        val json = buildJsonObject {
+            put("appReports", buildJsonArray {
+                appReports.forEach { r ->
+                    add(buildJsonObject {
+                        put("fileName", r.fileName)
+                        put("sizeText", r.sizeText)
+                        put("createdTime", r.createdTime)
+                        put("hasInsight", r.hasInsight)
+                    })
+                }
+            })
+            put("nativeReports", buildJsonArray {
+                nativeReports.forEach { r ->
+                    add(buildJsonObject {
+                        put("fileName", r.fileName)
+                        put("sizeText", r.sizeText)
+                        put("createdTime", r.createdTime)
+                    })
+                }
+            })
+        }
+        return McpToolResult("appReports=${appReports.size}, nativeReports=${nativeReports.size}\n$json")
+    }
+
+    private suspend fun readCrashReport(args: JsonObject?): McpToolResult {
+        val fileName = McpArgs.string(args, "file_name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: file_name")
+        if (fileName.contains('/') || fileName.contains('\\') || fileName.contains("..")) {
+            return bad("file_name must be a plain filename without path separators.")
+        }
+        val source = McpArgs.string(args, "source")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "app"
+        val maxBytes = (McpArgs.int(args, "max_bytes") ?: 262_144).coerceIn(1024, 524_288)
+        val mgr = CrashReportManager(termux)
+        val reports = when (source) {
+            "app" -> withContext(Dispatchers.IO) { mgr.listCrashReports() }
+            "native" -> {
+                val (_, core) = McpServers.resolve(repo, args)
+                withContext(Dispatchers.IO) { mgr.listNativeCrashReports(core.dirName) }
+            }
+            else -> return bad("Unknown source '$source'. Use: app or native")
+        }
+        val match = reports.firstOrNull { it.fileName == fileName }
+            ?: return bad("Report '$fileName' not found in source=$source.")
+        val file = File(match.path)
+        if (!file.isFile) return bad("Report file missing on disk: ${file.absolutePath}")
+        val text = withContext(Dispatchers.IO) {
+            val total = file.length()
+            file.inputStream().use { input ->
+                val content = readAtMostText(input, maxBytes)
+                if (total > maxBytes) "$content\n... [truncated; file=$total bytes]" else content
+            }
+        }
+        return McpToolResult(text)
+    }
+
+    private fun getTunnelStatus(): McpToolResult {
+        val cfg = repo.currentConfig()
+        val tm = app.tunnelManager
+        val frpStates = tm.frpProfileStates.value
+        val playit = tm.playitState.value
+        val stun = tm.stunState.value
+        val stunDiag = tm.stunDiagnostics.value
+        val easy = tm.easyTierState.value
+
+        fun tunnelObj(s: com.mineserve.mobile.data.TunnelState) = buildJsonObject {
+            put("status", s.status.name)
+            put("isRunning", s.isRunning)
+            put("publicUrl", s.publicUrl)
+            put("activeConnections", s.activeConnections)
+            put("totalUploadBytes", s.totalUploadBytes)
+            put("totalDownloadBytes", s.totalDownloadBytes)
+            put("statusMessage", s.statusMessage)
+            put("errorMessage", s.errorMessage)
+        }
+
+        val json = buildJsonObject {
+            put("activeFrpProfileId", cfg.activeFrpProfileId)
+            put("frpProfiles", buildJsonArray {
+                cfg.frpProfiles.forEach { p ->
+                    val st = frpStates[p.id]
+                    add(buildJsonObject {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("kind", p.kind.name)
+                        put("tunnelLabel", p.tunnelLabel)
+                        put("running", st?.isRunning == true)
+                        put("status", st?.status?.name ?: "Idle")
+                        put("publicUrl", st?.publicUrl ?: "")
+                        put("errorMessage", st?.errorMessage ?: "")
+                    })
+                }
+            })
+            put("frpAggregate", tunnelObj(tm.frpState.value))
+            put("playit", buildJsonObject {
+                put("status", playit.status.name)
+                put("isRunning", playit.isRunning)
+                put("publicUrl", playit.publicUrl)
+                put("claimUrl", playit.claimUrl)
+                put("errorMessage", playit.errorMessage)
+            })
+            put("stun", buildJsonObject {
+                put("status", stun.status.name)
+                put("isRunning", stun.isRunning)
+                put("publicUrl", stun.publicUrl)
+                put("natType", stunDiag.verdict.name)
+                put("errorMessage", stun.errorMessage)
+            })
+            put("easyTier", tunnelObj(easy))
+        }
+        return McpToolResult("frp=${tm.frpState.value.status.name} playit=${playit.status.name} stun=${stun.status.name} easyTier=${easy.status.name}\n$json")
+    }
+
+    private suspend fun controlTunnel(args: JsonObject?): McpToolResult {
+        val action = McpArgs.string(args, "action")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: action (start or stop)")
+        val lane = McpArgs.string(args, "lane")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: lane (frp / playit / stun / easytier / all)")
+        if (action != "start" && action != "stop") return bad("Unknown action '$action'. Use: start or stop")
+
+        val tm = app.tunnelManager
+        if (action == "stop") {
+            when (lane) {
+                "all" -> tm.stop()
+                "frp" -> {
+                    val profileId = McpArgs.string(args, "profile_id")?.trim()?.takeIf { it.isNotEmpty() }
+                    if (profileId != null) tm.stopFrpProfile(profileId) else tm.stopFrp()
+                }
+                "playit" -> tm.stopPlayit()
+                "stun" -> tm.stopStun()
+                "easytier" -> tm.stopEasyTier()
+                else -> return bad("Unknown lane '$lane'. Use: frp, playit, stun, easytier, all")
+            }
+            return McpToolResult("Stopped tunnel lane '$lane'.")
+        }
+
+        // start
+        val cfg0 = repo.currentConfig()
+        val realPort = withContext(Dispatchers.IO) {
+            val active = cfg0.installedCores.firstOrNull { it.name == cfg0.activeCoreName }
+            if (active == null) cfg0.localPort
+            else {
+                val raw = readConfiguredProps(active)["server-port"]
+                ServerPort.resolve(raw, active.core, cfg0.localPort)
+            }
+        }
+        val effectiveCfg = cfg0.copy(localPort = realPort)
+        val res = when (lane) {
+            "frp" -> {
+                val profileId = McpArgs.string(args, "profile_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val profile = if (profileId != null) {
+                    cfg0.frpProfiles.firstOrNull { it.id == profileId }
+                        ?: return bad("FRP profile '$profileId' not found.")
+                } else {
+                    FrpProfiles.active(cfg0) ?: return bad("No FRP profile configured.")
+                }
+                FrpProfiles.validationError(profile)?.let { return bad("FRP profile invalid: $it") }
+                var runtimeCfg = FrpProfiles.applyTo(profile, effectiveCfg)
+                if (runtimeCfg.tunnelType == TunnelType.Frp && runtimeCfg.frpConfigText.isNotBlank()) {
+                    val aligned = FrpLocalTarget.align(runtimeCfg.frpConfigText, realPort)
+                    runtimeCfg = runtimeCfg.copy(frpConfigText = aligned.text)
+                }
+                tm.startFrpProfile(profile, runtimeCfg)
+            }
+            "playit" -> tm.startPlayit(effectiveCfg.copy(tunnelType = TunnelType.Playit))
+            "stun" -> tm.startStun(effectiveCfg.copy(tunnelType = TunnelType.Stun))
+            "easytier" -> tm.startEasyTier(effectiveCfg.copy(tunnelType = TunnelType.EasyTier))
+            else -> return bad("Cannot start lane '$lane'. Use: frp, playit, stun, easytier")
+        }
+        return res.fold(
+            onSuccess = { McpToolResult("Started tunnel lane '$lane' (port=$realPort).") },
+            onFailure = { e -> bad("Failed to start tunnel '$lane': ${e.message ?: "unknown error"}") }
+        )
+    }
+
+    private fun listAutomationTasks(): McpToolResult {
+        val tasks = repo.currentConfig().automationTasks
+        val json = buildJsonObject {
+            put("count", tasks.size)
+            put("tasks", buildJsonArray {
+                tasks.forEach { t ->
+                    add(buildJsonObject {
+                        put("id", t.id)
+                        put("name", t.name)
+                        put("enabled", t.enabled)
+                        put("type", t.type.name)
+                        put("frequency", t.frequency.name)
+                        put("nextRunMs", t.nextRunMs)
+                        put("lastRunMs", t.lastRunMs)
+                        put("lastRunStatus", t.lastRunStatus.name)
+                        put("lastRunMessage", t.lastRunMessage)
+                        put("runCount", t.runCount)
+                    })
+                }
+            })
+        }
+        return McpToolResult("automationTasks=${tasks.size}\n$json")
+    }
+
+    private suspend fun runAutomationTask(args: JsonObject?): McpToolResult {
+        val taskId = McpArgs.string(args, "task_id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: task_id")
+        if (repo.currentConfig().automationTasks.none { it.id == taskId }) {
+            return bad("Automation task '$taskId' not found.")
+        }
+        return runJob(args, "run_automation_task:$taskId") { job ->
+            job.log("Executing automation task $taskId...")
+            AutomationRunner.runTaskNow(app, taskId)
+            val updated = repo.currentConfig().automationTasks.firstOrNull { it.id == taskId }
+            "task=$taskId status=${updated?.lastRunStatus?.name ?: "unknown"} message=${updated?.lastRunMessage ?: ""} (runCount=${updated?.runCount ?: 0})"
+        }
+    }
+
+    private suspend fun toggleAutomationTask(args: JsonObject?): McpToolResult {
+        val taskId = McpArgs.string(args, "task_id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: task_id")
+        val enabled = McpArgs.bool(args, "enabled")
+            ?: return bad("Missing required argument: enabled (true/false)")
+        val existing = repo.currentConfig().automationTasks
+        if (existing.none { it.id == taskId }) {
+            return bad("Automation task '$taskId' not found.")
+        }
+        var nextTasks = emptyList<com.mineserve.mobile.data.AutomationTask>()
+        repo.updateAndSaveConfigImmediate { cfg ->
+            val toggled = cfg.automationTasks.map { t ->
+                if (t.id == taskId) t.copy(enabled = enabled, nextRunMs = if (enabled) 0L else t.nextRunMs)
+                else t
+            }
+            nextTasks = AutomationScheduler.withNextRunsAssigned(toggled)
+            cfg.copy(automationTasks = nextTasks)
+        }
+        AutomationScheduler.register(app, nextTasks)
+        return McpToolResult("Automation task '$taskId' enabled=$enabled.")
+    }
+
+    private suspend fun createWorld(args: JsonObject?): McpToolResult {
+        val name = McpArgs.string(args, "name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: name")
+        val seed = McpArgs.string(args, "seed")?.trim().orEmpty()
+        val rawGen = McpArgs.string(args, "generator")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "normal"
+        val (_, core) = McpServers.resolve(repo, args)
+        if (termux.isMcRunningIn(core.dirName)) {
+            return bad("Server '${core.name}' is running; stop it before creating a world.")
+        }
+        val wm = WorldManager(termux)
+        val failure = withContext(Dispatchers.IO) {
+            if (wm.isJavaLayout(core.dirName)) {
+                val levelType = JavaWorldGen.LevelType.fromId(rawGen)
+                    ?: return@withContext WorldManager.CreateFailure.BadName to "Unknown Java generator '$rawGen'. Use: normal, flat, large_biomes, amplified, single_biome"
+                wm.createJavaWorld(core.dirName, name, seed, levelType) to null
+            } else {
+                val gen = when (rawGen) {
+                    "normal", "default" -> BdsWorldGen.Generator.NORMAL
+                    "flat" -> BdsWorldGen.Generator.FLAT
+                    "void" -> BdsWorldGen.Generator.VOID
+                    else -> return@withContext WorldManager.CreateFailure.BadName to "Unknown Bedrock generator '$rawGen'. Use: normal, flat, void"
+                }
+                wm.createBedrockWorld(core.dirName, name, seed, gen) to null
+            }
+        }
+        val (err, customMsg) = failure
+        if (customMsg != null) return bad(customMsg)
+        if (err != null) return bad("Failed to create world '$name' in '${core.name}': ${err.name}")
+        return McpToolResult("Created and activated world '${Worlds.sanitize(name)}' (generator=$rawGen, seed=${seed.ifEmpty { "random" }}) in '${core.name}'.")
+    }
+
+    private suspend fun deleteWorld(args: JsonObject?): McpToolResult {
+        val worldName = McpArgs.string(args, "world")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: world")
+        val backupFirst = McpArgs.bool(args, "backup_first") ?: true
+        val (_, core) = McpServers.resolve(repo, args)
+        requireConfirm(args, "permanently delete/reset world '$worldName' in '${core.name}'")?.let { return it }
+        if (termux.isMcRunningIn(core.dirName)) {
+            return bad("Server '${core.name}' is running; stop it before deleting a world.")
+        }
+        val wm = WorldManager(termux)
+        val res = wm.resetWorld(core.dirName, worldName, backupFirst = backupFirst)
+        if (res.backupFailed) {
+            return bad("Pre-deletion backup failed for '$worldName'; deletion aborted and no files were removed.")
+        }
+        if (!res.success) {
+            return bad("World '$worldName' not found or could not be deleted in '${core.name}'.")
+        }
+        val backupNote = res.backupPath?.let { " Backup saved to: $it." } ?: ""
+        return McpToolResult("Deleted world '$worldName' (${res.removedDirs} directory/directories removed) in '${core.name}'.$backupNote")
+    }
+
+    private suspend fun listBdsVersions(args: JsonObject?): McpToolResult {
+        val channelArg = McpArgs.string(args, "channel")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "all"
+        val limit = (McpArgs.int(args, "limit") ?: 25).coerceIn(1, 100)
+        val forceRefresh = McpArgs.bool(args, "force_refresh") == true
+        val catalog = BdsVersionCatalogLoader.load(app, force = forceRefresh).getOrElse {
+            return bad("Failed to load BDS version catalog: ${it.message ?: it.javaClass.simpleName}")
+        }
+        val entries = when (channelArg) {
+            "stable" -> catalog.byChannel(BdsChannel.Stable)
+            "preview" -> catalog.byChannel(BdsChannel.Preview)
+            "all" -> catalog.entries
+            else -> return bad("Unknown channel '$channelArg'. Use: all, stable, preview")
+        }.take(limit)
+        val installedVer = runCatching {
+            val (_, core) = McpServers.resolve(repo, args)
+            val dir = termux.serverDirFor(core.dirName)
+            if (core.core == ServerCore.Bds || BdsSupport.isBdsDir(dir)) {
+                BdsUpdater(termux, repo).installedVersion(dir) ?: core.version
+            } else null
+        }.getOrNull()
+        val json = buildJsonObject {
+            installedVer?.let { put("currentInstalledVersion", it) }
+            put("fromCache", catalog.fromCache)
+            put("totalAvailable", catalog.entries.size)
+            catalog.latest(BdsChannel.Stable)?.let { put("latestStable", it.version) }
+            catalog.latest(BdsChannel.Preview)?.let { put("latestPreview", it.version) }
+            put("versions", buildJsonArray {
+                entries.forEach { e ->
+                    add(buildJsonObject {
+                        put("version", e.version)
+                        put("channel", e.channel.name.lowercase(Locale.ROOT))
+                        put("strictDigest", e.strictDigest)
+                        put("source", e.source.name)
+                    })
+                }
+            })
+        }
+        return McpToolResult("BDS versions (showing ${entries.size}/${catalog.entries.size})\n$json")
+    }
+
+    private suspend fun updateBdsCore(args: JsonObject?): McpToolResult {
+        val rawVersion = McpArgs.string(args, "version")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: version (see list_bds_versions)")
+        val (_, core) = McpServers.resolve(repo, args)
+        val serverDir = termux.serverDirFor(core.dirName)
+        if (core.core != ServerCore.Bds && !BdsSupport.isBdsDir(serverDir)) {
+            return bad("'${core.name}' is not an official BDS server.")
+        }
+        requireConfirm(args, "replace BDS core of '${core.name}' with version '$rawVersion'")?.let { return it }
+        if (termux.isMcRunningIn(core.dirName)) {
+            return bad("Server '${core.name}' is running; stop it before updating the BDS core.")
+        }
+        return runJob(args, "update_bds_core:${core.name}:$rawVersion") { job ->
+            job.log("Loading BDS version catalog...")
+            val catalog = BdsVersionCatalogLoader.load(app, force = false).getOrThrow()
+            val targetBase = when (rawVersion.lowercase(Locale.ROOT)) {
+                "latest", "latest_stable" -> catalog.latest(BdsChannel.Stable)
+                "latest_preview" -> catalog.latest(BdsChannel.Preview)
+                else -> catalog.find(rawVersion)
+            } ?: throw IllegalArgumentException("BDS version '$rawVersion' not found in catalog.")
+            val resolved = BdsVersionCatalogLoader.resolve(app, targetBase.version).getOrDefault(targetBase)
+            val updater = BdsUpdater(termux, repo)
+            val currentVer = updater.installedVersion(serverDir) ?: core.version
+            val result = updater.update(
+                dirName = core.dirName,
+                currentVersion = currentVer,
+                target = resolved,
+                digests = BdsDigestStore(app)
+            ) { ev ->
+                val pct = ev.progress?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                job.log("[${ev.phase.name}$pct] ${ev.message}")
+            }
+            "Updated '${core.name}' BDS core to ${result.version} (backup=${result.backupPath}, integrity=${result.integrity})."
+        }
+    }
+
+    private fun getFtpStatus(): McpToolResult {
+        val prefs = app.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE)
+        val port = prefs.getInt("port", 2121)
+        val anonymous = prefs.getBoolean("anonymous", false)
+        val writable = prefs.getBoolean("writable", true)
+        val username = prefs.getString("username", "mc") ?: "mc"
+        val json = buildJsonObject {
+            put("running", FtpServerManager.isRunning)
+            put("port", port)
+            put("anonymous", anonymous)
+            put("writable", writable)
+            put("username", if (anonymous) "anonymous" else username)
+            put("rootDir", termux.serversDir.absolutePath)
+        }
+        return McpToolResult("ftp running=${FtpServerManager.isRunning} port=$port writable=$writable\n$json")
+    }
+
+    private suspend fun controlFtp(args: JsonObject?): McpToolResult {
+        val action = McpArgs.string(args, "action")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: action (start or stop)")
+        if (action == "stop") {
+            withContext(Dispatchers.IO) { FtpServerManager.stop() }
+            return McpToolResult("FTP server stopped.")
+        }
+        if (action != "start") return bad("Unknown action '$action'. Use: start or stop")
+        if (FtpServerManager.isRunning) {
+            return McpToolResult("FTP server is already running.")
+        }
+        val prefs = app.getSharedPreferences(FTP_PREFS, Context.MODE_PRIVATE)
+        val port = (McpArgs.int(args, "port") ?: prefs.getInt("port", 2121)).coerceIn(1024, 65535)
+        val writable = McpArgs.bool(args, "writable") ?: prefs.getBoolean("writable", true)
+        val anonymous = McpArgs.bool(args, "anonymous") ?: prefs.getBoolean("anonymous", false)
+        val username = McpArgs.string(args, "username") ?: (prefs.getString("username", "mc") ?: "mc")
+        val password = McpArgs.string(args, "password") ?: (prefs.getString("password", "") ?: "")
+        val ipv6 = McpArgs.bool(args, "ipv6") ?: true
+        if (!anonymous && username.isBlank()) {
+            return bad("Non-anonymous FTP requires a non-empty username.")
+        }
+        prefs.edit()
+            .putInt("port", port)
+            .putBoolean("writable", writable)
+            .putBoolean("anonymous", anonymous)
+            .putString("username", username)
+            .apply()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                FtpServerManager.start(
+                    rootDir = termux.serversDir.absolutePath,
+                    port = port,
+                    username = if (anonymous) "" else username,
+                    password = password,
+                    writable = writable,
+                    ipv6Enabled = ipv6
+                )
+                McpToolResult("FTP server started on port $port (root=${termux.serversDir.absolutePath}, writable=$writable, anonymous=$anonymous).")
+            }.getOrElse { e ->
+                bad("Failed to start FTP server: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private suspend fun createAutomationTask(args: JsonObject?): McpToolResult {
+        val name = McpArgs.string(args, "name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: name")
+        val rawType = McpArgs.string(args, "type")?.trim()
+        val type = AutomationTaskType.entries.firstOrNull { it.name.equals(rawType, true) }
+            ?: return bad("Invalid type '$rawType'. Use one of: " + AutomationTaskType.entries.joinToString(", ") { it.name })
+        val rawTrigger = McpArgs.string(args, "trigger_type")?.trim()
+        val triggerType = if (rawTrigger.isNullOrEmpty()) AutomationTriggerType.Schedule
+        else AutomationTriggerType.entries.firstOrNull { it.name.equals(rawTrigger, true) }
+            ?: return bad("Invalid trigger_type '$rawTrigger'. Use one of: " + AutomationTriggerType.entries.joinToString(", ") { it.name })
+        val rawFreq = McpArgs.string(args, "frequency")?.trim()
+        val frequency = if (rawFreq.isNullOrEmpty()) AutomationFrequency.Interval
+        else AutomationFrequency.entries.firstOrNull { it.name.equals(rawFreq, true) }
+            ?: return bad("Invalid frequency '$rawFreq'. Use one of: " + AutomationFrequency.entries.joinToString(", ") { it.name })
+        val rawCond = McpArgs.string(args, "server_condition")?.trim()
+        val condition = if (rawCond.isNullOrEmpty()) AutomationServerCondition.Any
+        else AutomationServerCondition.entries.firstOrNull { it.name.equals(rawCond, true) }
+            ?: return bad("Invalid server_condition '$rawCond'. Use one of: " + AutomationServerCondition.entries.joinToString(", ") { it.name })
+
+        val intervalMinutes = (McpArgs.int(args, "interval_minutes") ?: 360).coerceIn(1, 10080)
+        val hour = (McpArgs.int(args, "hour") ?: 4).coerceIn(0, 23)
+        val minute = (McpArgs.int(args, "minute") ?: 0).coerceIn(0, 59)
+        val dayInterval = (McpArgs.int(args, "day_interval") ?: 1).coerceIn(1, 365)
+        val daysOfWeek = McpArgs.string(args, "days_of_week")
+            ?.split(',')
+            ?.mapNotNull { it.trim().toIntOrNull()?.takeIf { d -> d in 1..7 } }
+            ?.distinct()
+            .orEmpty()
+        val cron = McpArgs.string(args, "cron")?.trim().orEmpty()
+        if (triggerType == AutomationTriggerType.Schedule && frequency == AutomationFrequency.CustomCron) {
+            if (CronExpression.parse(cron) == null) {
+                return bad("Invalid 5-field cron expression: '$cron'")
+            }
+        }
+        val command = McpArgs.string(args, "command") ?: ""
+        val retentionCount = (McpArgs.int(args, "retention_count") ?: 5).coerceIn(0, 100)
+        val enabled = McpArgs.bool(args, "enabled") ?: true
+
+        val newTask = AutomationTask(
+            name = name,
+            enabled = enabled,
+            type = type,
+            triggerType = triggerType,
+            frequency = frequency,
+            intervalMinutes = intervalMinutes,
+            hour = hour,
+            minute = minute,
+            dayInterval = dayInterval,
+            daysOfWeek = daysOfWeek,
+            cron = cron,
+            command = command,
+            retentionCount = retentionCount,
+            serverCondition = condition
+        )
+        var nextTasks = emptyList<AutomationTask>()
+        repo.updateAndSaveConfigImmediate { cfg ->
+            nextTasks = AutomationScheduler.withNextRunsAssigned(cfg.automationTasks + newTask)
+            cfg.copy(automationTasks = nextTasks)
+        }
+        AutomationScheduler.register(app, nextTasks)
+        val saved = nextTasks.firstOrNull { it.id == newTask.id } ?: newTask
+        return McpToolResult("Created automation task '${saved.name}' (id=${saved.id}, type=${saved.type.name}, trigger=${saved.triggerType.name}, enabled=${saved.enabled}).")
+    }
+
+    private suspend fun updateAutomationTask(args: JsonObject?): McpToolResult {
+        val taskId = McpArgs.string(args, "task_id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: task_id")
+        val existing = repo.currentConfig().automationTasks.firstOrNull { it.id == taskId }
+            ?: return bad("Automation task '$taskId' not found.")
+
+        val newName = McpArgs.string(args, "name")?.trim()?.takeIf { it.isNotEmpty() } ?: existing.name
+        val newType = McpArgs.string(args, "type")?.trim()?.let { raw ->
+            AutomationTaskType.entries.firstOrNull { it.name.equals(raw, true) }
+                ?: return bad("Invalid type '$raw'.")
+        } ?: existing.type
+        val newTrigger = McpArgs.string(args, "trigger_type")?.trim()?.let { raw ->
+            AutomationTriggerType.entries.firstOrNull { it.name.equals(raw, true) }
+                ?: return bad("Invalid trigger_type '$raw'.")
+        } ?: existing.triggerType
+        val newFreq = McpArgs.string(args, "frequency")?.trim()?.let { raw ->
+            AutomationFrequency.entries.firstOrNull { it.name.equals(raw, true) }
+                ?: return bad("Invalid frequency '$raw'.")
+        } ?: existing.frequency
+        val newCond = McpArgs.string(args, "server_condition")?.trim()?.let { raw ->
+            AutomationServerCondition.entries.firstOrNull { it.name.equals(raw, true) }
+                ?: return bad("Invalid server_condition '$raw'.")
+        } ?: existing.serverCondition
+        val newCron = McpArgs.string(args, "cron")?.trim() ?: existing.cron
+        if (newTrigger == AutomationTriggerType.Schedule && newFreq == AutomationFrequency.CustomCron) {
+            if (CronExpression.parse(newCron) == null) return bad("Invalid 5-field cron expression: '$newCron'")
+        }
+        val newDays = McpArgs.string(args, "days_of_week")?.let { raw ->
+            raw.split(',').mapNotNull { it.trim().toIntOrNull()?.takeIf { d -> d in 1..7 } }.distinct()
+        } ?: existing.daysOfWeek
+
+        val updatedTask = existing.copy(
+            name = newName,
+            type = newType,
+            triggerType = newTrigger,
+            frequency = newFreq,
+            intervalMinutes = (McpArgs.int(args, "interval_minutes") ?: existing.intervalMinutes).coerceIn(1, 10080),
+            hour = (McpArgs.int(args, "hour") ?: existing.hour).coerceIn(0, 23),
+            minute = (McpArgs.int(args, "minute") ?: existing.minute).coerceIn(0, 59),
+            dayInterval = (McpArgs.int(args, "day_interval") ?: existing.dayInterval).coerceIn(1, 365),
+            daysOfWeek = newDays,
+            cron = newCron,
+            command = McpArgs.string(args, "command") ?: existing.command,
+            retentionCount = (McpArgs.int(args, "retention_count") ?: existing.retentionCount).coerceIn(0, 100),
+            serverCondition = newCond,
+            enabled = McpArgs.bool(args, "enabled") ?: existing.enabled,
+            nextRunMs = 0L
+        )
+        var nextTasks = emptyList<AutomationTask>()
+        repo.updateAndSaveConfigImmediate { cfg ->
+            val mapped = cfg.automationTasks.map { if (it.id == taskId) updatedTask else it }
+            nextTasks = AutomationScheduler.withNextRunsAssigned(mapped)
+            cfg.copy(automationTasks = nextTasks)
+        }
+        AutomationScheduler.register(app, nextTasks)
+        return McpToolResult("Updated automation task '${updatedTask.name}' (id=$taskId, enabled=${updatedTask.enabled}).")
+    }
+
+    private suspend fun deleteAutomationTask(args: JsonObject?): McpToolResult {
+        val taskId = McpArgs.string(args, "task_id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return bad("Missing required argument: task_id")
+        val target = repo.currentConfig().automationTasks.firstOrNull { it.id == taskId }
+            ?: return bad("Automation task '$taskId' not found.")
+        requireConfirm(args, "delete automation task '${target.name}' (id=$taskId)")?.let { return it }
+        var nextTasks = emptyList<AutomationTask>()
+        repo.updateAndSaveConfigImmediate { cfg ->
+            nextTasks = AutomationScheduler.withNextRunsAssigned(cfg.automationTasks.filterNot { it.id == taskId })
+            cfg.copy(automationTasks = nextTasks)
+        }
+        AutomationScheduler.register(app, nextTasks)
+        return McpToolResult("Deleted automation task '${target.name}' (id=$taskId). Remaining: ${nextTasks.size}.")
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    private fun parseProotDistro(raw: String?): ProotDistro? {
+        val needle = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return ProotDistro.entries.firstOrNull {
+            it.name.equals(needle, true) || it.dirName.equals(needle, true) || it.displayName.equals(needle, true)
+        }
+    }
+
     /**
      * 解析 Java 来源；缺省用 [default]（当前所选来源）。
-     *
-     * 显式传了但拼错时返回 null（调用方报错），不能静默回退 —— 否则
-     * 「装 FCL 的 Java 21」会静默变成「装 Termux 的 Java 21」，
-     * 这种错法在日志里几乎看不出来。
      */
     private fun parseJavaVendor(raw: JsonObject?, default: JavaVendor = JavaVendor.Termux): JavaVendor? {
         val needle = McpArgs.string(raw, "vendor")?.trim()?.takeIf { it.isNotEmpty() } ?: return default
@@ -1331,11 +2882,19 @@ internal class McpToolRunner(
         }
     }
 
-    private fun parseJavaVersion(raw: String?, vendor: JavaVendor = JavaVendor.Termux): JavaVersion? {
+    private fun parseJavaVersion(
+        raw: String?,
+        vendor: JavaVendor? = JavaVendor.Termux,
+        distro: ProotDistro? = null
+    ): JavaVersion? {
         val needle = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val upper = needle.uppercase(Locale.ROOT)
         val digits = needle.filter { it.isDigit() }
-        val pool = vendor.versions
+        val pool = when {
+            vendor == null -> JavaVersion.entries
+            distro != null -> vendor.availableVersions(distro)
+            else -> vendor.versions
+        }
         return pool.firstOrNull { it.name.equals(needle, true) }
             ?: pool.firstOrNull { it.name.uppercase(Locale.ROOT) == upper }
             ?: pool.firstOrNull { digits.isNotEmpty() && it.name.filter { ch -> ch.isDigit() } == digits }
@@ -1343,20 +2902,19 @@ internal class McpToolRunner(
 
     private fun parsePhpVersion(raw: String?): PhpVersion? {
         val needle = raw?.trim().orEmpty()
-        // 缺省用当前唯一版本；显式给了名字但拼错时必须报错，不能静默回退
         if (needle.isEmpty()) return PhpVersion.Default
         return PhpVersion.entries.firstOrNull { it.name.equals(needle, true) || it.displayName.equals(needle, true) }
     }
 
     private fun parseCore(raw: String?): ServerCore? {
         val needle = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return ServerCore.entries.firstOrNull { it.name.equals(needle, true) || it.displayName.equals(needle, true) }
+        return ServerCore.entries
+            .filter { it != ServerCore.Unknown }
+            .firstOrNull { it.name.equals(needle, true) || it.displayName.equals(needle, true) }
     }
 
-    private fun javaVersionNames(vendor: JavaVendor = JavaVendor.Termux): String =
-        vendor.versions.joinToString(", ") { it.name }
-
-    private fun coreNames(): String = ServerCore.entries.joinToString(", ") { it.name }
+    private fun coreNames(): String =
+        ServerCore.entries.filter { it != ServerCore.Unknown }.joinToString(", ") { it.name }
 
     private fun readAtMostText(stream: InputStream, limit: Int): String {
         val out = java.io.ByteArrayOutputStream(minOf(limit, 4096))
@@ -1378,9 +2936,9 @@ internal class McpToolRunner(
         installedCores.firstOrNull { it.name == activeCoreName }?.core
 
     companion object {
+        private const val FTP_PREFS = "ftp_prefs"
         private const val MIB = 1024L * 1024L
 
-        /** 提交后先等这么久，短任务可以直接返回结果，避免多一次 get_job 往返 */
         private const val JOB_GRACE_MS = 1500L
         private const val JOB_POLL_MS = 250L
         private const val DEFAULT_JOB_LOG_LINES = 60
@@ -1391,42 +2949,28 @@ internal class McpToolRunner(
 
         private val SERVER_CONDITIONS = listOf("ready", "running", "stopped", "failed")
 
-        /**
-         * wait_for_server 命中「就绪」后额外静默多久再返回（毫秒）。
-         *
-         * 见 waitForServer 里的注释：Done 之后到控制台真正可接受指令之间有个很短的窗口，
-         * 期间的指令会被 Paper 以 NPE 吞掉。默认压 2 秒把这个窗口盖过去。
-         */
         private const val DEFAULT_READY_SETTLE_MS = 2000
         private const val MAX_READY_SETTLE_MS = 15_000
 
-        /** 只有「等它起来」这类条件才需要静默期；等 stopped/failed 没必要等 */
         private val SETTLE_CONDITIONS = setOf("ready", "running")
 
-        /** 这几项目标会在同一个 rootfs 里重装/改写可执行文件，运行中必须拦下。 */
         private val REPAIR_TARGETS_TOUCHING_ROOTFS = setOf(
-            "auto", "refresh", "rootfs", "permissions", "commands", "scripts", "dpkg", "aptconfig", "usrbin", "apt", "jvm"
+            "auto", "refresh", "jvm", "truststore", "bootstrap"
         )
 
         private val REPAIR_TARGETS = listOf(
-            "auto", "refresh", "rootfs", "permissions", "commands",
-            "scripts", "dpkg", "aptconfig", "usrbin", "apt", "jvm", "fonts"
+            "auto", "refresh", "jvm", "truststore", "fonts", "bootstrap"
         )
 
-        /**
-         * 这几项刻意不给 set_config：改动它们会重启 / 关闭当前这条 HTTP 通道，
-         * 调用方会在拿到结果之前就断线，而且没有任何回退手段（只能等人去操作 App 界面）。
-         */
         private val SELF_LOCKOUT_KEYS = listOf("mcpEnabled", "mcpPort", "mcpAllowLan", "mcpToken")
 
         private val WRITABLE_CONFIG_KEYS = listOf(
             "localPort", "maxHeapMb", "autoRestartOnCrash",
-            "selectedJavaVendor", "selectedJavaVersion", "selectedPhpVersion",
+            "selectedJavaVendor", "selectedJavaVersion", "prootDistro", "selectedPhpVersion",
             "runtimeKind", "jvmFlavor", "autoBackupIntervalMin", "autoBackupType", "maxSnapshots", "stopAutoBackup",
-            "downloadMirror", "aptMirror", "keepWifiLock", "keepCpuWakelock", "keepScreenOnWhileRunning",
-            "keepStatusOverlay", "skipStartupProgress", "advancedCustomCommandEnabled", "advancedCustomCommand",
-            "dailyStartEnabled", "dailyStartHour", "dailyStartMinute",
-            "dailyStopEnabled", "dailyStopHour", "dailyStopMinute"
+            "standbyAutoWakeEnabled", "downloadMirror", "aptMirror",
+            "keepWifiLock", "keepCpuWakelock", "keepScreenOnWhileRunning",
+            "keepStatusOverlay", "skipStartupProgress", "advancedCustomCommandEnabled", "advancedCustomCommand"
         )
     }
 }

@@ -8,37 +8,82 @@ import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.InstalledCore
 import com.mineserve.mobile.data.McConfig
+import com.mineserve.mobile.data.ProotDistro
 import com.mineserve.mobile.data.ServerCore
+import com.mineserve.mobile.data.ServerPort
 import com.mineserve.mobile.data.ServerRepository
+import com.mineserve.mobile.data.ServerStorage
 import com.mineserve.mobile.data.StartupPhase
+import com.mineserve.mobile.data.StorageLocation
 import com.mineserve.mobile.server.McServerController
 import com.mineserve.mobile.server.PluginManager
+import com.mineserve.mobile.server.PowerNukkitXConfigManager
+import com.mineserve.mobile.server.ServerCoreDetector
+import com.mineserve.mobile.server.ServerImportLayout
+import com.mineserve.mobile.server.ServerLaunchFiles
+import com.mineserve.mobile.server.ServerPropertiesManager
 import com.mineserve.mobile.service.McForegroundService
+import com.mineserve.mobile.ui.TerminalContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+
+/** UI 展示用的近期工具调用记录 */
+data class McpCallLog(
+    val toolName: String,
+    val ok: Boolean,
+    val durationMs: Long,
+    val timestampMs: Long,
+    val summary: String
+)
+
+/** UI 展示用的后台任务快照 */
+data class McpJobSnapshot(
+    val id: String,
+    val action: String,
+    val state: String,
+    val elapsedMs: Long,
+    val summary: String
+)
+
+/** 后台任务实时详情（供 AI Agent 进度条与日志流订阅） */
+data class McpJobDetail(
+    val id: String,
+    val action: String,
+    val state: String,
+    val isFinished: Boolean,
+    val elapsedMs: Long,
+    val summary: String,
+    val lineCount: Int,
+    val tailLines: List<String>
+)
 
 /**
  * 内嵌 MCP（Model Context Protocol）服务器管理器：
@@ -46,7 +91,7 @@ import kotlin.concurrent.thread
  *  - Streamable HTTP 传输：单端点 POST /mcp（无状态），通知返回 202，GET/DELETE 返回 405
  *  - 所有请求（OPTIONS 预检除外）需 Bearer 令牌鉴权
  *  - 带 Origin 头的请求一律拒绝：MCP 客户端是原生程序不带该头，而浏览器/DNS rebinding 必带
- *  - 工具执行桥接到 McServerController / ServerRepository / TermuxRuntime
+ *  - 工具执行桥接到 McServerController / ServerRepository / TermuxRuntime / TunnelManager 等模块
  */
 class McpServerManager(
     private val app: McApplication,
@@ -60,11 +105,11 @@ class McpServerManager(
     /** 长任务注册表：安装运行时、下载核心、还原快照等异步任务都在这里排队执行 */
     private val jobs by lazy { McpJobRegistry() }
 
-    /** 新增的「开发/测试」工具集（环境依赖、核心安装、配置、快照、插件、诊断、测试辅助） */
-    private val tools by lazy { McpToolRunner(app, repo, controller, pluginManager, jobs) }
+    /** 扩展工具集（环境依赖、核心安装、配置、快照、世界、玩家、BDS、诊断、隧道、自动化等） */
+    private val tools by lazy { McpToolRunner(app, repo, controller, pluginManager, jobs, ::startForegroundKeepAlive) }
 
-    /** 串行化 Termux 一次性执行（与 UI 终端共享 interactiveInput 全局句柄） */
-    private val termuxMutex = Mutex()
+    /** 串行化 Shell 一次性执行 */
+    private val shellMutex = Mutex()
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -73,12 +118,92 @@ class McpServerManager(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    /** 已处理的工具调用总数（供 UI 状态卡展示） */
+    private val _requestCount = MutableStateFlow(0L)
+    val requestCount: StateFlow<Long> = _requestCount.asStateFlow()
+
+    /** 最近调用记录（最新在前，上限 15 条，供 UI 活动面板展示） */
+    private val _recentCalls = MutableStateFlow<List<McpCallLog>>(emptyList())
+    val recentCalls: StateFlow<List<McpCallLog>> = _recentCalls.asStateFlow()
+
+    /** 获取当前后台任务列表快照（供 UI 展示） */
+    fun jobsSnapshot(): List<McpJobSnapshot> = jobs.listNewestFirst().map { job ->
+        McpJobSnapshot(
+            id = job.id,
+            action = job.action,
+            state = job.state.label,
+            elapsedMs = job.elapsedMs,
+            summary = job.summary
+        )
+    }
+
+    /** 按 ID 查询后台任务实时状态与尾部日志（供内置 AI Agent 进度追踪复用） */
+    fun jobProgress(jobId: String, tailLines: Int = 40): McpJobDetail? {
+        val job = jobs.get(jobId) ?: return null
+        return McpJobDetail(
+            id = job.id,
+            action = job.action,
+            state = job.state.label,
+            isFinished = job.isFinished,
+            elapsedMs = job.elapsedMs,
+            summary = job.summary,
+            lineCount = job.lineCount,
+            tailLines = job.tailLines(tailLines)
+        )
+    }
+
+    /** 全部内置工具定义清单（供内置 AI Agent 复用） */
+    fun toolDefinitions(): List<McpToolDef> = McpToolCatalog.definitions()
+
+    /** 检查目标服务器目录内指定相对路径是否已存在（供 AI 权限网关判定 write_file 是否构成覆盖） */
+    fun serverFileExists(relPath: String, serverName: String? = null): Boolean {
+        val trimmed = relPath.trim()
+        if (trimmed.isEmpty()) return false
+        return runCatching {
+            val cfg = repo.currentConfig()
+            val core = if (!serverName.isNullOrBlank()) {
+                cfg.installedCores.firstOrNull { it.name.equals(serverName, true) || it.dirName.equals(serverName, true) }
+            } else {
+                cfg.installedCores.firstOrNull { it.name == cfg.activeCoreName } ?: cfg.installedCores.firstOrNull()
+            } ?: return false
+            val target = McpFileUtils.sandboxedFile(app.termuxRuntime.serverDirFor(core.dirName), trimmed)
+            target.exists()
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 应用进程内直接调用任意已注册工具（无需开启本地 MCP HTTP 端口）。
+     * 专供内置 AI Agent 安全网关放行后复用同一套真实执行引擎，并同步写入调用审计记录。
+     */
+    suspend fun invokeToolDirect(name: String, args: JsonObject?): McpToolResult {
+        val started = SystemClock.elapsedRealtime()
+        val result = try {
+            withContext(Dispatchers.IO) { callTool(name, args) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            McpToolResult("Tool execution failed: ${e.message ?: e.javaClass.simpleName}", isError = true)
+        } catch (e: OutOfMemoryError) {
+            Log.e(TAG, "direct tool '$name' ran out of memory", e)
+            McpToolResult(
+                "Tool execution ran out of memory; the operation was aborted. " +
+                    "Try a smaller file or a more limited range.",
+                isError = true
+            )
+        }
+        val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+        recordCall(name, !result.isError, elapsed, result.text)
+        return result
+    }
+
+    fun clearCallLogs() {
+        _recentCalls.value = emptyList()
+    }
+
     private val lock = Any()
     private var httpServer: McpHttpServer? = null
     private var servingSpec: ServingSpec? = null
 
-    // allowLan 纳入 spec：一旦用户在设置里切换「允许局域网访问」，
-    // 与端口变更同等对待 —— 下一轮 applyConfig 发现 spec 不同即自动重启服务生效。
     private data class ServingSpec(val enabled: Boolean, val port: Int, val token: String, val allowLan: Boolean)
 
     /** 在应用启动时调用：开始观察配置并按需启停 */
@@ -102,12 +227,8 @@ class McpServerManager(
     private suspend fun applyConfig(config: McConfig) {
         var token = config.mcpToken
         if (config.mcpEnabled && token.isBlank()) {
-            // 首次启用：生成令牌并原子回写。这里必须基于权威内存态做字段级更新：
-            // 传 `config.copy(...)` 这种「整份快照」会把并发期间用户改的其它字段一起覆盖掉
-            // （典型症状：MCP 令牌每次改设置都被重新生成、客户端全部 401）。
             val generated = generateToken()
             token = repo.updateAndSaveConfig { current ->
-                // 双检：并发下可能已有人写入过令牌，避免无谓地重新生成
                 if (current.mcpToken.isBlank()) current.copy(mcpToken = generated) else current
             }.mcpToken
         }
@@ -141,20 +262,11 @@ class McpServerManager(
         httpServer = null
         servingSpec = null
         _isRunning.value = false
+        _lastError.value = null
     }
 
     // ── HTTP 处理 ─────────────────────────────────────────────
 
-    /**
-     * 读请求体**之前**的预检：Origin 拒绝、OPTIONS 预检、路径、鉴权。
-     *
-     * 这四项判断全部只用请求头，所以可以也必须提前做——否则一个未授权、
-     * 只发了 `Content-Length: 67108864` 的请求就会让服务端在验密码之前
-     * 先分配 64MB（见 [McpHttpServer.Preflight]）。
-     *
-     * [onRequest] 里保留了同样的判断作为二次防护（预检为 null 时仍然成立，
-     * 例如宿主直接调用 handler 的场景）。
-     */
     private fun preflightCheck(
         method: String,
         target: String,
@@ -184,10 +296,6 @@ class McpServerManager(
     }
 
     private fun onRequest(request: McpHttpServer.Request, token: String): McpHttpServer.Response {
-        // 拒绝一切带 Origin 头的请求：MCP 客户端（Claude Desktop、Cursor 等）是原生程序，
-        // 不会发 Origin；而浏览器页面（含 DNS rebinding 构造的同源页面）发 fetch/XHR 时
-        // 必带 Origin。这比"收紧 CORS 白名单"更彻底 —— 直接从来源上排除网页调用，
-        // 无需依赖浏览器是否正确执行 CORS。OPTIONS 预检同样适用（浏览器预检也带 Origin）。
         if (request.headers.containsKey("origin")) {
             return McpHttpServer.Response.json(
                 403, "{\"error\":\"requests with an Origin header are not accepted\"}"
@@ -247,9 +355,6 @@ class McpServerManager(
             )
         )
 
-    // 刻意不再返回 Access-Control-Allow-Origin（尤其 "*"）：MCP 客户端不依赖 CORS，
-    // 而 `*` 会让任意网页的来源通过浏览器校验。去掉后浏览器默认拒绝读取响应；
-    // 来源层面的拦截另见 onRequest 对 Origin 头的直接拒绝。
     private val corsHeaders = listOf(
         "Access-Control-Allow-Methods" to "POST, OPTIONS",
         "Access-Control-Allow-Headers" to "Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID",
@@ -259,24 +364,38 @@ class McpServerManager(
 
     // ── 工具实现 ───────────────────────────────────────────────
 
-    /**
-     * 工具执行入口：HTTP 线程内阻塞执行。
-     * 各工具自行控制耗时上限（Termux/Modrinth 有独立超时），不再套全局超时。
-     */
-    private fun executeTool(name: String, args: JsonObject?): McpToolResult = try {
-        runBlocking { callTool(name, args) }
-    } catch (e: Exception) {
-        McpToolResult("Tool execution failed: ${e.message ?: e.javaClass.simpleName}", isError = true)
-    } catch (e: OutOfMemoryError) {
-        // OutOfMemoryError 是 Error 而非 Exception，上面的 catch 抓不到。
-        // 若不单独兜底，某次工具（读大文件/解压）撑爆堆时线程会直接终止、进程可能被系统杀掉，
-        // 客户端只会看到连接断开。这里转成一条可读的工具错误，让调用方知道是本次操作 OOM。
-        Log.e(TAG, "tool '$name' ran out of memory", e)
-        McpToolResult(
-            "Tool execution ran out of memory; the operation was aborted. " +
-                "Try a smaller file or a more limited range.",
-            isError = true
+    private fun executeTool(name: String, args: JsonObject?): McpToolResult {
+        val started = SystemClock.elapsedRealtime()
+        val result = try {
+            runBlocking { callTool(name, args) }
+        } catch (e: Exception) {
+            McpToolResult("Tool execution failed: ${e.message ?: e.javaClass.simpleName}", isError = true)
+        } catch (e: OutOfMemoryError) {
+            Log.e(TAG, "tool '$name' ran out of memory", e)
+            McpToolResult(
+                "Tool execution ran out of memory; the operation was aborted. " +
+                    "Try a smaller file or a more limited range.",
+                isError = true
+            )
+        }
+        val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+        recordCall(name, !result.isError, elapsed, result.text)
+        return result
+    }
+
+    private fun recordCall(name: String, ok: Boolean, durationMs: Long, text: String) {
+        val firstLine = text.lineSequence().firstOrNull()?.trim().orEmpty().take(120)
+        val entry = McpCallLog(
+            toolName = name,
+            ok = ok,
+            durationMs = durationMs,
+            timestampMs = System.currentTimeMillis(),
+            summary = firstLine
         )
+        synchronized(lock) {
+            _requestCount.value = _requestCount.value + 1L
+            _recentCalls.value = (listOf(entry) + _recentCalls.value).take(MAX_CALL_LOG)
+        }
     }
 
     private suspend fun callTool(name: String, args: JsonObject?): McpToolResult = when (name) {
@@ -284,31 +403,41 @@ class McpServerManager(
         "list_servers" -> toolListServers()
         "select_server" -> toolSelectServer(args)
         "start_server" -> toolStartServer(args)
-        "stop_server" -> toolStopServer()
+        "stop_server" -> toolStopServer(args)
         "send_command" -> toolSendCommand(args)
         "get_console_logs" -> toolConsoleLogs(args)
-        "run_termux_command" -> toolRunTermux(args)
+        "run_shell_command" -> toolRunShell(args)
         "list_files" -> toolListFiles(args)
         "read_file" -> toolReadFile(args)
         "write_file" -> toolWriteFile(args)
+        "edit_file" -> toolEditFile(args)
         "delete_file" -> toolDeleteFile(args)
         "rename_file" -> toolRenameFile(args)
         "make_dir" -> toolMakeDir(args)
         "upload_file" -> toolUploadFile(args)
         "extract_archive" -> toolExtractArchive(args)
+        "search_files" -> toolSearchFiles(args)
         "import_server" -> toolImportServer(args)
         "list_mods" -> toolListMods(args)
         "search_mods" -> toolSearchMods(args)
-        "install_mod" -> toolInstallMod(args)
-        // 运行环境/依赖、核心安装、配置、快照、插件、日志诊断、自动化测试辅助等工具
-        // 都在 McpToolRunner 里；它返回 null 表示这个名字不归它管。
+        "toggle_mod" -> toolToggleMod(args)
+        "delete_mod" -> toolDeleteMod(args)
         else -> tools.call(name, args) ?: McpToolResult("Unknown tool: $name", isError = true)
     }
 
-    private suspend fun toolServerStatus(): McpToolResult {
-        val config = repo.configFlow.first()
+    private fun toolServerStatus(): McpToolResult {
+        val config = repo.currentConfig()
         val state = repo.serverState.value
         val active = config.installedCores.firstOrNull { it.name == config.activeCoreName }
+        val configuredPort = active?.let { core ->
+            val props = if (core.core == ServerCore.PowerNukkitX) {
+                PowerNukkitXConfigManager(app.termuxRuntime).read(core.dirName)
+            } else {
+                ServerPropertiesManager(app.termuxRuntime).readProperties(core.dirName)
+            }
+            ServerPort.resolve(props["server-port"], core.core, config.localPort)
+        } ?: config.localPort
+
         val json = buildJsonObject {
             put("isRunning", state.isRunning)
             put("startupPhase", state.startupPhase.name)
@@ -321,27 +450,38 @@ class McpServerManager(
             if (state.isRunning && state.runningSinceMs > 0) {
                 put("uptimeSeconds", (SystemClock.elapsedRealtime() - state.runningSinceMs) / 1000L)
             }
-            put("localPort", config.localPort)
+            put("serverPort", configuredPort)
+            put("localPortMirror", config.localPort)
+            put("standbyActive", state.standbyActive)
+            state.standbyPort?.let { put("standbyPort", it) }
             active?.let {
                 put("activeServer", buildJsonObject {
                     put("name", it.name)
+                    put("dirName", it.dirName)
                     put("core", it.core.name)
                     put("version", it.version)
+                    put("isBedrock", it.core.isBedrock)
+                    put("location", it.location.name)
                 })
             }
         }
         return McpToolResult(json.toString())
     }
 
-    private suspend fun toolListServers(): McpToolResult {
-        val config = repo.configFlow.first()
-        val json = kotlinx.serialization.json.buildJsonArray {
+    private fun toolListServers(): McpToolResult {
+        val config = repo.currentConfig()
+        val json = buildJsonArray {
             config.installedCores.forEach { core ->
+                val dir = app.termuxRuntime.serverDirFor(core.dirName)
                 add(buildJsonObject {
                     put("name", core.name)
                     put("dirName", core.dirName)
                     put("core", core.core.name)
                     put("version", core.version)
+                    put("isBedrock", core.core.isBedrock)
+                    put("location", core.location.name)
+                    core.serverFile?.let { put("serverFile", it) }
+                    put("dirExists", dir.isDirectory)
                     put("isActive", core.name == config.activeCoreName)
                 })
             }
@@ -349,17 +489,13 @@ class McpServerManager(
         return McpToolResult(json.toString())
     }
 
-    /**
-     * 解析 server 参数（名称或目录名，不区分大小写）；缺省用活动服务器。
-     * 语义集中在 [McpServers] 里，新增工具共用同一份实现。未找到抛 IllegalArgumentException。
-     */
     private suspend fun requireServer(args: JsonObject?): Pair<McConfig, InstalledCore> =
         McpServers.resolve(repo, args)
 
-    private suspend fun toolSelectServer(args: JsonObject?): McpToolResult {
+    private fun toolSelectServer(args: JsonObject?): McpToolResult {
         val wanted = stringArg(args, "server")?.trim()?.takeIf { it.isNotEmpty() }
             ?: return McpToolResult("Missing required argument: server (see list_servers)", isError = true)
-        val config = repo.configFlow.first()
+        val config = repo.currentConfig()
         val core = config.installedCores.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
             ?: config.installedCores.firstOrNull { it.dirName.equals(wanted, ignoreCase = true) }
             ?: return McpToolResult(
@@ -370,39 +506,33 @@ class McpServerManager(
         if (core.name == config.activeCoreName) {
             return McpToolResult("Server '${core.name}' is already active.")
         }
-        // 字段级原子写入，避免用陈旧快照覆盖并发修改。
         repo.updateAndSaveConfig { it.copy(activeCoreName = core.name) }
-        // 配置写入走 300ms debounce：等待 configFlow 反映新活动服务器，避免紧随其后的调用读到旧值
-        var updated = config
-        repeat(30) {
-            updated = repo.configFlow.first()
-            if (updated.activeCoreName == core.name) {
-                return McpToolResult("Active server switched to '${core.name}' (${core.core.displayName} ${core.version}).")
-            }
-            kotlinx.coroutines.delay(100)
-        }
-        return McpToolResult(
-            "Switch to '${core.name}' requested but not confirmed within 3s; verify with list_servers.",
-            isError = true
-        )
+        return McpToolResult("Active server switched to '${core.name}' (${core.core.displayName} ${core.version}).")
     }
 
     private suspend fun toolStartServer(args: JsonObject?): McpToolResult {
         if (!app.termuxRuntime.isReady()) {
-            return McpToolResult("Runtime is not ready yet (bootstrap incomplete). Wait for setup to finish and retry.", isError = true)
+            return McpToolResult("Native runtime is not ready yet. Wait for initialization or run repair_runtime(target='bootstrap').", isError = true)
         }
         val state = repo.serverState.value
         if (state.isRunning && state.startupPhase != StartupPhase.Failed) {
             return McpToolResult("Server is already running (phase: ${state.startupPhase.name}). Use get_server_status to inspect.")
         }
         val (config, core) = requireServer(args)
-        // 传入的 server 与活动核心不同：先切换（含持久化），再以新配置启动
+        if (core.location == StorageLocation.Legacy) {
+            return McpToolResult(
+                "Server '${core.name}' is still in Legacy private storage and must be migrated in the app UI before starting.",
+                isError = true
+            )
+        }
         val launchConfig = if (core.name != config.activeCoreName) {
-            // 字段级原子写入；用返回值作为启动配置，保证后续启动用的是合并后的权威态。
             repo.updateAndSaveConfig { it.copy(activeCoreName = core.name) }
         } else {
             config
         }
+        app.termuxRuntime.selectedProotDistro = launchConfig.prootDistro
+        app.termuxRuntime.selectedProotVendor = launchConfig.selectedJavaVendor
+
         repo.updateServerState {
             it.copy(
                 isRunning = true,
@@ -410,12 +540,9 @@ class McpServerManager(
                 startupPhase = StartupPhase.PreparingEnvironment
             )
         }
-        // 与 McViewModel.startServer 一致：异步启动，立即返回，状态由日志解析与服务推送
         scope.launch {
             try {
                 controller.start(launchConfig)
-                // 准备阶段被用户取消时 start() 会直接返回（状态已复位为未运行），
-                // 此时不该再拉起保活服务，否则会出现「没在跑却常驻前台服务」。
                 if (repo.serverState.value.isRunning) {
                     startForegroundKeepAlive()
                 }
@@ -426,39 +553,89 @@ class McpServerManager(
                 repo.termuxRuntime.emitLog("[mcp] 启动失败: ${e.message}")
             }
         }
-        return McpToolResult("Start initiated for '${core.name}'. Use get_server_status to poll startup progress.")
+        return McpToolResult("Start initiated for '${core.name}'. Use wait_for_server or get_server_status to poll startup progress.")
     }
 
-    private suspend fun toolStopServer(): McpToolResult {
+    private suspend fun toolStopServer(args: JsonObject?): McpToolResult {
+        val force = McpArgs.bool(args, "force") == true
         if (!repo.serverState.value.isRunning) {
             return McpToolResult("Server is not running.")
+        }
+        if (force) {
+            if (McpArgs.bool(args, "confirm") != true) {
+                return McpToolResult(
+                    "Refusing to force-kill the server without confirmation (may cause world data loss). Re-issue with \"force\": true, \"confirm\": true.",
+                    isError = true
+                )
+            }
+            controller.forceStop()
+            return McpToolResult("Server force-stopped.")
         }
         controller.stop()
         return McpToolResult("Server stop requested.")
     }
 
     private suspend fun toolSendCommand(args: JsonObject?): McpToolResult {
-        val command = stringArg(args, "command")?.trim()
-        if (command.isNullOrEmpty()) {
-            return McpToolResult("Missing required argument: command", isError = true)
+        val commands = parseConsoleCommands(args)
+        if (commands.isEmpty()) {
+            return McpToolResult("Missing required argument: command (or commands array)", isError = true)
+        }
+        if (commands.size > MAX_BATCH_CONSOLE_COMMANDS) {
+            return McpToolResult(
+                "Too many commands in one batch (${commands.size} > $MAX_BATCH_CONSOLE_COMMANDS); split into smaller batches.",
+                isError = true
+            )
         }
         if (!repo.serverState.value.isRunning) {
             return McpToolResult("Server is not running; cannot send command.", isError = true)
         }
-        controller.sendCommand(command)
-        return McpToolResult("Command sent to console: $command")
+        val waitMs = (McpProtocol.intArg(args, "wait_ms") ?: DEFAULT_COMMAND_WAIT_MS).coerceIn(0, MAX_COMMAND_WAIT_MS)
+        val delayBetweenMs = (McpProtocol.intArg(args, "delay_between_ms") ?: DEFAULT_BATCH_DELAY_MS).coerceIn(0, 1_000)
+
+        val activeDirName = runCatching { requireServer(null).second.dirName }.getOrNull()
+        val logFileBefore = activeDirName?.let { app.termuxRuntime.mcLogFileFor(it) }
+        val startOffset = logFileBefore?.takeIf { it.isFile }?.length() ?: -1L
+
+        commands.forEachIndexed { idx, cmd ->
+            controller.sendCommand(cmd)
+            if (idx < commands.lastIndex && delayBetweenMs > 0) {
+                delay(delayBetweenMs.toLong())
+            }
+        }
+
+        val header = if (commands.size == 1) {
+            "Command sent to console: ${commands.first()}"
+        } else {
+            "Sent ${commands.size} commands to console:\n" +
+                commands.mapIndexed { idx, cmd -> "${idx + 1}. $cmd" }.joinToString("\n")
+        }
+        if (waitMs <= 0) {
+            return McpToolResult(header)
+        }
+
+        delay(waitMs.toLong())
+        val logFileAfter = logFileBefore?.takeIf { it.isFile }
+            ?: activeDirName?.let { app.termuxRuntime.mcLogFileFor(it) }
+        val newLines = if (logFileAfter != null) {
+            McpFileUtils.readAppendedLines(logFileAfter, startOffset, maxLines = 60)
+        } else {
+            emptyList()
+        }
+        val outputSection = if (newLines.isNotEmpty()) {
+            "\n--- console output (+${newLines.size} lines, waited ${waitMs}ms) ---\n" +
+                newLines.joinToString("\n")
+        } else {
+            "\n(no new console output captured within ${waitMs}ms)"
+        }
+        return McpToolResult(header + outputSection)
     }
 
     private suspend fun toolConsoleLogs(args: JsonObject?): McpToolResult {
         val requested = McpProtocol.intArg(args, "lines") ?: 100
         val lines = requested.coerceIn(1, 2000)
         val (_, core) = requireServer(args)
-        // 不能硬编码 logs/latest.log：PocketMine 不生成它（1.2.7 到本轮之间控制台捕获改了文件名，
-        // 于是这个工具在 PocketMine 上恒返回空）。统一走 TermuxRuntime 的首选/回退逻辑。
         val logFile = app.termuxRuntime.mcLogFileFor(core.dirName)
-        if (logFile == null) {
-            return McpToolResult("Console log is empty (the server may never have started).")
-        }
+            ?: return McpToolResult("Console log is empty (the server may never have started).")
         val recent = McpFileUtils.tailLines(logFile, lines)
         if (recent.isEmpty()) {
             return McpToolResult("Console log is empty (the server may never have started).")
@@ -467,39 +644,106 @@ class McpServerManager(
         return McpToolResult(prefix + recent.joinToString("\n"))
     }
 
-    // ── Termux 运行环境 ────────────────────────────────────────
+    // ── Shell 运行环境 ────────────────────────────────────────
 
-    private suspend fun toolRunTermux(args: JsonObject?): McpToolResult {
+    private suspend fun toolRunShell(args: JsonObject?): McpToolResult {
         val command = stringArg(args, "command")?.takeIf { it.isNotBlank() }
             ?: return McpToolResult("Missing required argument: command", isError = true)
+        val containerArg = stringArg(args, "container")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "native"
         val timeoutSec = (McpProtocol.intArg(args, "timeout_sec") ?: 60).coerceIn(5, 300)
+        val config = repo.currentConfig()
+
+        val container: TerminalContainer = when (containerArg) {
+            "native" -> TerminalContainer.Native
+            "termux" -> {
+                if (!app.termuxRuntime.isTermuxEnvReady()) {
+                    return McpToolResult(
+                        "The optional Termux container is not installed. Install it from the Terminal screen or use container='native' / 'proot'.",
+                        isError = true
+                    )
+                }
+                TerminalContainer.Termux
+            }
+            "proot" -> {
+                val distroRaw = stringArg(args, "distro")?.trim()
+                val distro = if (distroRaw.isNullOrEmpty()) {
+                    config.prootDistro
+                } else {
+                    ProotDistro.entries.firstOrNull {
+                        it.name.equals(distroRaw, true) || it.codename.equals(distroRaw, true)
+                    } ?: return McpToolResult(
+                        "Unknown distro '$distroRaw'. Use Focal or Jammy.",
+                        isError = true
+                    )
+                }
+                val st = app.termuxRuntime.prootContainerState(distro)
+                if (!st.shellUsable) {
+                    return McpToolResult(
+                        "PRoot container ${distro.displayName} is not installed or shell is unavailable. Install a PRoot Java or initialize BDS first.",
+                        isError = true
+                    )
+                }
+                TerminalContainer.Proot(distro)
+            }
+            else -> return McpToolResult(
+                "Unknown container '$containerArg'. Use one of: native, proot, termux.",
+                isError = true
+            )
+        }
+
         val maxOutputLines = 800
-        termuxMutex.withLock {
-            // 确保原生 shell rc 环境就绪
-            withContext(Dispatchers.IO) { app.termuxRuntime.ensureShellRcFile() }
+        shellMutex.withLock {
+            if (container == TerminalContainer.Native) {
+                withContext(Dispatchers.IO) {
+                    app.termuxRuntime.ensureShellRcFile(
+                        config.selectedJavaVersion,
+                        config.selectedJavaVendor,
+                        config.jvmFlavor
+                    )
+                }
+            }
             val output = Collections.synchronizedList(ArrayList<String>())
-            val latch = CountDownLatch(1)
-            var exitCode = Int.MIN_VALUE
-            val worker = thread(start = true, isDaemon = true, name = "mcp-termux") {
+            val done = CompletableDeferred<Int>()
+            val processRef = AtomicReference<Process?>(null)
+            val aborted = AtomicBoolean(false)
+            val worker = thread(start = true, isDaemon = true, name = "mcp-shell") {
+                var code = Int.MIN_VALUE
                 try {
-                    exitCode = app.termuxRuntime.execTermux(command) { line ->
+                    code = app.termuxRuntime.execContainerCommand(
+                        container = container,
+                        command = command,
+                        onProcessStarted = { proc ->
+                            processRef.set(proc)
+                            if (aborted.get()) {
+                                processRef.getAndSet(null)?.let { app.termuxRuntime.destroyProcessTree(it) }
+                            }
+                        }
+                    ) { line ->
                         if (output.size < maxOutputLines) output.add(line)
                     }
                 } catch (e: Exception) {
-                    output.add("[mcp] exec error: ${e.message}")
+                    if (!aborted.get()) output.add("[mcp] exec error: ${e.message}")
                 } finally {
-                    latch.countDown()
+                    processRef.set(null)
+                    done.complete(code)
                 }
             }
-            val finished = latch.await(timeoutSec.toLong(), TimeUnit.SECONDS)
+            val exitCode = try {
+                withTimeoutOrNull(timeoutSec * 1000L) { done.await() }
+            } finally {
+                if (!done.isCompleted) {
+                    aborted.set(true)
+                    processRef.getAndSet(null)?.let { app.termuxRuntime.destroyProcessTree(it) }
+                    worker.interrupt()
+                }
+            }
             val text = synchronized(output) { output.joinToString("\n") }
-            return if (finished) {
+            return if (exitCode != null) {
                 if (text.isBlank()) McpToolResult("(no output; exit code $exitCode)")
                 else McpToolResult("$text\n[exit code: $exitCode]")
             } else {
-                worker.interrupt()
                 McpToolResult(
-                    "Command timed out after ${timeoutSec}s and may still be running in background. Partial output:\n$text",
+                    "Command timed out after ${timeoutSec}s and the process tree was terminated. Partial output:\n$text",
                     isError = true
                 )
             }
@@ -514,17 +758,9 @@ class McpServerManager(
         return core to McpFileUtils.sandboxedFile(app.termuxRuntime.serverDirFor(core.dirName), rel)
     }
 
-    /**
-     * 取必填的路径参数。
-     *
-     * 不能写成 `stringArg(args, key) ?: ""`：空路径会被 [McpFileUtils.sandboxedFile] 归一成
-     * 「服务器根目录」，于是「没传参数」被当成「传了根目录」，报出
-     * `Target already exists: <服务器名>` 这种指错对象的错误，调用方还会以为参数没问题。
-     */
     private fun requiredPath(args: JsonObject?, key: String = "path"): String? =
         stringArg(args, key)?.trim()?.takeIf { it.isNotEmpty() }
 
-    /** 统一的缺参错误文案：点名缺哪个参数，便于调用方自纠。 */
     private fun missingArg(key: String) = McpToolResult("Missing required argument: $key", isError = true)
 
     private suspend fun toolListFiles(args: JsonObject?): McpToolResult {
@@ -539,7 +775,7 @@ class McpServerManager(
         ) ?: emptyList()
         if (entries.isEmpty()) return McpToolResult("(empty directory)")
         val cap = 500
-        val json = kotlinx.serialization.json.buildJsonArray {
+        val json = buildJsonArray {
             entries.take(cap).forEach { f ->
                 add(buildJsonObject {
                     put("name", f.name)
@@ -561,9 +797,6 @@ class McpServerManager(
         if (McpFileUtils.looksBinary(file)) {
             return McpToolResult("Binary file (${file.length()} bytes); text reading is not available.", isError = true)
         }
-        // 流式限量读：最多读 maxBytes+1 字节，多读的 1 字节只用来判断是否被截断。
-        // 原实现 file.readBytes() 会把整个文件读进内存再截断，读取超大文件（如几百 MB 日志）
-        // 会直接 OOM，而 OOM 是 Error、常规 catch 抓不到。
         val bytes = readAtMost(file, maxBytes + 1)
         val truncated = bytes.size > maxBytes
         val text = String(bytes, 0, if (truncated) maxBytes else bytes.size, Charsets.UTF_8)
@@ -571,12 +804,6 @@ class McpServerManager(
         return McpToolResult(text + note)
     }
 
-    /**
-     * 从 [file] 读取至多 [limit] 字节（读满即停，绝不把整个大文件载入内存）。
-     *
-     * 说明：不能直接用 `InputStream.readNBytes` —— 它依赖 Android API 33，
-     * 而本应用 minSdk=26 且未启用 core library desugaring，低版本设备上会 NoSuchMethodError。
-     */
     private fun readAtMost(file: File, limit: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream(minOf(limit, 64 * 1024))
         val buf = ByteArray(64 * 1024)
@@ -593,11 +820,12 @@ class McpServerManager(
     }
 
     private suspend fun toolWriteFile(args: JsonObject?): McpToolResult {
-        val relPath = stringArg(args, "path")?.trim()
-            ?: return McpToolResult("Missing required argument: path", isError = true)
-        val content = stringArg(args, "content")
-            ?: return McpToolResult("Missing required argument: content", isError = true)
+        val relPath = requiredPath(args) ?: return missingArg("path")
+        val content = stringArg(args, "content") ?: return missingArg("content")
         val (_, file) = sandboxedTarget(args, "path")
+        if (file.isDirectory) {
+            return McpToolResult("Target is a directory: $relPath", isError = true)
+        }
         val bytes = content.toByteArray(Charsets.UTF_8)
         if (bytes.size > 1_048_576) {
             return McpToolResult("Content too large (${bytes.size} bytes); limit is 1 MB.", isError = true)
@@ -605,6 +833,44 @@ class McpServerManager(
         file.parentFile?.mkdirs()
         file.writeBytes(bytes)
         return McpToolResult("Wrote ${bytes.size} bytes to $relPath.")
+    }
+
+    private suspend fun toolEditFile(args: JsonObject?): McpToolResult {
+        val relPath = requiredPath(args) ?: return missingArg("path")
+        val edits = parseTextEdits(args)
+        if (edits.isEmpty()) {
+            return McpToolResult(
+                "Missing required arguments: provide old_text + new_text or non-empty edits array.",
+                isError = true
+            )
+        }
+        val (_, file) = sandboxedTarget(args, "path")
+        if (!file.exists()) {
+            return McpToolResult("File not found: $relPath", isError = true)
+        }
+        if (file.isDirectory) {
+            return McpToolResult("Target is a directory: $relPath", isError = true)
+        }
+        if (file.length() > 1_048_576L) {
+            return McpToolResult("File too large (${file.length()} bytes); edit_file limit is 1 MB.", isError = true)
+        }
+        if (McpFileUtils.looksBinary(file)) {
+            return McpToolResult("Refusing to edit binary file: $relPath", isError = true)
+        }
+        val replaceAll = McpArgs.bool(args, "replace_all") == true
+        val original = file.readText(Charsets.UTF_8)
+        val outcome = McpFileUtils.applyTextEdits(original, edits, replaceAll).getOrElse { err ->
+            return McpToolResult(err.message ?: "Failed to apply edit", isError = true)
+        }
+        val outBytes = outcome.updatedText.toByteArray(Charsets.UTF_8)
+        if (outBytes.size > 1_048_576) {
+            return McpToolResult("Resulting file too large (${outBytes.size} bytes); limit is 1 MB.", isError = true)
+        }
+        file.writeBytes(outBytes)
+        val deltaText = if (outcome.lineDelta >= 0) "+${outcome.lineDelta}" else "${outcome.lineDelta}"
+        return McpToolResult(
+            "Edited $relPath: applied ${outcome.replacements} replacement(s) starting at line ${outcome.firstChangedLine} ($deltaText lines, ${outBytes.size} bytes)."
+        )
     }
 
     private suspend fun toolDeleteFile(args: JsonObject?): McpToolResult {
@@ -618,7 +884,6 @@ class McpServerManager(
         if (!target.exists()) {
             return McpToolResult("Path not found: $path", isError = true)
         }
-        // 删除不可撤销：必须先显式确认。目录场景尤其重要——会连同里面全部内容删掉。
         if (McpArgs.bool(args, "confirm") != true) {
             val kind = if (target.isDirectory) "directory and everything under it" else "file"
             return McpToolResult(
@@ -661,11 +926,8 @@ class McpServerManager(
     }
 
     private suspend fun toolUploadFile(args: JsonObject?): McpToolResult {
-        val relPath = stringArg(args, "path")?.trim()
-            ?: return McpToolResult("Missing required argument: path", isError = true)
-        var payload = stringArg(args, "content_base64")?.trim()
-            ?: return McpToolResult("Missing required argument: content_base64", isError = true)
-        // 兼容 data URI 前缀
+        val relPath = requiredPath(args) ?: return missingArg("path")
+        var payload = stringArg(args, "content_base64")?.trim() ?: return missingArg("content_base64")
         if (payload.startsWith("data:")) payload = payload.substringAfter("base64,").trim()
         if (payload.length > MAX_UPLOAD_B64_CHARS) {
             return McpToolResult(
@@ -680,13 +942,11 @@ class McpServerManager(
             return McpToolResult("Invalid base64 content: ${e.message}", isError = true)
         }
         val (_, file) = sandboxedTarget(args, "path")
+        if (file.isDirectory) {
+            return McpToolResult("Target is a directory: $relPath", isError = true)
+        }
         file.parentFile?.mkdirs()
-        // 与其它开关统一走宽松布尔（true/false/yes/no/1/0/on/off）：
-        // 以前只认字面 "true"，传 "1" 会被静默当成覆盖写，分块大文件只剩最后一块。
-        // 无法识别的取值按「没传」处理（= 覆盖写），因为那是既有行为。
         val append = McpArgs.bool(args, "append") ?: false
-        // 单文件累计上限：append 分块上传若不设总量，可持续追加直到写满设备存储。
-        // 覆盖模式从 0 起算，追加模式以现有大小起算；超限删除此前分块累积的半截文件。
         val existing = if (append && file.exists()) file.length() else 0L
         if (existing + bytes.size > MAX_UPLOAD_TOTAL_BYTES) {
             runCatching { file.delete() }
@@ -716,16 +976,84 @@ class McpServerManager(
         return McpToolResult("${stats.describe()} → ${dest.relativeTo(root).path.ifEmpty { "server root" }}")
     }
 
-    /**
-     * 从上传的压缩包导入新服务器：解压到 servers 根目录并注册（识别不出核心也按「导入/未知」登记）。
-     * 压缩包路径相对于活动服务器目录（upload_file 的落点），导入完成后删除。
-     */
+    private suspend fun toolSearchFiles(args: JsonObject?): McpToolResult {
+        val query = stringArg(args, "query")?.takeIf { it.isNotEmpty() }
+            ?: return missingArg("query")
+        val useRegex = McpArgs.bool(args, "regex") == true
+        val ignoreCase = McpArgs.bool(args, "ignore_case") ?: true
+        val maxResults = (McpProtocol.intArg(args, "max_results") ?: 50).coerceIn(1, 200)
+        val regex = if (useRegex) {
+            val opts = if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
+            runCatching { Regex(query, opts) }.getOrElse {
+                return McpToolResult("Invalid regex: ${it.message}", isError = true)
+            }
+        } else null
+
+        val subPath = stringArg(args, "path")?.trim().orEmpty()
+        val (_, core) = requireServer(args)
+        val root = app.termuxRuntime.serverDirFor(core.dirName).canonicalFile
+        val baseDir = McpFileUtils.sandboxedFile(root, subPath)
+        if (!baseDir.exists() || !baseDir.isDirectory) {
+            return McpToolResult("Directory not found: ${subPath.ifEmpty { "server root" }}", isError = true)
+        }
+
+        val matches = withContext(Dispatchers.IO) {
+            val hits = ArrayList<JsonObject>()
+            var scannedFiles = 0
+            fun walk(dir: File, depth: Int) {
+                if (depth > 8 || hits.size >= maxResults || scannedFiles >= 2000) return
+                val children = dir.listFiles()?.sortedBy { it.name.lowercase() } ?: return
+                for (f in children) {
+                    if (hits.size >= maxResults || scannedFiles >= 2000) break
+                    if (java.nio.file.Files.isSymbolicLink(f.toPath())) continue
+                    if (f.isDirectory) {
+                        val lname = f.name.lowercase()
+                        if (lname == ".git" || lname == "region" || lname == "db") continue
+                        walk(f, depth + 1)
+                    } else if (f.isFile && f.length() in 1L..MAX_SEARCH_FILE_BYTES) {
+                        val ext = f.extension.lowercase()
+                        if (ext in SKIP_SEARCH_EXTS) continue
+                        if (runCatching { McpFileUtils.looksBinary(f) }.getOrDefault(true)) continue
+                        scannedFiles++
+                        val rel = runCatching { f.relativeTo(root).path.replace('\\', '/') }.getOrDefault(f.name)
+                        runCatching {
+                            f.bufferedReader(Charsets.UTF_8).use { reader ->
+                                var lineNo = 0
+                                while (hits.size < maxResults) {
+                                    val line = reader.readLine() ?: break
+                                    lineNo++
+                                    val matched = if (regex != null) {
+                                        regex.containsMatchIn(line)
+                                    } else {
+                                        line.contains(query, ignoreCase = ignoreCase)
+                                    }
+                                    if (matched) {
+                                        hits += buildJsonObject {
+                                            put("path", rel)
+                                            put("line", lineNo)
+                                            put("text", line.trim().take(240))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            walk(baseDir, 0)
+            hits
+        }
+        if (matches.isEmpty()) return McpToolResult("(no matches for '$query')")
+        val arr = buildJsonArray { matches.forEach { add(it) } }
+        return McpToolResult(arr.toString())
+    }
+
     private suspend fun toolImportServer(args: JsonObject?): McpToolResult {
+        ServerStorage.requireInternalWritable(app)
         val name = stringArg(args, "name")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return McpToolResult("Missing required argument: name", isError = true)
-        val archiveRel = stringArg(args, "archive")?.trim()
-            ?: return McpToolResult("Missing required argument: archive (uploaded via upload_file)", isError = true)
-        val config = repo.configFlow.first()
+            ?: return missingArg("name")
+        val archiveRel = requiredPath(args, "archive") ?: return missingArg("archive")
+        val config = repo.currentConfig()
         if (config.installedCores.any { it.name.equals(name, ignoreCase = true) }) {
             return McpToolResult("A server named '$name' already exists.", isError = true)
         }
@@ -743,54 +1071,44 @@ class McpServerManager(
         val stats = try {
             withContext(Dispatchers.IO) {
                 McpArchive.extract(archive, target).also {
-                    com.mineserve.mobile.server.ServerImportLayout.organizeExtractedDirectory(target)
+                    ServerImportLayout.organizeExtractedDirectory(target)
                 }
             }
         } catch (e: Exception) {
-            target.deleteRecursively()
+            com.mineserve.mobile.data.FileOps.deleteRecursively(target)
             throw e
         }
         val detected = withContext(Dispatchers.IO) {
-            com.mineserve.mobile.server.ServerCoreDetector.detect(target)
+            ServerCoreDetector.detect(target).also { det ->
+                ServerLaunchFiles.ensureLaunchFiles(target, det)
+            }
         }
-        val registered = com.mineserve.mobile.data.InstalledCore(
+        val registered = InstalledCore(
             name = name,
-            core = detected.core ?: com.mineserve.mobile.data.ServerCore.Unknown,
+            core = detected.core ?: ServerCore.Unknown,
             version = detected.version ?: app.getString(R.string.ver_imported),
             dirName = dirName,
-            serverFile = detected.serverFile
+            serverFile = detected.serverFile,
+            location = StorageLocation.Internal
         )
-        // list + 1 必须基于权威内存态原子完成：先 repo.configFlow.first() 再整份写回，
-        // 会丢掉读取与写入之间用户/其它工具对配置的任何修改。
         repo.updateAndSaveConfig { it.copy(installedCores = it.installedCores + registered) }
         archive.delete()
-        // 等待 DataStore 流反映新列表（写入走 300ms debounce），避免紧随其后的查询读到旧值
-        repeat(30) {
-            val updated = repo.configFlow.first()
-            if (updated.installedCores.any { it.dirName == dirName }) {
-                val jarNote = if (registered.serverFile == null) {
-                    " No runnable jar detected — add the core jar before starting."
-                } else ""
-                return McpToolResult(
-                    "Imported '${registered.name}' (${registered.core.displayName} ${registered.version}) — " +
-                        stats.describe() + ".$jarNote Use select_server to switch to it."
-                )
-            }
-            kotlinx.coroutines.delay(100)
-        }
+        val jarNote = if (registered.serverFile == null) {
+            " No runnable entry detected — add the core file before starting."
+        } else ""
         return McpToolResult(
-            "Import of '${registered.name}' completed but confirmation timed out; verify with list_servers.",
-            isError = true
+            "Imported '${registered.name}' (${registered.core.displayName} ${registered.version}, dirName=$dirName) — " +
+                stats.describe() + ".$jarNote Use select_server to switch to it."
         )
     }
 
-    // ── 模组（Modrinth） ───────────────────────────────────────
+    // ── 模组（Modrinth + 启停/删除） ─────────────────────────────
 
     private suspend fun toolListMods(args: JsonObject?): McpToolResult {
         val (_, core) = requireServer(args)
         val mods = pluginManager.readMods(core.dirName)
         if (mods.isEmpty()) return McpToolResult("(no mods installed)")
-        val json = kotlinx.serialization.json.buildJsonArray {
+        val json = buildJsonArray {
             mods.forEach { m ->
                 add(buildJsonObject {
                     put("fileName", m.fileName)
@@ -818,13 +1136,15 @@ class McpServerManager(
         if (hits.isEmpty()) {
             return McpToolResult("No results for '$query' (MC $mcVersion, loader $loader). Check the version/loader or loosen filters.")
         }
-        val json = kotlinx.serialization.json.buildJsonArray {
+        val json = buildJsonArray {
             hits.forEach { h ->
                 add(buildJsonObject {
                     put("title", h.title)
                     put("slug", h.slug)
                     put("author", h.author)
                     put("downloads", h.downloads)
+                    if (h.server_side.isNotBlank()) put("serverSide", h.server_side)
+                    if (h.client_side.isNotBlank()) put("clientSide", h.client_side)
                     put("description", h.description)
                 })
             }
@@ -832,55 +1152,48 @@ class McpServerManager(
         return McpToolResult("${json}\nInstall with install_mod {\"slug\": \"...\"}.")
     }
 
-    private suspend fun toolInstallMod(args: JsonObject?): McpToolResult {
-        val slug = stringArg(args, "slug")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return McpToolResult("Missing required argument: slug (from search_mods)", isError = true)
-        val (config, core) = requireServer(args)
-        // 与 install_plugin / toggle_plugin 一致：运行中不接受改动 mods/。
-        // McpSkillDoc 明确写了「服务端运行中不能启停插件或模组」，缺了这道守卫
-        // 就会出现「按文档应该被拒绝、实际却直接往 mods/ 写 jar」。
-        if (app.termuxRuntime.isMcRunning() && config.activeCoreName == core.name) {
+    private fun isPlainFileName(name: String): Boolean =
+        name.isNotEmpty() && name != "." && name != ".." &&
+            !name.contains('/') && !name.contains('\\') && !name.contains("..") && !name.contains('\u0000')
+
+    private suspend fun toolToggleMod(args: JsonObject?): McpToolResult {
+        val fileName = stringArg(args, "file_name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return missingArg("file_name")
+        if (!isPlainFileName(fileName)) {
+            return McpToolResult("Invalid file_name '$fileName': must be a plain file name inside mods/.", isError = true)
+        }
+        val (_, core) = requireServer(args)
+        if (app.termuxRuntime.isMcRunningIn(core.dirName)) {
+            return McpToolResult("'${core.name}' is running; stop it before toggling mods.", isError = true)
+        }
+        val newName = pluginManager.toggleModEnabled(fileName, core.dirName)
+            ?: return McpToolResult("Mod '$fileName' not found in ${core.name}/mods.", isError = true)
+        return McpToolResult("Renamed mod '$fileName' -> '$newName'.")
+    }
+
+    private suspend fun toolDeleteMod(args: JsonObject?): McpToolResult {
+        val fileName = stringArg(args, "file_name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return missingArg("file_name")
+        if (!isPlainFileName(fileName)) {
+            return McpToolResult("Invalid file_name '$fileName': must be a plain file name inside mods/.", isError = true)
+        }
+        val (_, core) = requireServer(args)
+        if (McpArgs.bool(args, "confirm") != true) {
             return McpToolResult(
-                "'${core.name}' is running; stop it before installing mods (stop_server).",
+                "Refusing to delete mod '$fileName' from '${core.name}'. Re-issue with \"confirm\": true to proceed.",
                 isError = true
             )
         }
-        if (core.core.isBedrock) {
-            return McpToolResult("Bedrock core (${core.core.displayName}) has no mod system.", isError = true)
+        if (app.termuxRuntime.isMcRunningIn(core.dirName)) {
+            return McpToolResult("'${core.name}' is running; stop it before deleting mods.", isError = true)
         }
-        val mcVersion = stringArg(args, "mc_version")?.trim().takeIf { !it.isNullOrEmpty() } ?: core.version
-        val loader = stringArg(args, "loader")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-            ?: coreLoader(core.core)
-            ?: return McpToolResult(
-                "Core ${core.core.displayName} has no mod loader; pass the loader argument explicitly (fabric/forge/neoforge/quilt).",
-                isError = true
-            )
-        val url = withTimeout(MODRINTH_TIMEOUT_MS) {
-            withContext(Dispatchers.IO) { pluginManager.resolveModrinthDownload(slug, mcVersion, loader) }
-        } ?: return McpToolResult(
-            "No downloadable version of '$slug' for MC $mcVersion + loader $loader. Try search_mods to confirm compatibility.",
-            isError = true
-        )
-        val fileName = safeRemoteFileName(url, slug)
-        val installed = withTimeout(DOWNLOAD_TIMEOUT_MS) {
-            pluginManager.installModFromUrl(url, fileName, core.dirName)
-        }
+        val ok = pluginManager.deleteMod(fileName, core.dirName)
         return McpToolResult(
-            "Installed ${installed.name} (${installed.length() / 1024} KB) into ${core.name}/mods. " +
-                "Restart the server to load it."
+            if (ok) "Deleted mod '$fileName'." else "Mod '$fileName' not found.",
+            isError = !ok
         )
     }
 
-    /**
-     * 从远端下载 URL 推导安全的落盘文件名。
-     *
-     * 净化逻辑见 [McpFileUtils.safeRemoteFileName]（与原实现一致，抽出去是为了让
-     * install_plugin 等新增工具复用同一份实现，避免两处漂移）。
-     */
-    private fun safeRemoteFileName(url: String, slug: String): String =
-        McpFileUtils.safeRemoteFileName(url, slug)
-
-    /** 服务端核心 → Modrinth 加载器 */
     private fun coreLoader(core: ServerCore): String? = when (core) {
         ServerCore.Fabric -> "fabric"
         ServerCore.Forge -> "forge"
@@ -905,13 +1218,55 @@ class McpServerManager(
         private const val TAG = "McpServerManager"
         private const val MCP_PATH = "/mcp"
         private const val MODRINTH_TIMEOUT_MS = 60_000L
-        private const val DOWNLOAD_TIMEOUT_MS = 600_000L
+        private const val MAX_CALL_LOG = 15
 
-        /** upload_file 单块 base64 上限（约 12MB 二进制） */
         private const val MAX_UPLOAD_B64_CHARS = 16 * 1024 * 1024
-
-        /** upload_file 单文件累计上限（覆盖模式算总量、追加模式含已有大小），防止分块上传写满存储 */
         private const val MAX_UPLOAD_TOTAL_BYTES = 4L * 1024 * 1024 * 1024
+        private const val MAX_SEARCH_FILE_BYTES = 2L * 1024 * 1024
+        private const val MAX_BATCH_CONSOLE_COMMANDS = 20
+        private const val DEFAULT_COMMAND_WAIT_MS = 800
+        private const val MAX_COMMAND_WAIT_MS = 5_000
+        private const val DEFAULT_BATCH_DELAY_MS = 120
+        private val SKIP_SEARCH_EXTS = setOf("jar", "zip", "tar", "gz", "xz", "bz2", "7z", "png", "jpg", "jpeg", "mca", "ldb", "dat", "so")
+
+        /**
+         * 解析 `send_command` 的单条 `command` 或批量 `commands` 数组参数。
+         * 注意不按逗号拆分，以保留 `tellraw` / `execute` / `say` 等命令内部自带的逗号。
+         */
+        internal fun parseConsoleCommands(args: JsonObject?): List<String> {
+            if (args == null) return emptyList()
+            val out = mutableListOf<String>()
+            McpArgs.string(args, "command")?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+            val arr = args["commands"] as? JsonArray
+            if (arr != null) {
+                for (el in arr) {
+                    val prim = el as? JsonPrimitive ?: continue
+                    if (!prim.isString && prim.content == "null") continue
+                    val cmd = prim.content.trim()
+                    if (cmd.isNotEmpty()) out += cmd
+                }
+            }
+            return out
+        }
+
+        /** 解析 `edit_file` 的单处 `old_text`/`new_text` 或批量 `edits` 数组。 */
+        internal fun parseTextEdits(args: JsonObject?): List<McpFileUtils.TextEdit> {
+            if (args == null) return emptyList()
+            val editsArr = args["edits"] as? JsonArray
+            if (editsArr != null) {
+                val list = mutableListOf<McpFileUtils.TextEdit>()
+                for (el in editsArr) {
+                    val obj = el as? JsonObject ?: continue
+                    val oldText = McpArgs.string(obj, "old_text") ?: continue
+                    val newText = McpArgs.string(obj, "new_text") ?: ""
+                    list += McpFileUtils.TextEdit(oldText, newText)
+                }
+                if (list.isNotEmpty()) return list
+            }
+            val oldText = McpArgs.string(args, "old_text") ?: return emptyList()
+            val newText = McpArgs.string(args, "new_text") ?: ""
+            return listOf(McpFileUtils.TextEdit(oldText, newText))
+        }
 
         /** 生成 32 位十六进制访问令牌 */
         fun generateToken(): String {

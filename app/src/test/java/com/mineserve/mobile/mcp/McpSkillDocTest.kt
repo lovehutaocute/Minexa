@@ -89,6 +89,15 @@ class McpSkillDocTest {
         return props.keys.toList()
     }
 
+    @Test
+    fun `清单按分类分组输出标题`() {
+        val tools = McpToolCatalog.definitions()
+        val doc = McpSkillDoc.build(endpoint, token, tools)
+        McpToolCategory.entries.forEach { cat ->
+            assertTrue("缺少分类标题 ${cat.labelZh}", doc.contains("### ${cat.labelZh}（"))
+        }
+    }
+
     /**
      * 行内代码里那些既不是工具名也不是**入参**的东西。
      *
@@ -98,7 +107,7 @@ class McpSkillDocTest {
      */
     private val NON_TOOL_TOKENS = setOf(
         "url", "type", "mcpServers", "headers", "Authorization", "true", "false",
-        "java",
+        "java", "ready", "minexa",
         "job", "N", "GET", "POST", "http", "https", "on", "off", "yes", "no"
     )
 }

@@ -1,14 +1,15 @@
 package com.mineserve.mobile.mcp
 
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
  * MCP 工具目录（纯 JVM 数据，可单测）：
- * 覆盖服务器管理、MC 控制台、Termux 命令、服务器文件管理与模组安装。
+ * 覆盖服务器管理、MC 控制台与 Shell、服务端属性、玩家、文件、模组/插件、
+ * 世界与区块优化、BDS 专项、原生/PRoot/FCL 运行环境、诊断与崩溃报告、网络隧道、自动化与应用配置。
  */
 object McpToolCatalog {
 
@@ -17,13 +18,15 @@ object McpToolCatalog {
         // ── 服务器管理 ──────────────────────────────────────────
         McpToolDef(
             name = "get_server_status",
-            description = "获取 Minecraft 服务器运行状态：是否运行、启动阶段、在线玩家、TPS、内存、CPU、运行时长与当前活动服务器。",
-            inputSchema = schema()
+            description = "获取 Minecraft 服务器运行状态：是否运行、启动阶段、在线玩家、TPS、内存、CPU、运行时长、真实监听端口、待机唤醒状态与当前活动服务器。",
+            inputSchema = schema(),
+            category = McpToolCategory.Server
         ),
         McpToolDef(
             name = "list_servers",
-            description = "列出应用中所有已安装的 Minecraft 服务器，包括核心类型、版本以及哪一个是当前活动服务器。",
-            inputSchema = schema()
+            description = "列出应用中所有已安装的 Minecraft 服务器，包括核心类型、版本、目录名、存储位置、目录是否存在以及哪一个是当前活动服务器。",
+            inputSchema = schema(),
+            category = McpToolCategory.Server
         ),
         McpToolDef(
             name = "select_server",
@@ -31,54 +34,146 @@ object McpToolCatalog {
             inputSchema = schema(
                 "server" to strProp("服务器名称或目录名，见 list_servers 返回结果"),
                 required = listOf("server")
-            )
+            ),
+            category = McpToolCategory.Server
+        ),
+        McpToolDef(
+            name = "create_server",
+            description = "下载并安装一个新的服务端实例（支持 Paper/Purpur/Leaves/Leaf/Spigot/CraftBukkit/Fabric/Forge/NeoForge/Quilt/Vanilla/Velocity/BungeeCord/PowerNukkitX/PocketMine/Allay/Bds）：自动创建目录、写入默认配置与 eula.txt、注册到列表并设为活动服务器。走后台任务，用 get_job 或 wait=true 等待。",
+            inputSchema = longTaskSchema(
+                "core" to strProp("核心类型，见 list_core_versions"),
+                "version" to strProp("Minecraft/核心版本，例如 1.21.4；见 list_core_versions"),
+                "name" to strProp("可选：服务器显示名称，缺省为「核心 + 版本」"),
+                required = listOf("core", "version")
+            ),
+            category = McpToolCategory.Server
+        ),
+        McpToolDef(
+            name = "delete_server",
+            description = "删除一个服务器实例：连同它的世界存档、配置、插件一并永久删除，并从列表移除。必须显式传 confirm=true，否则只返回提示。",
+            inputSchema = schema(
+                "server" to strProp("服务器名称或目录名；缺省为当前活动服务器"),
+                "confirm" to boolProp("必须为 true 才真正执行删除"),
+                required = listOf("confirm")
+            ),
+            category = McpToolCategory.Server
         ),
         McpToolDef(
             name = "start_server",
-            description = "启动一个 Minecraft 服务器。可先切换到指定服务器再启动。立即返回；用 get_server_status 轮询启动进度。",
+            description = "启动一个 Minecraft 服务器。可先切换到指定服务器再启动。立即返回；用 wait_for_server 或 get_server_status 轮询启动进度。",
             inputSchema = schema(
                 "server" to strProp("可选：要切换并启动的服务器名称/目录名；缺省为当前活动服务器")
-            )
+            ),
+            category = McpToolCategory.Server
         ),
         McpToolDef(
             name = "stop_server",
-            description = "优雅停止正在运行的 Minecraft 服务器（向控制台发送 stop 命令）。",
-            inputSchema = schema()
+            description = "停止正在运行的 Minecraft 服务器。默认发送 stop 优雅停服并等待落盘；若服务端卡死，可传 force=true 且 confirm=true 立即强制终止进程。",
+            inputSchema = schema(
+                "force" to boolProp("可选：是否强制结束进程（默认 false；为 true 时必须同时传 confirm=true）"),
+                "confirm" to boolProp("force=true 时必须为 true 才执行强杀")
+            ),
+            category = McpToolCategory.Server
         ),
-        // ── MC 控制台 ──────────────────────────────────────────
+        McpToolDef(
+            name = "restart_server",
+            description = "重启 Minecraft 服务器：若正在运行则先优雅停服并等待退出，然后重新启动。走后台任务，可用 wait=true 等待新进程拉起。",
+            inputSchema = longTaskSchema(
+                "server" to strProp("可选：要重启/切换启动的服务器名称或目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Server
+        ),
+        McpToolDef(
+            name = "import_server",
+            description = "从 upload_file 上传的压缩包导入一个新服务器：解压到统一服务器目录、自动剥离外层包装目录、识别核心类型与版本、补全启动文件并注册到服务器列表。压缩包路径相对于当前活动服务器根目录，导入完成后会删除压缩包。",
+            inputSchema = schema(
+                "archive" to strProp("压缩包路径，相对当前活动服务器根目录，例如 'mcp-import-staging.zip'"),
+                "name" to strProp("新服务器的显示名称"),
+                required = listOf("archive", "name")
+            ),
+            category = McpToolCategory.Server
+        ),
+
+        // ── 控制台与命令 ────────────────────────────────────────
         McpToolDef(
             name = "send_command",
-            description = "向正在运行的服务器控制台发送命令，例如 list、say hello、op Steve。不要带开头的斜杠。",
+            description = "向正在运行的服务器控制台发送一条或多条命令（不要带开头的斜杠）。支持单条 command 或数组 commands 顺序批量发送（最多 20 条），并默认等待一小段时间自动返回执行后的新增控制台输出，避免逐条发命令再反复查日志。",
             inputSchema = schema(
-                "command" to strProp("控制台命令，不带开头的 /"),
-                required = listOf("command")
-            )
+                "command" to strProp("单条控制台命令，不带开头的 /（与 commands 二选一）"),
+                "commands" to strArrayProp("按顺序批量发送的多条控制台命令数组（最多 20 条，均不带开头的 /），例如 [\"forceload add 0 0\", \"setblock 0 70 0 minecraft:stone\"]"),
+                "wait_ms" to intProp("发送后等待并捕获新增控制台输出的毫秒数，0-5000（默认 800；传 0 则立即返回不抓回显）"),
+                "delay_between_ms" to intProp("批量发送 commands 时相邻两条命令的间隔毫秒数，0-1000（默认 120）")
+            ),
+            category = McpToolCategory.Console
         ),
         McpToolDef(
             name = "get_console_logs",
-            description = "读取某服务器控制台日志（logs/latest.log）的末尾若干行，重启后仍可读取历史输出。",
+            description = "读取某服务器控制台日志（优先 logs/latest.log，回退 mineserve-console.log）的末尾若干行，重启后仍可读取历史输出。",
             inputSchema = schema(
                 "lines" to intProp("返回末尾的行数，1-2000（默认 100）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
-            )
+            ),
+            category = McpToolCategory.Console
         ),
         McpToolDef(
-            name = "get_crash_insight",
-            description = "获取结构化崩溃分析报告（与 App 崩溃弹窗「分析」页同源）：根因、置信度、证据行号、可执行修复步骤、知识来源与相似历史案例。crash_id 缺省取最新一份报告。",
+            name = "run_shell_command",
+            description = "在应用运行环境内执行一条 shell 命令，返回合并输出与退出码。支持 container=native（默认，Android mksh+toybox，有 curl/unzip/tar/grep/sed，已内置通过 liblaunch.so 封装的 java/javac/jar/javap 命令可直接编译打包插件，可直接访问 /storage/emulated/0/Minexa/Minecraftserver；切勿按绝对路径 exec bin/javac 以免触发 W^X 权限拒绝）/ proot（独立 Ubuntu 容器，/mnt/servers 直接映射服务器根目录）/ termux。多项检查请合并为单条脚本；等待开服请用 wait_for_server 而非 sleep。",
             inputSchema = schema(
-                "crash_id" to strProp("可选：崩溃报告 id 或文件名（如 crash_20260101_101500），缺省为最新一份")
-            )
-        ),
-        // ── Termux 运行环境 ─────────────────────────────────────
-        McpToolDef(
-            name = "run_termux_command",
-            description = "在应用的 Termux 运行环境里执行一条 shell 命令（与应用内 Termux 终端会话同一环境），返回合并输出与退出码。可用于诊断、运行时管理以及服务器目录之外的文件操作。",
-            inputSchema = schema(
-                "command" to strProp("shell 命令，例如 'java -version'、'ls ~/servers'、'df -h'"),
+                "command" to strProp("shell 命令，例如 'java -version'、'ls -la'、'df -h'"),
+                "container" to strProp("可选：运行容器，native（默认）/ proot / termux"),
+                "distro" to strProp("可选：当 container=proot 时指定 Ubuntu 发行版：Focal / Jammy（默认使用配置所选）"),
                 "timeout_sec" to intProp("超时秒数，5-300（默认 60）；超时后返回已捕获的部分输出"),
                 required = listOf("command")
-            )
+            ),
+            category = McpToolCategory.Console
         ),
+
+        // ── 服务端配置 ──────────────────────────────────────────
+        McpToolDef(
+            name = "get_server_properties",
+            description = "读取目标服务器的结构化配置（Java 系与 BDS 读 server.properties，PowerNukkitX 读 pnx.yml），返回文件是否存在与全部配置键值。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Properties
+        ),
+        McpToolDef(
+            name = "set_server_properties",
+            description = "合并更新目标服务器的配置项并保留注释与行序（Java 系与 BDS 写 server.properties，PowerNukkitX 写 pnx.yml 且运行中禁止修改）；修改 server-port 时会自动同步应用端口镜像。",
+            inputSchema = schema(
+                "properties" to objProp("要更新的配置键值对对象，例如 {\"motd\": \"My Server\", \"max-players\": 20, \"white-list\": true}"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("properties")
+            ),
+            category = McpToolCategory.Properties
+        ),
+
+        // ── 玩家管理 ────────────────────────────────────────────
+        McpToolDef(
+            name = "list_players",
+            description = "查看服务器的玩家数据：在线人数、OP 列表、白名单列表、封禁列表、白名单开关与默认 OP 等级（自动兼容 Java / PowerNukkitX / 官方 BDS）。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Players
+        ),
+        McpToolDef(
+            name = "manage_player",
+            description = "在服务器运行中执行玩家管理操作：op、deop、whitelist_add、whitelist_remove、whitelist_on、whitelist_off、kick、ban、tempban、pardon、gamemode、xp（自动适配 Java 与 BDS 命令，如 allowlist/xuid/引号；BDS 不支持 ban/tempban/pardon）。",
+            inputSchema = schema(
+                "action" to strProp("操作类型：op / deop / whitelist_add / whitelist_remove / whitelist_on / whitelist_off / kick / ban / tempban / pardon / gamemode / xp"),
+                "player" to strProp("玩家名（whitelist_on / whitelist_off 可省略）"),
+                "reason" to strProp("可选：kick / ban / tempban 原因"),
+                "level" to intProp("可选：op 等级 1-4（仅 Java 版有效）"),
+                "duration" to strProp("可选：tempban 时长，如 30m / 1h / 7d"),
+                "mode" to strProp("可选：gamemode 模式，survival/creative/adventure/spectator 或 0-3"),
+                "amount" to intProp("可选：xp 经验值（正整数）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("action")
+            ),
+            category = McpToolCategory.Players
+        ),
+
         // ── 服务器文件管理（限定在服务器目录内） ──────────────────
         McpToolDef(
             name = "list_files",
@@ -86,7 +181,8 @@ object McpToolCatalog {
             inputSchema = schema(
                 "path" to strProp("相对服务器根目录的目录路径（默认：服务器根目录）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "read_file",
@@ -96,7 +192,8 @@ object McpToolCatalog {
                 "max_bytes" to intProp("最多返回的字节数，上限 524288（默认 131072）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "write_file",
@@ -106,18 +203,33 @@ object McpToolCatalog {
                 "content" to strProp("要写入的完整文本内容（UTF-8）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path", "content")
-            )
+            ),
+            category = McpToolCategory.Files
+        ),
+        McpToolDef(
+            name = "edit_file",
+            description = "对服务器目录内已存在的文本文件执行精确字符串局部替换（支持单处 old_text/new_text 或批量 edits 数组，自动保留原换行风格，拒绝二进制文件）。改几行代码或配置时优先于 write_file 整文件覆写和 shell sed -i。",
+            inputSchema = schema(
+                "path" to strProp("相对服务器根目录的文件路径"),
+                "old_text" to strProp("单处替换时要匹配的精确原文本（与 new_text 配对）"),
+                "new_text" to strProp("单处替换后的新文本（可为空字符串以删除该片段）"),
+                "edits" to editsArrayProp("可选：按顺序批量执行的多处替换数组，每项包含 old_text 与 new_text；任一项未匹配时整次原子失败不写盘"),
+                "replace_all" to boolProp("是否替换全部匹配项（默认 false：仅允许唯一匹配，避免误改）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("path")
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "delete_file",
-            description = "删除服务器目录内的文件或目录（递归删除）。服务器根目录本身不允许删除。" +
-                "必须显式传 confirm=true，否则只返回提示、不做任何事。",
+            description = "删除服务器目录内的文件或目录（安全递归，不跟随符号链接）。服务器根目录本身不允许删除。必须显式传 confirm=true。",
             inputSchema = schema(
                 "path" to strProp("相对服务器根目录的路径"),
                 "confirm" to boolProp("必须为 true 才真正执行删除"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path", "confirm")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "rename_file",
@@ -127,7 +239,8 @@ object McpToolCatalog {
                 "new_path" to strProp("相对服务器根目录的目标路径"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path", "new_path")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "make_dir",
@@ -136,395 +249,45 @@ object McpToolCatalog {
                 "path" to strProp("相对服务器根目录的目录路径"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "upload_file",
-            description = "把电脑上的二进制文件（模组 jar、世界 zip、地图压缩包等）上传到服务器目录。content_base64 为标准 base64（也接受 data: URI 前缀）。大于约 12MB 的文件需分块发送：首块 append=false，后续块 append=true。zip 压缩包可用 extract_archive 解压。",
+            description = "把电脑上的二进制文件（模组 jar、世界 zip、附加包 .mcpack 等）上传到服务器目录。content_base64 为标准 base64（也接受 data: URI 前缀）。大于约 12MB 的文件需分块发送：首块 append=false，后续块 append=true。",
             inputSchema = schema(
                 "path" to strProp("相对服务器根目录的文件路径"),
                 "content_base64" to strProp("base64 编码的文件内容（单块不超过约 16MB base64 文本）"),
-                "append" to strProp("设为 true 时追加写入已有文件而不是覆盖"),
+                "append" to boolProp("设为 true 时追加写入已有文件而不是覆盖"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path", "content_base64")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "extract_archive",
-            description = "解压服务器目录内的 zip/tar/tar.gz/tar.bz2/tar.xz 压缩包（例如通过 upload_file 上传的世界存档或模组目录）。不安全的条目（路径穿越、符号链接）会自动跳过。",
+            description = "解压服务器目录内的 zip/tar/tar.gz/tar.bz2/tar.xz 压缩包。不安全的条目（路径穿越、符号链接）会自动跳过。",
             inputSchema = schema(
                 "path" to strProp("相对服务器根目录的压缩包路径"),
                 "dest" to strProp("解压目标目录，相对服务器根目录（默认：服务器根目录）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
-            name = "import_server",
-            description = "从 upload_file 上传的压缩包导入一个新服务器：解压到应用的服务器目录并注册到服务器列表，自动识别核心类型与版本（识别不出也能登记）。压缩包路径相对于当前活动服务器目录（即 upload_file 的落点），导入完成后会删除压缩包。",
+            name = "search_files",
+            description = "在服务器目录内的文本文件中搜索关键词或正则表达式，返回匹配的文件路径、行号与行内容预览（自动跳过二进制、压缩包与超大文件）。",
             inputSchema = schema(
-                "archive" to strProp("压缩包路径，相对当前活动服务器根目录，例如 'mcp-import-staging.zip'"),
-                "name" to strProp("新服务器的显示名称"),
-                required = listOf("archive", "name")
-            )
-        ),
-        // ── 模组（Modrinth） ────────────────────────────────────
-        McpToolDef(
-            name = "list_mods",
-            description = "列出某服务器已安装的模组（文件名、大小、启用状态）。",
-            inputSchema = schema(
-                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
-            )
-        ),
-        McpToolDef(
-            name = "search_mods",
-            description = "在 Modrinth 搜索模组。默认按活动服务器的 MC 版本与加载器过滤，最多返回 20 条。",
-            inputSchema = schema(
-                "query" to strProp("搜索关键词，例如 'sodium'"),
-                "mc_version" to strProp("可选：MC 版本过滤，例如 '1.21.1'"),
-                "loader" to strProp("可选：加载器过滤：fabric / forge / neoforge / quilt"),
+                "query" to strProp("要搜索的文本或正则表达式"),
+                "path" to strProp("可选：限定搜索的子目录（默认：整个服务器目录）"),
+                "regex" to boolProp("可选：是否把 query 作为正则处理（默认 false）"),
+                "ignore_case" to boolProp("可选：是否忽略大小写（默认 true）"),
+                "max_results" to intProp("可选：最多返回命中条数，1-200（默认 50）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("query")
-            )
-        ),
-        McpToolDef(
-            name = "install_mod",
-            description = "从 Modrinth 下载并安装模组到服务器的 mods 目录（重启服务器后生效）。",
-            inputSchema = schema(
-                "slug" to strProp("Modrinth 项目的 slug 或 ID（来自 search_mods）"),
-                "mc_version" to strProp("可选：MC 版本；默认为目标服务器的版本"),
-                "loader" to strProp("可选：加载器；默认按目标服务器的核心类型推断"),
-                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
-                required = listOf("slug")
-            )
-        ),
-
-        // ── 运行环境与依赖 ──────────────────────────────────────
-        McpToolDef(
-            name = "get_runtime_info",
-            description = "运行环境总览：Termux 是否就绪、每个 Java 运行时（两套来源 × 各自版本，键形如 Termux.Java17 / " +
-                "Fcl.Java21）的安装与可用性诊断、已装 PHP、依赖步骤（JDK/Wget/Frp/Rclone/PRoot）状态、" +
-                "关键命令是否在 PATH、下载源设置、运行目录剩余空间。" +
-                "开始任何测试前先调用它判断当前环境处于什么状态。",
-            inputSchema = schema()
-        ),
-        McpToolDef(
-            name = "install_java",
-            description = "安装指定的 Java 运行时。有两套来源：vendor=Termux（apt 装的 openjdk，8/11/17/21/25，" +
-                "需要 Termux 环境已就绪）与 vendor=Fcl（FoldCraftLauncher 血统的 Android 原生 JRE，17/21/25，" +
-                "App 内在线下载、与 Termux 环境无关、自带 IPv6 支持）。缺省 vendor=Termux。" +
-                "首次安装需下载数十 MB，耗时几分钟——立即返回 job id，用 get_job 轮询，或传 wait=true 在本调用内等待完成。" +
-                "装好 Java 8（Termux）或任意 FCL 版本会自动把它设为所选运行时。",
-            inputSchema = longTaskSchema(
-                "version" to strProp("Java 版本：8 / 11 / 17 / 21 / 25（也接受 Java17 这种写法；FCL 只有 17/21/25）"),
-                "vendor" to strProp("可选：Termux 或 Fcl，缺省 Termux"),
-                required = listOf("version")
-            )
-        ),
-        McpToolDef(
-            name = "remove_java",
-            description = "卸载指定来源、指定版本的 Java 运行时（直接删除文件，另一个来源不受影响）。" +
-                "服务器运行中会被拒绝。必须显式传 confirm=true，否则只返回提示。",
-            inputSchema = schema(
-                "version" to strProp("Java 版本：8 / 11 / 17 / 21 / 25"),
-                "vendor" to strProp("可选：Termux 或 Fcl，缺省 Termux"),
-                "confirm" to boolProp("必须为 true 才真正执行卸载"),
-                required = listOf("version", "confirm")
-            )
-        ),
-        McpToolDef(
-            name = "reinstall_java",
-            description = "重装修复 Java 运行时。vendor=Termux（缺省）走「清空并重装」，修复 bin/java wrapper " +
-                "指向错误路径、JVM 安装目录缺失等「日志说装好了但 java -version 报 not found」的场景；" +
-                "vendor=Fcl 则删掉该版本重新下载。耗时较长，走后台任务。",
-            inputSchema = longTaskSchema(
-                "version" to strProp("可选：Java 版本；缺省用当前所选的版本"),
-                "vendor" to strProp("可选：Termux 或 Fcl，缺省用当前所选的来源")
-            )
-        ),
-        McpToolDef(
-            name = "install_php",
-            description = "安装 PHP 运行时（PocketMine-MP 服务端用）。下载几十 MB，走后台任务，用 get_job 轮询。",
-            inputSchema = longTaskSchema(
-                "version" to strProp("可选：PHP 版本，当前只有 Php82")
-            )
-        ),
-        McpToolDef(
-            name = "remove_php",
-            description = "卸载 PHP 运行时。服务器运行中会被拒绝。",
-            inputSchema = schema(
-                "version" to strProp("可选：PHP 版本，当前只有 Php82")
-            )
-        ),
-        McpToolDef(
-            name = "install_dependencies",
-            description = "一键安装运行依赖（字体运行库、frp、proot），走 apt。" +
-                "耗时几分钟，走后台任务，用 get_job 轮询。服务器运行中会被拒绝：" +
-                "apt 与 MC 服务端共用同一个 rootfs，实测运行中安装会把 MC 进程 SIGKILL 掉（exit=137）。",
-            inputSchema = longTaskSchema()
-        ),
-        McpToolDef(
-            name = "remove_dependencies",
-            description = "清除已安装的 Termux 依赖（字体运行库/frp/proot 等），用于验证环境重装流程。服务器运行中会被拒绝。" +
-                "必须显式传 confirm=true，否则只返回提示。",
-            inputSchema = schema(
-                "confirm" to boolProp("必须为 true 才真正执行清除"),
-                required = listOf("confirm")
-            )
-        ),
-        McpToolDef(
-            name = "install_apt_package",
-            description = "通过 apt 安装任意 Termux 包（如 'curl'、'unzip'、'openssh'）。包名会做字符白名单校验，" +
-                "非法字符直接拒绝。走后台任务，用 get_job 轮询。",
-            inputSchema = longTaskSchema(
-                "packages" to strProp("要安装的包名，数组或逗号分隔字符串，例如 [\"curl\",\"unzip\"]"),
-                required = listOf("packages")
-            )
-        ),
-        McpToolDef(
-            name = "repair_runtime",
-            description = "修复 Termux 运行环境。target 取值：" +
-                "auto（自动修复，含字体）、refresh（刷新环境变量与符号链接）、rootfs、permissions、" +
-                "commands（重建已装命令的链接）、scripts、dpkg、aptconfig、usrbin、apt（软件源+apt 自愈）、" +
-                "jvm（补齐所选 JVM）、fonts。走后台任务。",
-            inputSchema = longTaskSchema(
-                "target" to strProp("修复目标，默认 auto")
-            )
-        ),
-        McpToolDef(
-            name = "check_command",
-            description = "检查某个命令在 Termux 环境里是否可用；不可用时返回诊断信息（为什么找不到、链接指向哪里）。",
-            inputSchema = schema(
-                "command" to strProp("命令名，例如 java、wget、frpc"),
-                required = listOf("command")
-            )
-        ),
-        McpToolDef(
-            name = "set_download_mirror",
-            description = "切换运行环境 / 服务端核心的下载源（GitHub 官方或若干加速镜像）。切换后下一次下载生效。",
-            inputSchema = schema(
-                "mirror" to strProp("镜像枚举名：Auto / Ghfast / GhProxy / CdnGhProxy / GhproxyNet / GitHub"),
-                required = listOf("mirror")
-            )
-        ),
-        McpToolDef(
-            name = "set_apt_mirror",
-            description = "切换 apt 软件源（JDK/wget/frp 等依赖包的下载地址），会同时重写 Termux 的 sources.list。",
-            inputSchema = schema(
-                "mirror" to strProp("镜像枚举名：Tuna / Aliyun / Ustc / Nju"),
-                required = listOf("mirror")
-            )
-        ),
-
-        // ── 服务端核心与实例 ────────────────────────────────────
-        McpToolDef(
-            name = "list_core_versions",
-            description = "查询某个服务端核心可用的 Minecraft 版本列表（实时向上游 API 拉取）。" +
-                "用 create_server 之前先用它确认版本号写法。",
-            inputSchema = schema(
-                "core" to strProp("核心类型：Paper / Purpur / Leaves / Leaf / Spigot / CraftBukkit / Fabric / Forge / NeoForge / Quilt / Vanilla / Velocity / BungeeCord / PowerNukkitX / PocketMine / Allay"),
-                "limit" to intProp("最多返回多少个版本（默认 60，上限 400）"),
-                required = listOf("core")
-            )
-        ),
-        McpToolDef(
-            name = "create_server",
-            description = "下载并安装一个新的服务端实例：自动创建目录、写入 eula.txt、建 plugins/、注册到服务器列表并设为活动服务器。" +
-                "下载几十到几百 MB，走后台任务；用 wait_for_server 等待启动、get_job 查看下载进度。" +
-                "Forge/NeoForge/Quilt 需要先装好相应 Java。",
-            inputSchema = longTaskSchema(
-                "core" to strProp("核心类型，见 list_core_versions"),
-                "version" to strProp("Minecraft 版本，例如 1.20.4；见 list_core_versions"),
-                "name" to strProp("可选：服务器显示名称，缺省为「核心 + 版本」"),
-                required = listOf("core", "version")
-            )
-        ),
-        McpToolDef(
-            name = "delete_server",
-            description = "删除一个服务器实例：连同它的世界存档、配置、插件一并永久删除，并从列表移除。" +
-                "必须显式传 confirm=true，否则只返回提示。测试后清理环境用。",
-            inputSchema = schema(
-                "server" to strProp("服务器名称或目录名；缺省为当前活动服务器"),
-                "confirm" to boolProp("必须为 true 才真正执行删除"),
-                required = listOf("confirm")
-            )
-        ),
-
-        // ── 应用配置 ────────────────────────────────────────────
-        McpToolDef(
-            name = "get_config",
-            description = "读取应用配置（端口、堆内存、自动重启、所选运行时、备份策略、下载源、定时开关等）。" +
-                "注意：出于安全，MCP 令牌与开关不在此暴露。",
-            inputSchema = schema()
-        ),
-        McpToolDef(
-            name = "set_config",
-            description = "修改一项应用配置并立即持久化，用于布置测试条件（例如改端口、关自动重启、缩短备份间隔）。" +
-                "可写键见工具返回的错误提示。mcpEnabled / mcpPort / mcpAllowLan / mcpToken 不可通过 MCP 修改——" +
-                "改了会断掉当前连接，只能去 App 界面改。",
-            inputSchema = schema(
-                "key" to strProp("配置键名，例如 localPort、maxHeapMb、autoRestartOnCrash、selectedJavaVendor、selectedJavaVersion"),
-                "value" to strProp("新值（统一用字符串传，布尔用 true/false）"),
-                required = listOf("key", "value")
-            )
-        ),
-
-        // ── 世界快照 ────────────────────────────────────────────
-        McpToolDef(
-            name = "list_snapshots",
-            description = "列出所有世界快照（home/snapshots/*.zip），含大小与创建时间。",
-            inputSchema = schema()
-        ),
-        McpToolDef(
-            name = "create_snapshot",
-            description = "为指定服务器的世界目录创建一份快照（zip 存到 home/snapshots/），" +
-                "返回的文件名可直接传给 list_snapshots / restore_snapshot / delete_snapshot。" +
-                "会按配置的 maxSnapshots 清理最旧的快照。世界较大时耗时较久，走后台任务。",
-            inputSchema = longTaskSchema(
-                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
-            )
-        ),
-        McpToolDef(
-            name = "restore_snapshot",
-            description = "用一份快照覆盖指定服务器的世界目录（运行中会先停服再还原）。走后台任务。" +
-                "提示：还原会丢失当前世界进度，测试前建议先 create_snapshot。",
-            inputSchema = longTaskSchema(
-                "snapshot" to strProp("快照文件名，见 list_snapshots"),
-                "confirm" to boolProp("必须为 true 才真正执行还原"),
-                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
-                required = listOf("snapshot", "confirm")
-            )
-        ),
-        McpToolDef(
-            name = "delete_snapshot",
-            description = "删除一份快照文件。必须显式传 confirm=true，否则只返回提示。",
-            inputSchema = schema(
-                "snapshot" to strProp("快照文件名，见 list_snapshots"),
-                "confirm" to boolProp("必须为 true 才真正执行删除"),
-                required = listOf("snapshot", "confirm")
-            )
-        ),
-
-        // ── 插件 ────────────────────────────────────────────────
-        McpToolDef(
-            name = "list_plugins",
-            description = "列出服务器 plugins/ 目录下的插件（文件名、插件名、版本、启用状态），并附带冲突检测结果。",
-            inputSchema = schema(
-                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
-            )
-        ),
-        McpToolDef(
-            name = "install_plugin",
-            description = "从直链 URL 下载插件 jar 并放入 plugins/（覆盖同名文件时失败会自动回滚）。" +
-                "服务器运行中会被拒绝。走后台任务。",
-            inputSchema = longTaskSchema(
-                "url" to strProp("插件 jar 的 http/https 直链"),
-                "name" to strProp("可选：保存的文件名（缺省从 URL 推导）"),
-                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
-                required = listOf("url")
-            )
-        ),
-        McpToolDef(
-            name = "toggle_plugin",
-            description = "启用/停用插件（通过给文件名加/去前缀 '-' 实现）。服务器运行中会被拒绝。",
-            inputSchema = schema(
-                "file_name" to strProp("插件文件名，见 list_plugins"),
-                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
-                required = listOf("file_name")
-            )
-        ),
-        McpToolDef(
-            name = "delete_plugin",
-            description = "删除插件文件，可选一并删除它的数据目录 plugins/<插件名>/。服务器运行中会被拒绝。" +
-                "必须显式传 confirm=true，否则只返回提示。",
-            inputSchema = schema(
-                "file_name" to strProp("插件文件名，见 list_plugins"),
-                "confirm" to boolProp("必须为 true 才真正执行删除"),
-                "also_remove_data" to boolProp("是否同时删除插件数据目录（默认 false）"),
-                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
-                required = listOf("file_name", "confirm")
-            )
-        ),
-
-        // ── 日志与诊断 ──────────────────────────────────────────
-        McpToolDef(
-            name = "get_app_log",
-            description = "读取应用自身的运行日志（Bootstrap、安装、Java/PHP、修复流程的输出都在这里）。" +
-                "排查「操作失败但界面只说了一句失败」时最有用。",
-            inputSchema = schema(
-                "lines" to intProp("返回末尾行数，1-2000（默认 200）")
-            )
-        ),
-        McpToolDef(
-            name = "clear_app_log",
-            description = "清空应用日志。开始一轮测试前调用，可以让之后的日志只包含本次操作。",
-            inputSchema = schema()
-        ),
-        McpToolDef(
-            name = "get_last_run_log",
-            description = "读取上一次服务端启动的完整日志（服务端进程的原始输出，含堆栈），重启后仍可读。",
-            inputSchema = schema(
-                "max_bytes" to intProp("最多返回字节数，1024-4194304（默认 262144）")
-            )
-        ),
-        McpToolDef(
-            name = "get_device_info",
-            description = "设备与进程信息：Android 版本、ABI、CPU 核数、设备内存、应用数据分区剩余空间、堆上限。" +
-                "用来判断「内存不足」「存储不足」这类环境问题。",
-            inputSchema = schema()
-        ),
-        McpToolDef(
-            name = "check_port",
-            description = "检查某个 TCP 端口是否可连接（默认 127.0.0.1）。用来确认服务端真的在监听，" +
-                "比只看 isRunning 更可靠。",
-            inputSchema = schema(
-                "port" to intProp("端口号，1-65535"),
-                "host" to strProp("可选：主机地址（默认 127.0.0.1；可填局域网 IP）"),
-                "timeout_ms" to intProp("连接超时毫秒数，200-10000（默认 1500）"),
-                required = listOf("port")
-            )
-        ),
-        McpToolDef(
-            name = "http_probe",
-            description = "从本机发起一次 HTTP 请求并返回状态码、响应头与前 4KB 响应体。" +
-                "用于验证内网穿透的公网地址、MCP/FTP 端点、以及任意需要外部确认的接口。支持 GET/HEAD/POST/PUT/DELETE/OPTIONS。" +
-                "明文 http:// 也支持（走裸 socket，不受 Android 明文流量策略限制，所以 127.0.0.1 与局域网地址都能探）。",
-            inputSchema = schema(
-                "url" to strProp("完整的 http/https URL"),
-                "method" to strProp("可选：请求方法，默认 GET"),
-                "body" to strProp("可选：请求体（PUT/POST 时以 JSON 发送）"),
-                "timeout_ms" to intProp("超时毫秒数，500-60000（默认 10000）"),
-                required = listOf("url")
-            )
-        ),
-
-        // ── 自动化测试辅助 ──────────────────────────────────────
-        McpToolDef(
-            name = "wait_for_server",
-            description = "阻塞轮询直到服务器状态满足条件，然后返回。condition 取值：" +
-                "ready（已启动完成）/ running（进程在跑）/ stopped（已停止）/ failed（启动失败）/" +
-                "phase:<阶段名>（如 phase:CreatingWorld）。比反复手动 get_server_status 省事得多。" +
-                "命中 ready/running 后默认再静默 2000ms 才返回：Paper 打完 'Done' 到控制台" +
-                "真正接受指令之间有个很短的窗口，期间的 send_command 会被服务端以 NPE 吞掉。" +
-                "紧跟 wait_for_server 发指令的自动化流程不要关掉它（settle_ms=0）。",
-            inputSchema = schema(
-                "condition" to strProp("等待条件，默认 ready"),
-                "timeout_sec" to intProp("超时秒数，1-1800（默认 180）"),
-                "poll_ms" to intProp("轮询间隔毫秒，200-10000（默认 1000）"),
-                "settle_ms" to intProp("命中 ready/running 后的静默期毫秒，0-15000（默认 2000；0 = 不等）")
-            )
-        ),
-        McpToolDef(
-            name = "wait_for_log",
-            description = "阻塞轮询服务端日志（logs/latest.log）直到出现匹配正则的行，返回匹配到的行。" +
-                "适合判定「启动成功」「玩家加入」「报错」等事件，比按时间盲等可靠。",
-            inputSchema = schema(
-                "pattern" to strProp("正则表达式，例如 'Done \\\\(.*\\\\)! For help'"),
-                "timeout_sec" to intProp("超时秒数，1-1800（默认 120）"),
-                "ignore_case" to boolProp("是否忽略大小写（默认 false）"),
-                "poll_ms" to intProp("轮询间隔毫秒，200-10000（默认 1000）"),
-                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
-                required = listOf("pattern")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
         McpToolDef(
             name = "file_hash",
@@ -534,24 +297,681 @@ object McpToolCatalog {
                 "algo" to strProp("摘要算法：md5 / sha1 / sha256（默认 sha256）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path")
-            )
+            ),
+            category = McpToolCategory.Files
         ),
 
-        // ── 后台任务 ────────────────────────────────────────────
+        // ── 模组与插件 ──────────────────────────────────────────
+        McpToolDef(
+            name = "list_plugins",
+            description = "列出服务器 plugins/ 目录下的插件（文件名、插件名、版本、启用状态），并附带冲突检测结果。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "install_plugin",
+            description = "从直链 URL 下载插件 jar 并放入 plugins/（支持 http/https，覆盖同名文件时失败会自动回滚）。服务器运行中会被拒绝。走后台任务。",
+            inputSchema = longTaskSchema(
+                "url" to strProp("插件 jar 的 http/https 直链"),
+                "name" to strProp("可选：保存的文件名（缺省从 URL 推导）"),
+                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
+                required = listOf("url")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "toggle_plugin",
+            description = "启用/停用插件（通过给文件名加/去前缀 '-' 实现）。服务器运行中会被拒绝。",
+            inputSchema = schema(
+                "file_name" to strProp("插件文件名，见 list_plugins"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("file_name")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "delete_plugin",
+            description = "删除插件文件，可选一并删除它的数据目录 plugins/<插件名>/。服务器运行中会被拒绝。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "file_name" to strProp("插件文件名，见 list_plugins"),
+                "confirm" to boolProp("必须为 true 才真正执行删除"),
+                "also_remove_data" to boolProp("是否同时删除插件数据目录（默认 false）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("file_name", "confirm")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "list_mods",
+            description = "列出某服务器已安装的模组（文件名、大小、启用状态）。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "search_mods",
+            description = "在 Modrinth 搜索模组。默认按目标服务器的 MC 版本与加载器过滤，最多返回 20 条。",
+            inputSchema = schema(
+                "query" to strProp("搜索关键词，例如 'sodium'"),
+                "mc_version" to strProp("可选：MC 版本过滤，例如 '1.21.1'"),
+                "loader" to strProp("可选：加载器过滤：fabric / forge / neoforge / quilt"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("query")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "install_mod",
+            description = "从 Modrinth 下载并安装服务端兼容模组到服务器的 mods 目录（自动校验 JAR 完整性并默认拦截 server_side=unsupported 的纯客户端渲染/HUD 模组）。服务器运行中会被拒绝。走后台任务。",
+            inputSchema = longTaskSchema(
+                "slug" to strProp("Modrinth 项目的 slug 或 ID（来自 search_mods）"),
+                "mc_version" to strProp("可选：MC 版本；默认为目标服务器的版本"),
+                "loader" to strProp("可选：加载器；默认按目标服务器的核心类型推断"),
+                "allow_client_only" to boolProp("可选：是否强制允许安装纯客户端模组（默认 false，独立服务端严禁设为 true）"),
+                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
+                required = listOf("slug")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "toggle_mod",
+            description = "启用/停用 mods/ 目录下的模组（通过增删 '.disabled' 或 '-' 前缀）。服务器运行中会被拒绝。",
+            inputSchema = schema(
+                "file_name" to strProp("模组文件名，见 list_mods"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("file_name")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
+            name = "delete_mod",
+            description = "删除 mods/ 目录下的模组文件。服务器运行中会被拒绝。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "file_name" to strProp("模组文件名，见 list_mods"),
+                "confirm" to boolProp("必须为 true 才真正执行删除"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("file_name", "confirm")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+
+        // ── 世界与备份 ──────────────────────────────────────────
+        McpToolDef(
+            name = "list_worlds",
+            description = "列出服务器的所有世界存档（名称、类型 Java/Bedrock、大小、是否当前激活；基岩版附带种子与地形生成信息）。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "switch_world",
+            description = "切换服务器当前使用的世界（修改 server.properties 或 pnx.yml 中的 level-name）。服务器运行中会被拒绝。",
+            inputSchema = schema(
+                "world" to strProp("目标世界目录名，见 list_worlds"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("world")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "create_world",
+            description = "新建一个 Java 版或基岩版世界并设为当前世界（Java 版写入 server.properties 生成参数，基岩版预写 level.dat）。服务器运行中会被拒绝。",
+            inputSchema = schema(
+                "name" to strProp("新世界目录名，例如 survival_2"),
+                "seed" to strProp("可选：世界种子（数字或文本；留空为随机）"),
+                "generator" to strProp("可选：地形生成类型。Java 支持 normal/flat/large_biomes/amplified/single_biome；基岩版支持 normal/flat/void（默认 normal）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("name")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "delete_world",
+            description = "删除/重置一个世界存档目录（默认会先导出安全备份 zip，备份失败则中止删除）。服务器运行中会被拒绝。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "world" to strProp("要删除的世界目录名，见 list_worlds"),
+                "backup_first" to boolProp("可选：删除前是否先导出备份（默认 true）"),
+                "confirm" to boolProp("必须为 true 才真正执行删除"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("world", "confirm")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "optimize_chunks",
+            description = "Java 版 Anvil (.mca) 区块优化器：按 InhabitedTime 停留时间扫描或裁剪低活跃区块并压缩区域文件（默认 dry_run=true 仅预估可节省空间；实际裁剪需 dry_run=false 且 confirm=true）。服务器运行中或基岩版核心会被拒绝。走后台任务。",
+            inputSchema = longTaskSchema(
+                "world" to strProp("可选：要优化的世界名（缺省为当前激活世界）"),
+                "preset" to strProp("可选：停留时间阈值预设：uninhabited(0) / 10s / 1m / 5m / 15m（默认 uninhabited）"),
+                "threshold_ticks" to intProp("可选：自定义 InhabitedTime 阈值 tick 数（20 tick = 1 秒），覆盖 preset"),
+                "dry_run" to boolProp("是否仅预演扫描（默认 true；设为 false 真正裁剪时必须同时传 confirm=true）"),
+                "confirm" to boolProp("当 dry_run=false 时必须为 true 才真正修改区块文件"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "list_snapshots",
+            description = "列出所有内部世界快照（home/snapshots/*.zip），含大小与创建时间。",
+            inputSchema = schema(),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "create_snapshot",
+            description = "为指定服务器的世界目录创建一份内部快照（zip 存到 home/snapshots/），返回的文件名可直接传给 list_snapshots / restore_snapshot / delete_snapshot。会按 maxSnapshots 清理最旧的快照。走后台任务。",
+            inputSchema = longTaskSchema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "restore_snapshot",
+            description = "用一份内部快照覆盖指定服务器的世界目录（运行中会先停服再还原）。必须显式传 confirm=true。走后台任务。",
+            inputSchema = longTaskSchema(
+                "snapshot" to strProp("快照文件名，见 list_snapshots"),
+                "confirm" to boolProp("必须为 true 才真正执行还原"),
+                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
+                required = listOf("snapshot", "confirm")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "delete_snapshot",
+            description = "删除一份内部快照文件。必须显式传 confirm=true，否则只返回提示。",
+            inputSchema = schema(
+                "snapshot" to strProp("快照文件名，见 list_snapshots"),
+                "confirm" to boolProp("必须为 true 才真正执行删除"),
+                required = listOf("snapshot", "confirm")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "backup_server",
+            description = "创建外部持久化备份到公共存储（/storage/emulated/0/世界与服务器的备份/），与 App 备份页同源：支持仅世界备份（kind=world）或整服备份（kind=server）。走后台任务。",
+            inputSchema = longTaskSchema(
+                "kind" to strProp("备份类型：world（仅世界，默认）或 server（完整服务器目录）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+
+        // ── BDS 专项 ────────────────────────────────────────────
+        McpToolDef(
+            name = "get_bds_status",
+            description = "查询官方 BDS（Bedrock Dedicated Server）专属运行环境状态（glibc 容器、内置 box64 版本、就绪/代次标记、错误信息），若目标服务器为 BDS 还会返回其版本号与可执行架构检测结果。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Bds
+        ),
+        McpToolDef(
+            name = "init_bds_environment",
+            description = "初始化或重新初始化官方 BDS 专属运行环境（准备 Ubuntu 22.04 glibc 容器 + 部署内置 box64 与 x86_64 运行库 + 校验）。耗时数分钟，走后台任务。",
+            inputSchema = longTaskSchema(),
+            category = McpToolCategory.Bds
+        ),
+        McpToolDef(
+            name = "list_bds_addons",
+            description = "扫描官方 BDS 服务器的行为包（behavior_packs）与资源包（resource_packs），返回各包 UUID、名称、版本、作用域、启用状态、问题诊断及未导入的 .mcpack/.mcaddon 压缩包。",
+            inputSchema = schema(
+                "server" to strProp("可选：BDS 服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Bds
+        ),
+        McpToolDef(
+            name = "toggle_bds_addon",
+            description = "在官方 BDS 服务器的当前世界注册表（world_behavior_packs.json / world_resource_packs.json）中启用或停用指定附加包。服务器运行中会被拒绝。",
+            inputSchema = schema(
+                "uuid" to strProp("附加包的 header.uuid（见 list_bds_addons）"),
+                "kind" to strProp("包类型：behavior 或 resource"),
+                "enabled" to boolProp("true 为启用，false 为停用"),
+                "server" to strProp("可选：BDS 服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("uuid", "kind", "enabled")
+            ),
+            category = McpToolCategory.Bds
+        ),
+        McpToolDef(
+            name = "list_bds_versions",
+            description = "查询官方 BDS 可安装版本清单（合并官方最新直链、远端 SHA-256 清单与内置历史清单），返回当前服务器版本与最新稳定/预览版。",
+            inputSchema = schema(
+                "channel" to strProp("可选：频道过滤：all（默认）/ stable / preview"),
+                "limit" to intProp("可选：最多返回版本数，1-100（默认 25）"),
+                "force_refresh" to boolProp("可选：是否跳过缓存强制刷新（默认 false）"),
+                "server" to strProp("可选：BDS 服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Bds
+        ),
+        McpToolDef(
+            name = "update_bds_core",
+            description = "安全更换官方 BDS 核心版本（升级/降级/重装）：自动先备份世界与配置，下载并校验包完整性，保留旧核心并在失败时回滚。服务器运行中会被拒绝，必须传 confirm=true。走后台任务。",
+            inputSchema = longTaskSchema(
+                "version" to strProp("目标 BDS 版本号（见 list_bds_versions，或传 latest_stable / latest_preview）"),
+                "confirm" to boolProp("必须为 true 才真正执行换版"),
+                "server" to strProp("可选：BDS 服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("version", "confirm")
+            ),
+            category = McpToolCategory.Bds
+        ),
+
+        // ── 运行环境与依赖 ──────────────────────────────────────
+        McpToolDef(
+            name = "get_runtime_info",
+            description = "运行环境总览：原生运行时是否就绪、三套 Java 来源（Termux / Fcl / Proot）各版本的安装与可用性诊断、PRoot 发行版容器状态（Focal/Jammy）、BDS 环境状态、已装 PHP、依赖步骤状态、关键原生命令、下载源与空间信息。",
+            inputSchema = schema(),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "select_java",
+            description = "直接切换默认 Java 运行时（支持已安装的 Termux / Fcl / Proot 各版本），无需通过界面逐项点击。",
+            inputSchema = schema(
+                "version" to strProp("Java 版本：8 / 11 / 17 / 21 / 25（也接受 Java25 写法）"),
+                "vendor" to strProp("可选：Termux / Fcl / Proot（缺省 Termux）"),
+                "distro" to strProp("可选：当 vendor=Proot 时指定发行版 Focal / Jammy"),
+                required = listOf("version")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "install_java",
+            description = "安装指定的 Java 运行时并在成功后自动切换为默认 Java。支持三套来源：vendor=Termux（11/17/21/25，纯 Kotlin APT + liblaunch.so，含完整 JDK 支持 javac/jar/javap）、vendor=Fcl（17/21/25，原生 JRE 自带 IPv6）、vendor=Proot（Ubuntu 容器 glibc JDK，Focal 提供 8/11/17，Jammy 提供 11/17/21）。首次安装耗时几分钟，走后台任务。",
+            inputSchema = longTaskSchema(
+                "version" to strProp("Java 版本：8 / 11 / 17 / 21 / 25（也接受 Java17 写法；注意 Java 8 仅由 vendor=Proot, distro=Focal 提供）"),
+                "vendor" to strProp("可选：Termux / Fcl / Proot（缺省 Termux）"),
+                "distro" to strProp("可选：当 vendor=Proot 时指定发行版 Focal / Jammy（缺省使用配置中的 prootDistro）"),
+                required = listOf("version")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "remove_java",
+            description = "卸载指定来源、指定版本的 Java 运行时（PRoot 来源可指定 distro 精确卸载容器内单个 JDK）。服务器运行中会被拒绝。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "version" to strProp("Java 版本：8 / 11 / 17 / 21 / 25"),
+                "vendor" to strProp("可选：Termux / Fcl / Proot（缺省 Termux）"),
+                "distro" to strProp("可选：vendor=Proot 时的发行版 Focal / Jammy"),
+                "confirm" to boolProp("必须为 true 才真正执行卸载"),
+                required = listOf("version", "confirm")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "reinstall_java",
+            description = "重装修复指定 Java 运行时（支持 Termux / Fcl / Proot 三个来源）。耗时较长，走后台任务。",
+            inputSchema = longTaskSchema(
+                "version" to strProp("可选：Java 版本；缺省用当前所选版本"),
+                "vendor" to strProp("可选：Termux / Fcl / Proot；缺省用当前所选来源"),
+                "distro" to strProp("可选：vendor=Proot 时的发行版 Focal / Jammy；缺省用当前所选发行版")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "delete_proot_container",
+            description = "删除整个 PRoot Ubuntu 发行版容器（Focal 或 Jammy）以释放空间。服务器运行中会被拒绝。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "distro" to strProp("PRoot 发行版：Focal（Ubuntu 20.04）或 Jammy（Ubuntu 22.04）"),
+                "confirm" to boolProp("必须为 true 才真正删除整个容器"),
+                required = listOf("distro", "confirm")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "install_php",
+            description = "安装 PHP 运行时（PocketMine-MP 服务端用，基于 libphploader.so）。走后台任务，用 get_job 轮询。",
+            inputSchema = longTaskSchema(
+                "version" to strProp("可选：PHP 版本，当前只有 Php82")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "remove_php",
+            description = "卸载 PHP 运行时。服务器运行中会被拒绝。",
+            inputSchema = schema(
+                "version" to strProp("可选：PHP 版本，当前只有 Php82")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "install_dependencies",
+            description = "一键安装运行依赖（通过纯 Kotlin APT 安装 Forge/NeoForge 所需字体运行库并校验内置 PRoot）。服务器运行中会被拒绝。走后台任务。",
+            inputSchema = longTaskSchema(),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "remove_dependencies",
+            description = "清除已安装的字体运行库与原生 APT 记录，用于重装或故障恢复测试。服务器运行中会被拒绝。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "confirm" to boolProp("必须为 true 才真正执行清除"),
+                required = listOf("confirm")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "install_apt_package",
+            description = "安装 APT 软件包：container=proot（默认）在 Ubuntu PRoot 容器内运行 apt-get install（可真实运行命令行工具）；container=native 通过纯 Kotlin APT 将 Termux 包解包到原生运行时目录（仅推荐用于共享库/字体，Android 14+ W^X 下不可直接执行宿主解包的 ELF）。走后台任务。",
+            inputSchema = longTaskSchema(
+                "packages" to strProp("要安装的包名，数组或逗号分隔字符串，例如 [\"curl\",\"unzip\"]"),
+                "container" to strProp("可选：proot（默认，Ubuntu 容器内真实安装）或 native（纯 Kotlin APT 到 native-runtime）"),
+                "distro" to strProp("可选：container=proot 时指定 Focal / Jammy（缺省使用配置所选）"),
+                required = listOf("packages")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "repair_runtime",
+            description = "修复运行环境。target 取值：auto（自动修复当前所选 Java 与字体）、refresh（刷新原生 Shell rc 与字体配置）、jvm（校验并修复当前 JDK 与证书库）、truststore（深度检查并重建 Java cacerts 根证书库）、fonts（修复字体配置与字体包）、bootstrap（重建 native-runtime 目录骨架）。走后台任务。",
+            inputSchema = longTaskSchema(
+                "target" to strProp("修复目标：auto（默认）/ refresh / jvm / truststore / fonts / bootstrap")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "check_command",
+            description = "检查某个命令（如 java、proot、php、sh、frpc）在原生运行环境中是否可用；不可用时返回详细环境诊断。",
+            inputSchema = schema(
+                "command" to strProp("命令名，例如 java、proot、php、frpc"),
+                required = listOf("command")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "set_download_mirror",
+            description = "切换 GitHub/核心/运行环境的下载源。切换后下一次下载生效。",
+            inputSchema = schema(
+                "mirror" to strProp("镜像枚举名：Auto / GhProxy / GhproxyNet / Nxnow / GhProxyEu / Blfrp / Ghfast / GitHub"),
+                required = listOf("mirror")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+        McpToolDef(
+            name = "set_apt_mirror",
+            description = "切换纯 Kotlin APT 软件源（JDK/字体依赖包下载源），若独立 Termux 环境已安装也会同步重写其 sources.list。",
+            inputSchema = schema(
+                "mirror" to strProp("镜像枚举名：Tuna / Huawei / Ustc / Aliyun / Nju / Hust / Bfsu / Zju"),
+                required = listOf("mirror")
+            ),
+            category = McpToolCategory.Runtime
+        ),
+
+        // ── 日志与诊断 ──────────────────────────────────────────
+        McpToolDef(
+            name = "run_diagnostics",
+            description = "执行完整非破坏性健康体检（与 App「环境诊断」页同源）：检查原生运行时、所选 Java、PRoot 容器、必需命令、字体、BDS 环境、当前服务器入口文件、存储空间、端口连通性与最新崩溃报告。",
+            inputSchema = schema(
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "get_crash_insight",
+            description = "获取结构化崩溃分析报告（与 App 崩溃弹窗「分析」页同源）：根因、置信度、证据行号、可执行修复步骤、知识来源与相似历史案例。crash_id 缺省取最新一份报告。",
+            inputSchema = schema(
+                "crash_id" to strProp("可选：崩溃报告 id 或文件名（如 crash_20260101_101500），缺省为最新一份")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "list_crash_reports",
+            description = "列出应用侧崩溃/安装失败报告（home/crash-logs/）以及目标服务器的 MC 原生崩溃报告（crash-reports/）。",
+            inputSchema = schema(
+                "server" to strProp("可选：用于扫描原生 crash-reports/ 的服务器；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "read_crash_report",
+            description = "读取指定崩溃报告或安装失败现场日志的完整文本内容。",
+            inputSchema = schema(
+                "file_name" to strProp("报告文件名（来自 list_crash_reports）"),
+                "source" to strProp("可选：报告来源 app（默认，home/crash-logs/）或 native（服务器 crash-reports/）"),
+                "max_bytes" to intProp("可选：最大返回字节数，1024-524288（默认 262144）"),
+                "server" to strProp("可选：当 source=native 时指定服务器；缺省为当前活动服务器"),
+                required = listOf("file_name")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "get_app_log",
+            description = "读取应用自身的运行日志（Bootstrap、安装、Java/PHP、修复流程的输出都在这里）。",
+            inputSchema = schema(
+                "lines" to intProp("返回末尾行数，1-2000（默认 200）")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "clear_app_log",
+            description = "清空应用日志。开始一轮测试前调用，可以让之后的日志只包含本次操作。",
+            inputSchema = schema(),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "get_last_run_log",
+            description = "读取上一次服务端启动的完整会话日志（服务端进程的原始输出，含堆栈），重启后仍可读。",
+            inputSchema = schema(
+                "max_bytes" to intProp("最多返回字节数，1024-4194304（默认 262144）")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "get_device_info",
+            description = "设备与进程信息：Android 版本、ABI、CPU 核数、设备内存、应用数据分区剩余空间、堆上限与内存页大小。",
+            inputSchema = schema(),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "check_port",
+            description = "检查某个端口是否可连通（支持 TCP 握手与 Bedrock UDP RakNet Ping 探测）。",
+            inputSchema = schema(
+                "port" to intProp("端口号，1-65535"),
+                "host" to strProp("可选：主机地址（默认 127.0.0.1；可填局域网 IP）"),
+                "protocol" to strProp("可选：tcp（默认）或 udp（用于基岩版 RakNet Ping 探测）"),
+                "timeout_ms" to intProp("连接超时毫秒数，200-10000（默认 1500）"),
+                required = listOf("port")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+        McpToolDef(
+            name = "http_probe",
+            description = "从本机发起一次 HTTP/HTTPS 请求并返回状态码、响应头与前 4KB 响应体。支持 GET/HEAD/POST/PUT/DELETE/OPTIONS，明文 http:// 走裸 socket 绕开 Android 明文策略限制。",
+            inputSchema = schema(
+                "url" to strProp("完整的 http/https URL"),
+                "method" to strProp("可选：请求方法，默认 GET"),
+                "body" to strProp("可选：请求体（PUT/POST 时以 JSON 发送）"),
+                "timeout_ms" to intProp("超时毫秒数，500-60000（默认 10000）"),
+                required = listOf("url")
+            ),
+            category = McpToolCategory.Diagnostics
+        ),
+
+        // ── 网络与自动化 ────────────────────────────────────────
+        McpToolDef(
+            name = "get_tunnel_status",
+            description = "查询所有内网穿透通道状态（FRP 多配置实例、Playit.gg、STUN 直连、EasyTier 虚拟局域网），包括公网地址、连接数、流量统计与已配置 FRP 方案摘要（不含敏感令牌）。",
+            inputSchema = schema(),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "control_tunnel",
+            description = "启动或停止指定内网穿透通道（frp / playit / stun / easytier / all）。启动 frp 时可指定 profile_id（缺省使用当前激活配置）；会自动刷新并对齐真实游戏端口。",
+            inputSchema = schema(
+                "action" to strProp("操作：start 或 stop"),
+                "lane" to strProp("通道：frp / playit / stun / easytier / all（stop 支持 all）"),
+                "profile_id" to strProp("可选：当 lane=frp 时指定 FRP 配置 id（见 get_tunnel_status）"),
+                required = listOf("action", "lane")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "list_automation_tasks",
+            description = "列出应用中已配置的自动化任务（定时或事件触发），包括启用状态、动作类型、触发条件、下次运行时间、上次执行结果与运行次数。",
+            inputSchema = schema(),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "run_automation_task",
+            description = "立即手动执行一条自动化任务（与自动化页「立即执行」同源，会校验前置条件并记录执行历史）。走后台任务。",
+            inputSchema = longTaskSchema(
+                "task_id" to strProp("自动化任务 ID（见 list_automation_tasks）"),
+                required = listOf("task_id")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "toggle_automation_task",
+            description = "启用或停用一条自动化任务，并立即持久化且重排系统闹钟。",
+            inputSchema = schema(
+                "task_id" to strProp("自动化任务 ID（见 list_automation_tasks）"),
+                "enabled" to boolProp("true 为启用，false 为停用"),
+                required = listOf("task_id", "enabled")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "create_automation_task",
+            description = "创建一条新的自动化任务（定时或事件驱动），自动计算下次执行时间、持久化并注册系统闹钟。",
+            inputSchema = schema(
+                "name" to strProp("任务名称"),
+                "type" to strProp("动作类型：StartServer / StopServer / RestartServer / WorldBackup / FullBackup / BroadcastMessage / CustomCommand / SaveWorld / OptimizeChunks / CleanLogs / StartTunnel / StopTunnel / SendNotification"),
+                "trigger_type" to strProp("可选：触发方式：Schedule（默认）/ OnServerReady / OnServerStopped / OnServerCrash / OnPlayerJoin / OnServerEmpty / OnLowTps"),
+                "frequency" to strProp("可选：定时频率（trigger_type=Schedule 时）：Interval（默认）/ EveryXDays / WeeklyDays / CustomCron / Once"),
+                "interval_minutes" to intProp("可选：间隔分钟数（frequency=Interval，默认 360）"),
+                "hour" to intProp("可选：执行小时 0-23（默认 4）"),
+                "minute" to intProp("可选：执行分钟 0-59（默认 0）"),
+                "day_interval" to intProp("可选：每 N 天（frequency=EveryXDays，默认 1）"),
+                "days_of_week" to strProp("可选：周几列表，逗号分隔 1-7（1=周日..7=周六，frequency=WeeklyDays 时）"),
+                "cron" to strProp("可选：5 段式 Cron 表达式（frequency=CustomCron 时）"),
+                "command" to strProp("可选：广播文本、控制台命令或通知内容"),
+                "retention_count" to intProp("可选：备份保留份数（0=全部保留，默认 5）"),
+                "server_condition" to strProp("可选：前置条件：Any（默认）/ OnlyWhenRunning / OnlyWhenStopped / OnlyWhenPlayersOnline / OnlyWhenNoPlayers"),
+                "enabled" to boolProp("可选：创建后是否立即启用（默认 true）"),
+                required = listOf("name", "type")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "update_automation_task",
+            description = "修改一条已有自动化任务的名称、动作、触发频率、命令或条件，立即持久化并重排系统闹钟。",
+            inputSchema = schema(
+                "task_id" to strProp("自动化任务 ID（见 list_automation_tasks）"),
+                "name" to strProp("可选：新名称"),
+                "type" to strProp("可选：新动作类型"),
+                "trigger_type" to strProp("可选：新触发方式"),
+                "frequency" to strProp("可选：新定时频率"),
+                "interval_minutes" to intProp("可选：间隔分钟数"),
+                "hour" to intProp("可选：执行小时 0-23"),
+                "minute" to intProp("可选：执行分钟 0-59"),
+                "day_interval" to intProp("可选：每 N 天"),
+                "days_of_week" to strProp("可选：周几列表（逗号分隔 1-7）"),
+                "cron" to strProp("可选：5 段式 Cron 表达式"),
+                "command" to strProp("可选：广播文本/自定义命令/通知正文"),
+                "retention_count" to intProp("可选：备份保留份数"),
+                "server_condition" to strProp("可选：前置条件"),
+                "enabled" to boolProp("可选：是否启用"),
+                required = listOf("task_id")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "delete_automation_task",
+            description = "删除一条自动化任务并重排系统闹钟。必须显式传 confirm=true。",
+            inputSchema = schema(
+                "task_id" to strProp("自动化任务 ID（见 list_automation_tasks）"),
+                "confirm" to boolProp("必须为 true 才真正执行删除"),
+                required = listOf("task_id", "confirm")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "get_ftp_status",
+            description = "查询应用内置 FTP 文件服务的运行状态、端口、读写权限、匿名开关与当前保存的用户名（不含密码）。",
+            inputSchema = schema(),
+            category = McpToolCategory.NetworkAutomation
+        ),
+        McpToolDef(
+            name = "control_ftp",
+            description = "启动或停止应用内置 FTP 文件服务（根目录为统一服务器根目录）。启动时可选覆盖端口、可写开关、匿名模式与账密。",
+            inputSchema = schema(
+                "action" to strProp("操作：start 或 stop"),
+                "port" to intProp("可选：监听端口 1024-65535（默认读取当前保存配置，缺省 2121）"),
+                "writable" to boolProp("可选：是否允许客户端上传/修改/删除（默认读取当前配置）"),
+                "anonymous" to boolProp("可选：是否启用匿名登录（默认读取当前配置，通常为 false）"),
+                "username" to strProp("可选：非匿名模式下的用户名"),
+                "password" to strProp("可选：非匿名模式下的密码"),
+                "ipv6" to boolProp("可选：是否监听 IPv6 双栈（默认 true）"),
+                required = listOf("action")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
+
+        // ── 应用配置与任务 ──────────────────────────────────────
+        McpToolDef(
+            name = "get_config",
+            description = "读取应用配置（端口镜像、堆内存、自动重启、所选运行时/发行版、备份策略、下载源、待机唤醒等）。注意：出于安全，MCP 令牌与开关不在此暴露。",
+            inputSchema = schema(),
+            category = McpToolCategory.ConfigJobs
+        ),
+        McpToolDef(
+            name = "set_config",
+            description = "修改一项应用配置并立即持久化。可写键：localPort, maxHeapMb, autoRestartOnCrash, selectedJavaVendor, selectedJavaVersion, prootDistro, selectedPhpVersion, runtimeKind, jvmFlavor, autoBackupIntervalMin, autoBackupType, maxSnapshots, stopAutoBackup, standbyAutoWakeEnabled, downloadMirror, aptMirror, keepWifiLock, keepCpuWakelock, keepScreenOnWhileRunning, keepStatusOverlay, skipStartupProgress, advancedCustomCommandEnabled, advancedCustomCommand。",
+            inputSchema = schema(
+                "key" to strProp("配置键名"),
+                "value" to strProp("新值（统一用字符串或对应标量传，布尔支持 true/false）"),
+                required = listOf("key", "value")
+            ),
+            category = McpToolCategory.ConfigJobs
+        ),
+        McpToolDef(
+            name = "list_core_versions",
+            description = "查询某个服务端核心可用的版本列表（实时向上游 API 拉取）。用 create_server 之前先用它确认版本号写法。",
+            inputSchema = schema(
+                "core" to strProp("核心类型：Paper / Purpur / Leaves / Leaf / Spigot / CraftBukkit / Fabric / Forge / NeoForge / Quilt / Vanilla / Velocity / BungeeCord / PowerNukkitX / PocketMine / Allay / Bds"),
+                "limit" to intProp("最多返回多少个版本（默认 60，上限 400）"),
+                required = listOf("core")
+            ),
+            category = McpToolCategory.ConfigJobs
+        ),
+        McpToolDef(
+            name = "wait_for_server",
+            description = "阻塞轮询直到服务器状态满足条件，然后返回。condition 取值：ready（已启动完成）/ running（进程在跑）/ stopped（已停止）/ failed（启动失败）/ phase:<阶段名>。等待 ready/running 时若服务器崩溃或异常退出会自动快速失败并附带最后 25 行日志。命中 ready/running 后默认静默 2000ms 避开控制台 NPE 窗口。",
+            inputSchema = schema(
+                "condition" to strProp("等待条件，默认 ready"),
+                "timeout_sec" to intProp("超时秒数，1-1800（默认 180）"),
+                "poll_ms" to intProp("轮询间隔毫秒，200-10000（默认 1000）"),
+                "settle_ms" to intProp("命中 ready/running 后的静默期毫秒，0-15000（默认 2000；0 = 不等）")
+            ),
+            category = McpToolCategory.ConfigJobs
+        ),
+        McpToolDef(
+            name = "wait_for_log",
+            description = "阻塞轮询服务端日志直到出现匹配正则的行，返回匹配到的行。",
+            inputSchema = schema(
+                "pattern" to strProp("正则表达式，例如 'Done \\\\(.*\\\\)! For help'"),
+                "timeout_sec" to intProp("超时秒数，1-1800（默认 120）"),
+                "ignore_case" to boolProp("是否忽略大小写（默认 false）"),
+                "poll_ms" to intProp("轮询间隔毫秒，200-10000（默认 1000）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("pattern")
+            ),
+            category = McpToolCategory.ConfigJobs
+        ),
         McpToolDef(
             name = "get_job",
-            description = "查询一个后台任务的进度：状态（running/succeeded/failed）、耗时、日志尾部。" +
-                "安装 Java/PHP、装依赖、下载核心、还原快照等长任务都会返回 job id，用它轮询。",
+            description = "查询一个后台任务的进度：状态（running/succeeded/failed）、耗时、日志尾部。",
             inputSchema = schema(
                 "job_id" to strProp("任务 id，形如 job-3"),
                 "lines" to intProp("返回日志末尾行数，0-500（默认 200）"),
                 required = listOf("job_id")
-            )
+            ),
+            category = McpToolCategory.ConfigJobs
         ),
         McpToolDef(
             name = "list_jobs",
-            description = "列出最近的后台任务（最新的在前），用于确认没有任务还在跑。",
-            inputSchema = schema()
+            description = "列出最近的后台任务（最新的在前），用于确认任务进度或是否有任务还在跑。",
+            inputSchema = schema(),
+            category = McpToolCategory.ConfigJobs
         )
     )
 
@@ -568,14 +988,6 @@ object McpToolCatalog {
             }
         }
 
-    /**
-     * 长任务的统一入参：在业务参数之外追加 wait / timeout_sec 两个可选字段。
-     *
-     * 为什么不用「同步执行 + 超时」：安装 Java、拉核心、apt 装依赖动辄几分钟，
-     * 在 HTTP 请求里同步等必然先撞上客户端超时，调用方只会看到连接中断、
-     * 分不清是任务失败还是还没跑完。所以默认立即返回 job id，
-     * 想省一次往返的调用方可以传 wait=true。
-     */
     private fun longTaskSchema(
         vararg properties: Pair<String, JsonObject>,
         required: List<String> = emptyList()
@@ -600,5 +1012,31 @@ object McpToolCatalog {
         put("type", "boolean")
         put("description", description)
     }
-}
 
+    private fun objProp(description: String): JsonObject = buildJsonObject {
+        put("type", "object")
+        put("description", description)
+    }
+
+    private fun strArrayProp(description: String): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("items", buildJsonObject { put("type", "string") })
+        put("description", description)
+    }
+
+    private fun editsArrayProp(description: String): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("items", buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                put("old_text", strProp("要匹配的精确原文本"))
+                put("new_text", strProp("替换后的新文本"))
+            })
+            put("required", buildJsonArray {
+                add(JsonPrimitive("old_text"))
+                add(JsonPrimitive("new_text"))
+            })
+        })
+        put("description", description)
+    }
+}
