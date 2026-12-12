@@ -9,11 +9,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CleaningServices
@@ -123,8 +127,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -168,6 +174,7 @@ import com.mineserve.mobile.ui.StatusDotPill
 import com.mineserve.mobile.ui.TonalSurfaceCard
 import com.mineserve.mobile.ui.components.AppDialog
 import com.mineserve.mobile.ui.pageSurface
+import com.mineserve.mobile.ui.theme.Amber
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
 import com.mineserve.mobile.ui.theme.DarkTerminalPalette
@@ -175,14 +182,18 @@ import com.mineserve.mobile.ui.theme.FieldBg
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Line
+import com.mineserve.mobile.ui.theme.LocalGlassEnabled
+import com.mineserve.mobile.ui.theme.LocalSkin
 import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.frostedGlass
 import com.mineserve.mobile.ui.theme.pressScale
 import com.mineserve.mobile.ui.theme.rememberTickHaptic
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -374,11 +385,36 @@ fun AiAgentScreen(
         val density = LocalDensity.current
         var topOverlayHeightDp by remember { mutableStateOf(96.dp) }
         var bottomOverlayHeightDp by remember { mutableStateOf(96.dp) }
+        val glassEnabled = LocalGlassEnabled.current
+        val skin = LocalSkin.current
+        val hasBackdrop = skin.assets.background != null
         val surfaceBase = MaterialTheme.colorScheme.surface
-        fun pillBg(accent: Color? = null, alpha: Float = 0.88f): Color {
+        val pageBg = MaterialTheme.colorScheme.background
+
+        fun pillBg(accent: Color? = null, alpha: Float = if (glassEnabled) 0.72f else 0.96f): Color {
             val base = surfaceBase.copy(alpha = alpha)
-            return if (accent != null) accent.copy(alpha = 0.10f).compositeOver(base) else base
+            return if (accent != null) accent.copy(alpha = 0.11f).compositeOver(base) else base
         }
+
+        @Composable
+        fun Modifier.floatingChrome(
+            shape: Shape,
+            accent: Color? = null,
+            alpha: Float = if (glassEnabled) 0.72f else 0.96f
+        ): Modifier {
+            return if (glassEnabled) {
+                this.frostedGlass(
+                    shape = shape,
+                    enabled = true,
+                    tint = pillBg(accent, alpha = alpha),
+                    withRim = false
+                )
+            } else {
+                this
+            }
+        }
+
+        val needsSetup = !compStatus.installed || activeProfile == null
 
         Box(
             modifier = Modifier
@@ -389,17 +425,18 @@ fun AiAgentScreen(
             // ── 对话内容区 / 空会话欢迎页（全屏滚动，自然穿梭于透明悬浮顶底栏之后） ──
             if (messages.isEmpty()) {
                 val quickPrompts = toolPack.quickPrompts.ifEmpty { FALLBACK_QUICK_PROMPTS }
+                val quickPromptRows = remember(quickPrompts) { quickPrompts.chunked(2) }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = McSpacing.Page,
                         end = McSpacing.Page,
-                        top = topOverlayHeightDp + 6.dp,
-                        bottom = bottomOverlayHeightDp + 10.dp
+                        top = topOverlayHeightDp + McSpacing.CardGap,
+                        bottom = bottomOverlayHeightDp + 12.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (!compStatus.installed || activeProfile == null) {
+                    if (needsSetup) {
                         item(key = "setup_guidance") {
                             SetupGuidanceCard(
                                 installed = compStatus.installed,
@@ -421,75 +458,59 @@ fun AiAgentScreen(
                             onlinePlayers = serverState.onlinePlayers,
                             maxPlayers = serverState.maxPlayers,
                             runtimeReady = compStatus.installed,
+                            activeModelLabel = activeProfile?.let { it.model.ifBlank { it.name } },
                             onOpenSettings = { showSettings = true }
                         )
                     }
                     item(key = "quick_header") {
-                        Text(
-                            text = "快捷自主运维任务",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Muted,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    items(quickPrompts, key = { it.id }) { qp ->
-                        McSurfaceCard(
-                            onClick = {
-                                tickHaptic()
-                                if (!compStatus.installed || activeProfile == null) {
-                                    showSettings = true
-                                } else {
-                                    manager.sendUserMessage(qp.prompt)
-                                }
-                            },
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .pressScale(pressedScale = 0.985f),
-                            shape = McShape.Row
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, Line.copy(alpha = 0.30f), McShape.Row)
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val qpAccent = when (qp.id) {
-                                    "crash" -> Coral
-                                    "network" -> Mint
-                                    else -> Indigo
-                                }
-                                Box(
+                            Text(
+                                text = "快捷自主运维",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Muted
+                            )
+                            Text(
+                                text = "点击即刻执行",
+                                fontSize = 11.sp,
+                                color = Muted.copy(alpha = 0.78f)
+                            )
+                        }
+                    }
+                    items(
+                        items = quickPromptRows,
+                        key = { row -> row.joinToString("_") { it.id } }
+                    ) { rowPrompts ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(McSpacing.Row)
+                        ) {
+                            rowPrompts.forEach { qp ->
+                                QuickPromptTile(
+                                    qp = qp,
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(qpAccent.copy(alpha = 0.12f))
-                                        .border(1.dp, qpAccent.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    when (qp.id) {
-                                        "health" -> Icon(Icons.Outlined.HealthAndSafety, null, tint = qpAccent, modifier = Modifier.size(18.dp))
-                                        "crash" -> Icon(Icons.Outlined.BugReport, null, tint = qpAccent, modifier = Modifier.size(18.dp))
-                                        "network" -> Icon(Icons.Outlined.Language, null, tint = qpAccent, modifier = Modifier.size(18.dp))
-                                        "perf" -> Icon(Icons.Outlined.Speed, null, tint = qpAccent, modifier = Modifier.size(18.dp))
-                                        else -> Icon(painterResource(R.drawable.ic_minexa_ai_glyph), null, tint = qpAccent, modifier = Modifier.size(18.dp))
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    onClick = {
+                                        tickHaptic()
+                                        if (needsSetup) {
+                                            showSettings = true
+                                        } else {
+                                            manager.sendUserMessage(qp.prompt)
+                                        }
                                     }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(qp.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                    if (qp.subtitle.isNotBlank()) {
-                                        Text(qp.subtitle, fontSize = 12.sp, color = Muted, maxLines = 2)
-                                    }
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Icon(
-                                    Icons.Outlined.ChevronRight,
-                                    contentDescription = null,
-                                    tint = Muted,
-                                    modifier = Modifier.size(16.dp)
                                 )
+                            }
+                            if (rowPrompts.size == 1) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -501,12 +522,12 @@ fun AiAgentScreen(
                     contentPadding = PaddingValues(
                         start = McSpacing.Page,
                         end = McSpacing.Page,
-                        top = topOverlayHeightDp + 6.dp,
-                        bottom = bottomOverlayHeightDp + 10.dp
+                        top = topOverlayHeightDp + McSpacing.CardGap,
+                        bottom = bottomOverlayHeightDp + 12.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (!compStatus.installed || activeProfile == null) {
+                    if (needsSetup) {
                         item(key = "setup_guidance_active") {
                             SetupGuidanceCard(
                                 installed = compStatus.installed,
@@ -553,14 +574,14 @@ fun AiAgentScreen(
                     }
                 }
 
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = listState.canScrollForward && messages.isNotEmpty(),
                     enter = fadeIn() + scaleIn(initialScale = 0.9f),
                     exit = fadeOut() + scaleOut(targetScale = 0.9f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 8.dp)
-                        .zIndex(1f)
+                        .padding(end = McSpacing.Page, bottom = bottomOverlayHeightDp + 8.dp)
+                        .zIndex(1.5f)
                 ) {
                     Surface(
                         onClick = {
@@ -568,9 +589,10 @@ fun AiAgentScreen(
                             uiScope.launch { listState.animateScrollToItem(messages.size) }
                         },
                         shape = CircleShape,
-                        color = pillBg(alpha = 0.94f),
-                        shadowElevation = 4.dp,
-                        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.28f))
+                        color = if (glassEnabled) Color.Transparent else pillBg(alpha = 0.96f),
+                        shadowElevation = if (glassEnabled) 0.dp else 4.dp,
+                        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.30f)),
+                        modifier = Modifier.floatingChrome(CircleShape, alpha = 0.85f)
                     ) {
                         Row(
                             modifier = Modifier
@@ -585,13 +607,49 @@ fun AiAgentScreen(
                                 tint = Indigo,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text("最新消息", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Indigo)
+                            Text("回到底部", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Indigo)
                         }
                     }
                 }
             }
 
-            // ── 全透明悬浮顶栏：标题胶囊 + 操作胶囊 + 遥测胶囊 + 运行状态条 ──
+            // ── 边缘渐隐过渡层（无壁纸时柔化滚动消息与悬浮栏之间的边界） ──
+            if (!hasBackdrop) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topOverlayHeightDp + 12.dp)
+                        .zIndex(1f)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    pageBg.copy(alpha = 0.92f),
+                                    pageBg.copy(alpha = 0.62f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(bottomOverlayHeightDp + 18.dp)
+                        .zIndex(1f)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    pageBg.copy(alpha = 0.72f),
+                                    pageBg.copy(alpha = 0.95f)
+                                )
+                            )
+                        )
+                )
+            }
+
+            // ── 悬浮顶栏：标题胶囊 + 操作胶囊 + 遥测胶囊 + 运行状态条 ──
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -611,25 +669,42 @@ fun AiAgentScreen(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = pillBg(alpha = 0.88f),
-                        shadowElevation = 4.dp,
-                        border = BorderStroke(1.dp, Line.copy(alpha = 0.55f)),
+                        color = if (glassEnabled) Color.Transparent else pillBg(),
+                        shadowElevation = if (glassEnabled) 0.dp else 4.dp,
+                        border = BorderStroke(1.dp, Line.copy(alpha = 0.65f)),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .widthIn(max = 172.dp)
+                            .height(40.dp)
+                            .widthIn(max = 176.dp)
+                            .floatingChrome(CircleShape)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 13.dp),
-                            contentAlignment = Alignment.CenterStart
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_minexa_ai_glyph),
+                                contentDescription = null,
+                                tint = Indigo,
+                                modifier = Modifier.size(15.dp)
+                            )
                             Text(
                                 text = stringResource(R.string.ai_agent_title),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (execState.pendingApprovalCallId != null || isBusy) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (execState.pendingApprovalCallId != null) Coral else Mint)
+                                )
+                            }
                         }
                     }
 
@@ -637,77 +712,112 @@ fun AiAgentScreen(
 
                     Surface(
                         shape = CircleShape,
-                        color = pillBg(alpha = 0.88f),
-                        shadowElevation = 4.dp,
-                        border = BorderStroke(1.dp, Line.copy(alpha = 0.55f))
+                        color = if (glassEnabled) Color.Transparent else pillBg(),
+                        shadowElevation = if (glassEnabled) 0.dp else 4.dp,
+                        border = BorderStroke(1.dp, Line.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .floatingChrome(CircleShape)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = { showSessions = true },
-                                modifier = Modifier.size(38.dp)
+                                onClick = {
+                                    tickHaptic()
+                                    showSessions = true
+                                },
+                                modifier = Modifier.size(McIcon.TouchCompact)
                             ) {
                                 Icon(Icons.Outlined.History, "会话列表", tint = Indigo, modifier = Modifier.size(19.dp))
                             }
                             IconButton(
-                                onClick = { manager.createSession() },
+                                onClick = {
+                                    tickHaptic()
+                                    manager.createSession()
+                                },
                                 enabled = !isBusy,
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(McIcon.TouchCompact)
                             ) {
-                                Icon(Icons.Outlined.Add, "新对话", tint = Indigo, modifier = Modifier.size(19.dp))
+                                Icon(
+                                    Icons.Outlined.Add,
+                                    "新对话",
+                                    tint = if (isBusy) Muted.copy(alpha = 0.45f) else Indigo,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                             IconButton(
-                                onClick = { showAudit = true },
-                                modifier = Modifier.size(38.dp)
+                                onClick = {
+                                    tickHaptic()
+                                    showAudit = true
+                                },
+                                modifier = Modifier.size(McIcon.TouchCompact)
                             ) {
                                 Icon(Icons.AutoMirrored.Outlined.ReceiptLong, "操作日志", tint = Indigo, modifier = Modifier.size(19.dp))
                             }
-                            IconButton(
-                                onClick = { showSettings = true },
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(Icons.Outlined.Tune, "AI 配置", tint = Indigo, modifier = Modifier.size(19.dp))
+                            Box(contentAlignment = Alignment.Center) {
+                                IconButton(
+                                    onClick = {
+                                        tickHaptic()
+                                        showSettings = true
+                                    },
+                                    modifier = Modifier.size(McIcon.TouchCompact)
+                                ) {
+                                    Icon(Icons.Outlined.Tune, "AI 配置", tint = Indigo, modifier = Modifier.size(19.dp))
+                                }
+                                if (needsSetup) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 6.dp, end = 6.dp)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Coral)
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // 遥测胶囊行（完全透明背景，独立悬浮胶囊）
+                // 遥测胶囊行（模型 / 安全挡位 / 上下文预算）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = McSpacing.Page, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = McSpacing.Page, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(McSpacing.CardGap),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = pillBg(Indigo),
-                        shadowElevation = 3.dp,
+                        color = if (glassEnabled) Color.Transparent else pillBg(Indigo),
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                         border = BorderStroke(1.dp, Indigo.copy(alpha = 0.28f)),
-                        modifier = Modifier.widthIn(max = 180.dp),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .widthIn(max = 188.dp)
+                            .floatingChrome(CircleShape, Indigo),
                         onClick = {
                             tickHaptic()
                             if (profiles.isEmpty()) showSettings = true else showModelSwitcher = true
                         }
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_minexa_ai_glyph),
                                 contentDescription = null,
                                 tint = Indigo,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = activeProfile?.model?.ifBlank { activeProfile.name } ?: "配置模型",
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Indigo,
                                 maxLines = 1,
@@ -736,18 +846,21 @@ fun AiAgentScreen(
                         }
                         Surface(
                             shape = CircleShape,
-                            color = pillBg(safetyAccent),
-                            shadowElevation = 3.dp,
+                            color = if (glassEnabled) Color.Transparent else pillBg(safetyAccent),
+                            shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                             border = BorderStroke(1.dp, safetyAccent.copy(alpha = 0.34f)),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .floatingChrome(CircleShape, safetyAccent),
                             onClick = {
                                 tickHaptic()
                                 showSafetyMenu = true
                             }
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     imageVector = if (settings.permissionMode == AiPermissionMode.Strict) {
@@ -757,11 +870,11 @@ fun AiAgentScreen(
                                     },
                                     contentDescription = "安全挡位",
                                     tint = safetyAccent,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Text(
                                     text = safetyLabel,
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = safetyAccent,
                                     maxLines = 1
@@ -770,7 +883,7 @@ fun AiAgentScreen(
                                     Icons.Outlined.ArrowDropDown,
                                     contentDescription = null,
                                     tint = safetyAccent,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -813,9 +926,12 @@ fun AiAgentScreen(
                     val ctxAccent = contextUsageColor(approxContextPct)
                     Surface(
                         shape = CircleShape,
-                        color = pillBg(ctxAccent),
-                        shadowElevation = 3.dp,
+                        color = if (glassEnabled) Color.Transparent else pillBg(ctxAccent),
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                         border = BorderStroke(1.dp, ctxAccent.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .floatingChrome(CircleShape, ctxAccent),
                         onClick = {
                             tickHaptic()
                             contextSnapshot = manager.inspectActiveContext()
@@ -823,32 +939,33 @@ fun AiAgentScreen(
                         }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Outlined.DataUsage, contentDescription = null, tint = ctxAccent, modifier = Modifier.size(12.dp))
+                            Icon(Icons.Outlined.DataUsage, contentDescription = null, tint = ctxAccent, modifier = Modifier.size(13.dp))
                             Text(
                                 text = buildString {
                                     append("$approxContextPct%")
                                     if (totalTok > 0L) append(" · ${formatTokenCount(totalTok)}")
                                 },
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = ctxAccent,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                                 maxLines = 1
                             )
                             Box(
                                 modifier = Modifier
                                     .width(18.dp)
-                                    .height(3.dp)
+                                    .height(4.dp)
                                     .clip(CircleShape)
                                     .background(ctxAccent.copy(alpha = 0.20f))
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
-                                        .fillMaxWidth((approxContextPct / 100f).coerceIn(0.06f, 1f))
+                                        .fillMaxWidth((approxContextPct / 100f).coerceIn(0.08f, 1f))
                                         .clip(CircleShape)
                                         .background(ctxAccent)
                                 )
@@ -861,24 +978,25 @@ fun AiAgentScreen(
                     val warnColor = contextUsageColor(approxContextPct)
                     Surface(
                         shape = McShape.Small,
-                        color = pillBg(warnColor, alpha = 0.94f),
-                        shadowElevation = 3.dp,
+                        color = if (glassEnabled) Color.Transparent else pillBg(warnColor, alpha = 0.96f),
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                         border = BorderStroke(1.dp, warnColor.copy(alpha = 0.30f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = McSpacing.Page, vertical = 2.dp)
+                            .floatingChrome(McShape.Small, warnColor, alpha = 0.82f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Outlined.Compress, null, tint = warnColor, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (settings.autoCompactEnabled) {
-                                    "上下文已占 $approxContextPct%（达 ${settings.autoCompactThresholdPercent}% 将自动压缩，也可调大上限）"
+                                    "上下文已占 $approxContextPct%（达 ${settings.autoCompactThresholdPercent}% 自动压缩）"
                                 } else {
-                                    "上下文已占 $approxContextPct%，可调大上限或压缩早期历史以节省 Token"
+                                    "上下文已占 $approxContextPct%，建议压缩早期历史以节省 Token"
                                 },
                                 fontSize = 11.sp,
                                 color = warnColor,
@@ -891,7 +1009,7 @@ fun AiAgentScreen(
                                     contextSnapshot = manager.inspectActiveContext()
                                     showContextSheet = true
                                 },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                             ) { Text("管理", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = warnColor) }
                         }
                     }
@@ -907,7 +1025,7 @@ fun AiAgentScreen(
                 }
             }
 
-            // ── 全透明悬浮底栏：悬浮能力胶囊条 + 附件预览 + 悬浮输入坞 ──
+            // ── 悬浮底栏：能力开关条 + 统一输入坞（内嵌附件） ──
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -918,14 +1036,14 @@ fun AiAgentScreen(
                         if (h > 0.dp) bottomOverlayHeightDp = h
                     }
                     .navigationBarsPadding()
-                    .padding(bottom = 6.dp)
+                    .padding(bottom = 8.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = McSpacing.Page, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = McSpacing.Page, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(McSpacing.CardGap),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val modeLabel = when (settings.operationMode) {
@@ -944,22 +1062,25 @@ fun AiAgentScreen(
                             manager.setOperationMode(next)
                         },
                         shape = CircleShape,
-                        color = pillBg(Indigo),
-                        shadowElevation = 3.dp,
-                        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.28f))
+                        color = if (glassEnabled) Color.Transparent else pillBg(Indigo),
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
+                        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .floatingChrome(CircleShape, Indigo)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 if (settings.operationMode == AiOperationMode.UiOnly) Icons.Outlined.TouchApp else Icons.Outlined.Build,
                                 contentDescription = null,
                                 tint = Indigo,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
-                            Text(modeLabel, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = Indigo)
+                            Text(modeLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Indigo)
                         }
                     }
                     Box {
@@ -970,27 +1091,30 @@ fun AiAgentScreen(
                                 showReasoningMenu = true
                             },
                             shape = CircleShape,
-                            color = pillBg(if (reasoningActive) Indigo else null),
-                            shadowElevation = 3.dp,
+                            color = if (glassEnabled) Color.Transparent else pillBg(if (reasoningActive) Indigo else null),
+                            shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                             border = BorderStroke(
                                 1.dp,
-                                if (reasoningActive) Indigo.copy(alpha = 0.36f) else Line.copy(alpha = 0.50f)
-                            )
+                                if (reasoningActive) Indigo.copy(alpha = 0.36f) else Line.copy(alpha = 0.58f)
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .floatingChrome(CircleShape, if (reasoningActive) Indigo else null)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     Icons.Outlined.Psychology,
                                     contentDescription = null,
                                     tint = if (reasoningActive) Indigo else Muted,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    "思考:${reasoningEffortLabel(settings.reasoningEffort)}",
-                                    fontSize = 10.5.sp,
+                                    "思考·${reasoningEffortLabel(settings.reasoningEffort)}",
+                                    fontSize = 11.sp,
                                     fontWeight = if (reasoningActive) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (reasoningActive) Indigo else MaterialTheme.colorScheme.onSurface
                                 )
@@ -1031,15 +1155,18 @@ fun AiAgentScreen(
                             manager.setWebSearchEnabled(!settings.webSearchEnabled)
                         },
                         shape = CircleShape,
-                        color = pillBg(if (settings.webSearchEnabled) Mint else null),
-                        shadowElevation = 3.dp,
+                        color = if (glassEnabled) Color.Transparent else pillBg(if (settings.webSearchEnabled) Mint else null),
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                         border = BorderStroke(
                             1.dp,
-                            if (settings.webSearchEnabled) Mint.copy(alpha = 0.40f) else Line.copy(alpha = 0.50f)
-                        )
+                            if (settings.webSearchEnabled) Mint.copy(alpha = 0.42f) else Line.copy(alpha = 0.58f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .floatingChrome(CircleShape, if (settings.webSearchEnabled) Mint else null)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1053,7 +1180,7 @@ fun AiAgentScreen(
                                 Icons.Outlined.Language,
                                 contentDescription = null,
                                 tint = if (settings.webSearchEnabled) Mint else Muted,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 when {
@@ -1061,7 +1188,7 @@ fun AiAgentScreen(
                                     settings.webSearchDepth == AiWebSearchDepth.Deep -> "联网·深读"
                                     else -> "联网"
                                 },
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = if (settings.webSearchEnabled) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (settings.webSearchEnabled) Mint else Muted
                             )
@@ -1073,27 +1200,30 @@ fun AiAgentScreen(
                             manager.setVisionEnabled(!settings.visionEnabled)
                         },
                         shape = CircleShape,
-                        color = pillBg(if (settings.visionEnabled) Indigo else null),
-                        shadowElevation = 3.dp,
+                        color = if (glassEnabled) Color.Transparent else pillBg(if (settings.visionEnabled) Indigo else null),
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                         border = BorderStroke(
                             1.dp,
-                            if (settings.visionEnabled) Indigo.copy(alpha = 0.36f) else Line.copy(alpha = 0.50f)
-                        )
+                            if (settings.visionEnabled) Indigo.copy(alpha = 0.36f) else Line.copy(alpha = 0.58f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .floatingChrome(CircleShape, if (settings.visionEnabled) Indigo else null)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 if (settings.visionEnabled) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
                                 contentDescription = null,
                                 tint = if (settings.visionEnabled) Indigo else Muted,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 if (settings.visionEnabled) "视觉" else "视觉关",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = if (settings.visionEnabled) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (settings.visionEnabled) Indigo else Muted
                             )
@@ -1101,197 +1231,208 @@ fun AiAgentScreen(
                     }
                 }
 
-                if (pendingAttachments.isNotEmpty()) {
-                    val hasImageWithoutVision = pendingAttachments.any { it.isImage } && !settings.visionEnabled
-                    if (hasImageWithoutVision) {
-                        Surface(
-                            shape = McShape.Small,
-                            color = pillBg(Indigo, alpha = 0.94f),
-                            shadowElevation = 3.dp,
-                            border = BorderStroke(1.dp, Indigo.copy(alpha = 0.28f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = McSpacing.Page, vertical = 2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "已附带图片，但「视觉」开关已关闭（图片不会发给模型）",
-                                    fontSize = 11.sp,
-                                    color = Indigo,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = { manager.setVisionEnabled(true) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                ) { Text("立即开启", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = McSpacing.Page, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        pendingAttachments.forEach { att ->
-                            Surface(
-                                shape = CircleShape,
-                                color = pillBg(Indigo, alpha = 0.92f),
-                                shadowElevation = 2.dp,
-                                border = BorderStroke(1.dp, Indigo.copy(alpha = 0.28f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
-                                        contentDescription = null,
-                                        tint = Indigo,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        att.displayName.take(20),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        "${(att.sizeBytes / 1024).coerceAtLeast(1)}KB",
-                                        fontSize = 10.sp,
-                                        color = Muted
-                                    )
-                                    Surface(
-                                        onClick = {
-                                            pendingAttachments = pendingAttachments.filterNot { it.id == att.id }
-                                            manager.removeAttachmentFile(att)
-                                        },
-                                        shape = CircleShape,
-                                        color = Color.Transparent
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Close,
-                                            contentDescription = "移除附件",
-                                            tint = Muted,
-                                            modifier = Modifier
-                                                .padding(4.dp)
-                                                .size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 val dockActive = inputText.isNotBlank() || pendingAttachments.isNotEmpty()
+                val dockShape = RoundedCornerShape(24.dp)
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = pillBg(alpha = 0.94f),
-                    shadowElevation = 6.dp,
+                    shape = dockShape,
+                    color = if (glassEnabled) Color.Transparent else pillBg(alpha = 0.98f),
+                    shadowElevation = if (glassEnabled) 0.dp else 6.dp,
                     border = BorderStroke(
                         1.dp,
-                        if (dockActive) Indigo.copy(alpha = 0.42f) else Line.copy(alpha = 0.58f)
+                        if (dockActive) Indigo.copy(alpha = 0.45f) else Line.copy(alpha = 0.65f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = McSpacing.Page)
+                        .floatingChrome(dockShape, alpha = 0.80f)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 3.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .animateContentSize()
                     ) {
-                        IconButton(
-                            onClick = { attachLauncher.launch(arrayOf("*/*")) },
-                            enabled = !isBusy,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.AttachFile,
-                                "上传文件或图片",
-                                tint = Indigo,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            maxLines = 4,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 13.5.sp,
-                                lineHeight = 19.sp
-                            ),
-                            cursorBrush = SolidColor(Indigo),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 36.dp)
-                                .padding(vertical = 8.dp),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (inputText.isEmpty()) {
-                                        Text(
-                                            text = when {
-                                                compStatus.installed && activeProfile != null -> "输入指令或上传日志/配置/图片…"
-                                                !compStatus.installed && activeProfile == null -> "请先下载 AI 组件并配置模型密钥…"
-                                                !compStatus.installed -> "请先下载 AI 运行时组件…"
-                                                else -> "请先在右上角配置模型与 API Key…"
-                                            },
-                                            fontSize = 13.sp,
-                                            color = Muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    innerTextField()
+                        if (pendingAttachments.isNotEmpty()) {
+                            val hasImageWithoutVision = pendingAttachments.any { it.isImage } && !settings.visionEnabled
+                            if (hasImageWithoutVision) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(IndigoSoft.copy(alpha = 0.42f))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "已附带图片，但「视觉」已关闭（图片不会发给模型）",
+                                        fontSize = 11.sp,
+                                        color = Indigo,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { manager.setVisionEnabled(true) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) { Text("开启视觉", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                                 }
                             }
-                        )
-                        if (isBusy) {
-                            Button(
-                                onClick = {
-                                    tickHaptic()
-                                    manager.stopActiveRun()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Coral),
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(0.dp),
+                            Row(
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .pressScale(pressedScale = 0.94f)
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Outlined.Stop, "停止", modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            val canSend = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) &&
-                                compStatus.installed && activeProfile != null
-                            Button(
-                                onClick = {
-                                    tickHaptic()
-                                    val prompt = inputText.trim()
-                                    val atts = pendingAttachments
-                                    if (prompt.isNotEmpty() || atts.isNotEmpty()) {
-                                        inputText = ""
-                                        pendingAttachments = emptyList()
-                                        manager.sendUserMessage(prompt, atts)
+                                pendingAttachments.forEach { att ->
+                                    Surface(
+                                        shape = McShape.Small,
+                                        color = IndigoSoft.copy(alpha = 0.55f),
+                                        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.24f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
+                                                contentDescription = null,
+                                                tint = Indigo,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                att.displayName.take(20),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${(att.sizeBytes / 1024).coerceAtLeast(1)}KB",
+                                                fontSize = 10.sp,
+                                                color = Muted
+                                            )
+                                            Surface(
+                                                onClick = {
+                                                    pendingAttachments = pendingAttachments.filterNot { it.id == att.id }
+                                                    manager.removeAttachmentFile(att)
+                                                },
+                                                shape = CircleShape,
+                                                color = Color.Transparent
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.Close,
+                                                    contentDescription = "移除附件",
+                                                    tint = Muted,
+                                                    modifier = Modifier
+                                                        .padding(3.dp)
+                                                        .size(13.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                },
-                                enabled = canSend,
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .pressScale(pressedScale = 0.94f)
+                                }
+                            }
+                            HorizontalDivider(color = Line.copy(alpha = 0.35f))
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = { attachLauncher.launch(arrayOf("*/*")) },
+                                enabled = !isBusy,
+                                modifier = Modifier.size(McIcon.Touch)
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.Send, "发送", modifier = Modifier.size(17.dp))
+                                Icon(
+                                    Icons.Outlined.AttachFile,
+                                    "上传文件或图片",
+                                    tint = if (isBusy) Muted.copy(alpha = 0.45f) else Indigo,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                maxLines = 5,
+                                textStyle = TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp
+                                ),
+                                cursorBrush = SolidColor(Indigo),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .padding(vertical = 9.dp),
+                                decorationBox = { innerTextField ->
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (inputText.isEmpty()) {
+                                            Text(
+                                                text = when {
+                                                    compStatus.installed && activeProfile != null -> "输入指令或上传日志 / 配置 / 图片…"
+                                                    !compStatus.installed && activeProfile == null -> "请先下载 AI 组件并配置模型密钥…"
+                                                    !compStatus.installed -> "请先下载 AI 运行时组件…"
+                                                    else -> "请先在右上角配置模型与 API Key…"
+                                                },
+                                                fontSize = 13.5.sp,
+                                                color = Muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                            if (isBusy) {
+                                Button(
+                                    onClick = {
+                                        tickHaptic()
+                                        manager.stopActiveRun()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Coral,
+                                        contentColor = MaterialTheme.colorScheme.onTertiary
+                                    ),
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier
+                                        .size(McIcon.Touch)
+                                        .pressScale(pressedScale = 0.94f)
+                                ) {
+                                    Icon(Icons.Outlined.Stop, "停止", modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                val canSend = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) &&
+                                    compStatus.installed && activeProfile != null
+                                Button(
+                                    onClick = {
+                                        tickHaptic()
+                                        val prompt = inputText.trim()
+                                        val atts = pendingAttachments
+                                        if (prompt.isNotEmpty() || atts.isNotEmpty()) {
+                                            inputText = ""
+                                            pendingAttachments = emptyList()
+                                            manager.sendUserMessage(prompt, atts)
+                                        }
+                                    },
+                                    enabled = canSend,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Indigo,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        disabledContainerColor = FieldBg,
+                                        disabledContentColor = Muted.copy(alpha = 0.55f)
+                                    ),
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier
+                                        .size(McIcon.Touch)
+                                        .pressScale(pressedScale = 0.94f)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.Send, "发送", modifier = Modifier.size(17.dp))
+                                }
                             }
                         }
                     }
@@ -1469,80 +1610,95 @@ private fun ExecutionStatusBanner(
     onStop: () -> Unit,
     onResume: () -> Unit
 ) {
+    val glassEnabled = LocalGlassEnabled.current
     val accent = when (state.phase) {
-        AiExecutionPhase.WaitingApproval -> Color(0xFFD97706)
+        AiExecutionPhase.WaitingApproval -> Amber
         AiExecutionPhase.Error -> Coral
         AiExecutionPhase.Interrupted, AiExecutionPhase.StepLimitReached -> Indigo
         else -> Mint
     }
-    val pillSurface = accent.copy(alpha = 0.10f).compositeOver(
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+    val pillSurface = accent.copy(alpha = 0.11f).compositeOver(
+        MaterialTheme.colorScheme.surface.copy(alpha = if (glassEnabled) 0.72f else 0.96f)
     )
     Surface(
         shape = McShape.Row,
-        color = pillSurface,
-        shadowElevation = 3.dp,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        color = if (glassEnabled) Color.Transparent else pillSurface,
+        shadowElevation = if (glassEnabled) 0.dp else 3.dp,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = McSpacing.Page, vertical = 2.dp)
+            .then(
+                if (glassEnabled) {
+                    Modifier.frostedGlass(
+                        shape = McShape.Row,
+                        enabled = true,
+                        tint = pillSurface,
+                        withRim = false
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-        if (isBusy && state.phase != AiExecutionPhase.WaitingApproval) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = accent
-            )
-        } else {
-            Icon(
-                imageVector = when (state.phase) {
-                    AiExecutionPhase.WaitingApproval -> Icons.Outlined.Shield
-                    AiExecutionPhase.Error -> Icons.Outlined.ErrorOutline
-                    else -> Icons.Outlined.PlayArrow
-                },
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = state.message.ifBlank { state.phase.name },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (state.currentStep > 0) {
-                Text(
-                    text = "进度：第 ${state.currentStep}/${state.maxSteps} 步" +
-                        (if (state.activeJobId != null) " · 后台任务 ${state.activeJobId}" else ""),
-                    fontSize = 11.sp,
-                    color = Muted
+            if (isBusy && state.phase != AiExecutionPhase.WaitingApproval) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = accent
+                )
+            } else {
+                Icon(
+                    imageVector = when (state.phase) {
+                        AiExecutionPhase.WaitingApproval -> Icons.Outlined.Shield
+                        AiExecutionPhase.Error -> Icons.Outlined.ErrorOutline
+                        else -> Icons.Outlined.PlayArrow
+                    },
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
                 )
             }
-        }
-        if (isBusy) {
-            TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                Text("中止", color = Coral, fontSize = 12.sp)
+            Spacer(Modifier.width(McSpacing.Row))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = state.message.ifBlank { state.phase.name },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (state.currentStep > 0) {
+                    Text(
+                        text = "进度：第 ${state.currentStep}/${state.maxSteps} 步" +
+                            (if (state.activeJobId != null) " · 后台任务 ${state.activeJobId}" else ""),
+                        fontSize = 11.sp,
+                        color = Muted,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
             }
-        } else if (state.phase == AiExecutionPhase.Interrupted || state.phase == AiExecutionPhase.StepLimitReached) {
-            TextButton(onClick = onResume, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                Text("继续恢复", color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (isBusy) {
+                TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("中止", color = Coral, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (state.phase == AiExecutionPhase.Interrupted || state.phase == AiExecutionPhase.StepLimitReached) {
+                TextButton(onClick = onResume, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("继续恢复", color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
-    }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SetupGuidanceCard(
     installed: Boolean,
@@ -1555,39 +1711,60 @@ private fun SetupGuidanceCard(
     onCancelInstall: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    TonalSurfaceCard {
+    TonalSurfaceCard(horizontalPadding = 0.dp, verticalPadding = 0.dp, animateSize = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                if (!installed) Icons.Outlined.CloudDownload else Icons.Outlined.Key,
-                contentDescription = null,
-                tint = Indigo,
-                modifier = Modifier.size(20.dp)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(McShape.Small)
+                    .background(IndigoSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (!installed) Icons.Outlined.CloudDownload else Icons.Outlined.Key,
+                    contentDescription = null,
+                    tint = Indigo,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (!installed) "首次使用需下载 AI 运行时" else "请配置 AI 模型与 API Key",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (!installed) "按需从官方仓库拉取（约 450 KB）" else "使用 Android Keystore 硬件加密保存",
+                    fontSize = 11.sp,
+                    color = Muted
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StatusDotPill(
+                text = if (installed) "1. 运行时已就绪" else "1. 待下载运行时",
+                color = if (installed) Mint else Coral
             )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (!installed) "首次使用需联网下载 AI 运行时组件" else "请先配置你的 AI API Key 与模型",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+            StatusDotPill(
+                text = if (hasProfile) "2. 模型已配置" else "2. 待配置 API Key",
+                color = if (hasProfile) Mint else Indigo
             )
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (!installed) {
-                "运行时与工具包按需从官方仓库下载（约 450 KB），不占用应用主安装包体积。"
-            } else {
-                "密钥由你自行提供，支持 OpenAI / DeepSeek / Claude / Gemini / Ollama 及自定义接口，使用 Android Keystore 硬件加密保存。"
-            },
-            fontSize = 12.sp,
-            color = Muted,
-            lineHeight = 17.sp
-        )
         if (installing) {
             Spacer(Modifier.height(8.dp))
             Text(stage, fontSize = 12.sp, color = Indigo)
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(
                 progress = { (progress / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(McShape.Circle)
             )
         }
         if (!error.isNullOrBlank()) {
@@ -1595,19 +1772,24 @@ private fun SetupGuidanceCard(
             Text(error, fontSize = 12.sp, color = Coral)
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             if (!installed) {
                 if (installing) {
                     OutlinedButton(
                         onClick = onCancelInstall,
-                        shape = McShape.ControlCompact
+                        shape = McShape.ControlCompact,
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text("取消下载", color = Coral)
                     }
                 } else {
                     Button(
                         onClick = onInstall,
-                        shape = McShape.ControlCompact
+                        shape = McShape.ControlCompact,
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text("一键联网下载")
                     }
@@ -1615,7 +1797,8 @@ private fun SetupGuidanceCard(
             }
             OutlinedButton(
                 onClick = onOpenSettings,
-                shape = McShape.ControlCompact
+                shape = McShape.ControlCompact,
+                modifier = if (installed) Modifier.fillMaxWidth() else Modifier
             ) {
                 Text(if (!hasProfile) "配置 API Key" else "高级 / 离线导入")
             }
@@ -1630,10 +1813,14 @@ private fun WelcomeServerSummaryCard(
     onlinePlayers: Int,
     maxPlayers: Int,
     runtimeReady: Boolean,
+    activeModelLabel: String?,
     onOpenSettings: () -> Unit
 ) {
-    McSurfaceCard(shape = McShape.Card) {
-        Box(
+    McSurfaceCard(
+        shape = McShape.Card,
+        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.24f))
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
@@ -1644,52 +1831,169 @@ private fun WelcomeServerSummaryCard(
                         )
                     )
                 )
-                .border(1.dp, Indigo.copy(alpha = 0.22f), McShape.Card)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(McShape.Row)
                         .background(
                             Brush.linearGradient(
                                 listOf(
-                                    Indigo.copy(alpha = 0.18f),
-                                    Indigo.copy(alpha = 0.07f)
+                                    Indigo.copy(alpha = 0.16f),
+                                    Indigo.copy(alpha = 0.06f)
                                 )
                             )
                         )
-                        .border(1.dp, Indigo.copy(alpha = 0.28f), RoundedCornerShape(12.dp)),
+                        .border(1.dp, Indigo.copy(alpha = 0.26f), McShape.Row),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_minexa_ai_glyph),
+                    Image(
+                        painter = painterResource(R.drawable.ic_minexa_ai),
                         contentDescription = null,
-                        tint = Indigo,
-                        modifier = Modifier.size(23.dp)
+                        modifier = Modifier.size(32.dp),
+                        contentScale = ContentScale.Fit
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Minexa 自主运维智能体", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(3.dp))
                     Text(
-                        text = "$activeServer · " +
-                            (if (isRunning) "运行中 ($onlinePlayers/$maxPlayers)" else "已停止"),
-                        fontSize = 12.sp,
+                        "Minexa 自主运维智能体",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "查日志 · 排崩溃 · 调配置 · 巡检穿透",
+                        fontSize = 11.5.sp,
                         color = Muted
                     )
                 }
                 StatusDotPill(
-                    text = if (runtimeReady) "就绪" else "待下载",
-                    color = if (runtimeReady) Mint else Muted,
-                    modifier = Modifier.clickable { onOpenSettings() }
+                    text = when {
+                        !runtimeReady -> "待下载"
+                        activeModelLabel.isNullOrBlank() -> "待配置"
+                        else -> "就绪"
+                    },
+                    color = if (runtimeReady && !activeModelLabel.isNullOrBlank()) Mint else Amber,
+                    modifier = Modifier
+                        .clip(McShape.Circle)
+                        .clickable { onOpenSettings() }
                 )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(McShape.Small)
+                    .background(FieldBg.copy(alpha = 0.55f))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (isRunning) Mint else Muted.copy(alpha = 0.5f))
+                )
+                Text(
+                    text = "$activeServer · " +
+                        (if (isRunning) "运行中 ($onlinePlayers/$maxPlayers)" else "已停止"),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!activeModelLabel.isNullOrBlank()) {
+                    Text(
+                        text = activeModelLabel,
+                        fontSize = 10.5.sp,
+                        color = Indigo,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickPromptTile(
+    qp: AiQuickPrompt,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val qpAccent = when (qp.id) {
+        "crash" -> Coral
+        "network" -> Mint
+        else -> Indigo
+    }
+    McSurfaceCard(
+        onClick = onClick,
+        modifier = modifier.pressScale(pressedScale = 0.975f),
+        shape = McShape.Row
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(McShape.Small)
+                        .background(qpAccent.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (qp.id) {
+                        "health" -> Icon(Icons.Outlined.HealthAndSafety, null, tint = qpAccent, modifier = Modifier.size(17.dp))
+                        "crash" -> Icon(Icons.Outlined.BugReport, null, tint = qpAccent, modifier = Modifier.size(17.dp))
+                        "network" -> Icon(Icons.Outlined.Language, null, tint = qpAccent, modifier = Modifier.size(17.dp))
+                        "perf" -> Icon(Icons.Outlined.Speed, null, tint = qpAccent, modifier = Modifier.size(17.dp))
+                        else -> Icon(painterResource(R.drawable.ic_minexa_ai_glyph), null, tint = qpAccent, modifier = Modifier.size(17.dp))
+                    }
+                }
+                Icon(
+                    Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = Muted.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = qp.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (qp.subtitle.isNotBlank()) {
+                    Text(
+                        text = qp.subtitle,
+                        fontSize = 11.5.sp,
+                        color = Muted,
+                        lineHeight = 15.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -1718,6 +2022,7 @@ private fun ChatMessageItem(
                 bottomStart = 18.dp,
                 bottomEnd = 18.dp
             )
+            val onPrimary = MaterialTheme.colorScheme.onPrimary
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.End
@@ -1725,9 +2030,9 @@ private fun ChatMessageItem(
                 Surface(
                     shape = userBubbleShape,
                     color = Indigo,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, onPrimary.copy(alpha = 0.14f)),
                     modifier = Modifier
-                        .widthIn(max = 314.dp)
+                        .widthIn(max = 316.dp)
                         .clip(userBubbleShape)
                         .clickable { showUserActions = !showUserActions }
                 ) {
@@ -1743,7 +2048,7 @@ private fun ChatMessageItem(
                                 message.attachments.forEach { att ->
                                     Surface(
                                         shape = McShape.Small,
-                                        color = Color.White.copy(alpha = 0.18f)
+                                        color = onPrimary.copy(alpha = 0.16f)
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -1753,12 +2058,12 @@ private fun ChatMessageItem(
                                             Icon(
                                                 if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
                                                 contentDescription = null,
-                                                tint = Color.White,
+                                                tint = onPrimary,
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Text(
                                                 att.displayName.take(24),
-                                                color = Color.White,
+                                                color = onPrimary,
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -1771,41 +2076,51 @@ private fun ChatMessageItem(
                         if (message.content.isNotBlank()) {
                             Text(
                                 text = message.content,
-                                color = Color.White,
+                                color = onPrimary,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp
                             )
                         }
                     }
                 }
-                if (showUserActions) {
+                AnimatedVisibility(
+                    visible = showUserActions,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
                     Row(
-                        modifier = Modifier.padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
+                        UserActionChip(
+                            icon = Icons.Outlined.ContentCopy,
+                            label = "复制",
+                            tint = Muted,
                             onClick = {
                                 onCopyText(message.content, "已复制消息内容")
                                 showUserActions = false
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) { Text("复制", fontSize = 11.sp, color = Muted) }
+                            }
+                        )
                         if (!isTurnRunning) {
-                            TextButton(
+                            UserActionChip(
+                                icon = Icons.Outlined.Edit,
+                                label = "编辑重发",
+                                tint = Indigo,
                                 onClick = {
                                     showUserActions = false
                                     onEditUserMessage(message)
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) { Text("编辑重发", fontSize = 11.sp, color = Indigo) }
-                            TextButton(
+                                }
+                            )
+                            UserActionChip(
+                                icon = Icons.Outlined.DeleteOutline,
+                                label = "删除",
+                                tint = Coral,
                                 onClick = {
                                     showUserActions = false
                                     onDeleteMessage(message.id)
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) { Text("删除", fontSize = 11.sp, color = Coral) }
+                                }
+                            )
                         }
                     }
                 }
@@ -1820,7 +2135,8 @@ private fun ChatMessageItem(
                     .fillMaxWidth()
                     .clip(McShape.Row)
                     .background(bg)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .border(1.dp, accent.copy(alpha = 0.24f), McShape.Row)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -1841,7 +2157,7 @@ private fun ChatMessageItem(
                     TextButton(
                         onClick = onRegenerate,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) { Text("重试", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Coral) }
+                    ) { Text("重试", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Coral) }
                 }
             }
         }
@@ -1856,55 +2172,64 @@ private fun ChatMessageItem(
             }
             val hasReasoning = message.reasoning.isNotBlank()
             val hasProcessDetails = hasReasoning || timelineCalls.isNotEmpty()
+            var copiedAssistant by remember(message.id) { mutableStateOf(false) }
+            LaunchedEffect(copiedAssistant) {
+                if (copiedAssistant) {
+                    delay(1500L)
+                    copiedAssistant = false
+                }
+            }
 
             McSurfaceCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(),
-                shape = McShape.Card
+                shape = McShape.Card,
+                border = if (activelyStreaming) BorderStroke(1.dp, Indigo.copy(alpha = 0.36f)) else null
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(
-                            width = 1.dp,
-                            color = if (activelyStreaming) Indigo.copy(alpha = 0.34f) else Line.copy(alpha = 0.32f),
-                            shape = McShape.Card
-                        )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = McSpacing.CardInner, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 0. 仅当无过程抽屉或流式生成纯文本时显示极简头标，节省对话垂直空间
-                    if (!hasProcessDetails) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    // 0. 统一紧凑头标：保持所有 AI 回复的视觉锚点一致
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(McShape.Circle)
+                                .background(IndigoSoft.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_minexa_ai_glyph),
                                 contentDescription = null,
                                 tint = Indigo,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(12.dp)
                             )
-                            Text(
-                                text = "Minexa AI",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Muted,
-                                modifier = Modifier.weight(1f)
+                        }
+                        Text(
+                            text = "Minexa AI",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Muted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (activelyStreaming) {
+                            StatusDotPill(
+                                text = "生成中",
+                                color = Indigo,
+                                pulsing = true
                             )
-                            if (activelyStreaming) {
-                                StatusDotPill(
-                                    text = "生成中",
-                                    color = Indigo,
-                                    pulsing = true
-                                )
-                            }
                         }
                     }
 
-                    // 1. 深度思考与命令/工具执行过程：统一紧凑可折叠抽屉（默认收起，避免长任务刷屏）
+                    // 1. 深度思考与命令/工具执行过程：统一紧凑可折叠抽屉
                     if (hasProcessDetails) {
                         var expandProcess by remember(message.id) { mutableStateOf(false) }
                         val runningTool = remember(timelineCalls, isTurnRunning) {
@@ -1936,9 +2261,9 @@ private fun ChatMessageItem(
                                 }
                                 else -> {
                                     val parts = buildList {
-                                        if (hasReasoning) add("思考 ${message.reasoning.length}字")
+                                        if (hasReasoning) add("思考 ${message.reasoning.length} 字")
                                         if (timelineCalls.isNotEmpty()) {
-                                            add("${timelineCalls.size} 项操作($okCount/${timelineCalls.size})")
+                                            add("${timelineCalls.size} 项操作 ($okCount/${timelineCalls.size})")
                                         }
                                         if (totalToolMs > 0L) {
                                             val sec = totalToolMs / 1000.0
@@ -1960,14 +2285,15 @@ private fun ChatMessageItem(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 36.dp)
                                     .clickable { expandProcess = !expandProcess }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (runningTool != null || (activelyStreaming && message.content.isBlank())) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
+                                        modifier = Modifier.size(13.dp),
                                         strokeWidth = 1.8.dp,
                                         color = Indigo
                                     )
@@ -1980,7 +2306,7 @@ private fun ChatMessageItem(
                                         },
                                         contentDescription = null,
                                         tint = drawerAccent,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                                 Text(
@@ -2001,26 +2327,26 @@ private fun ChatMessageItem(
                                     if (expandProcess) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                                     null,
                                     tint = Muted,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
 
-                            // 折叠态仅在实时思考无正文或后台长任务跑日志时给极精简 1-3 行实时提示
+                            // 折叠态仅在实时思考无正文或后台长任务跑日志时给极精简提示
                             if (!expandProcess) {
                                 if (activelyStreaming && hasReasoning && message.content.isBlank() && runningTool == null) {
                                     val liveThought = message.reasoning.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty().take(72)
                                     if (liveThought.isNotBlank()) {
                                         Text(
                                             text = liveThought,
-                                            fontSize = 10.5.sp,
+                                            fontSize = 11.sp,
                                             color = Muted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(start = 9.dp, end = 9.dp, bottom = 6.dp)
+                                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 7.dp)
                                         )
                                     }
                                 } else if (runningTool != null && runningTool.activeJobId != null && runningTool.jobTailLines.isNotEmpty()) {
-                                    Column(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp)) {
+                                    Column(modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
                                         MonospaceCodeWell {
                                             Text(
                                                 text = runningTool.jobTailLines.takeLast(3).joinToString("\n"),
@@ -2042,33 +2368,44 @@ private fun ChatMessageItem(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (hasReasoning) {
-                                        Column(
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .height(IntrinsicSize.Min)
                                                 .clip(McShape.Small)
-                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f))
+                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.70f))
                                                 .border(1.dp, Indigo.copy(alpha = 0.16f), McShape.Small)
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .padding(horizontal = 9.dp, vertical = 7.dp)
                                         ) {
-                                            Text(
-                                                text = "深度思考过程（${message.reasoning.length} 字）",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Indigo
-                                            )
-                                            Spacer(Modifier.height(3.dp))
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(max = 180.dp)
-                                                    .verticalScroll(rememberScrollState())
-                                            ) {
+                                                    .width(2.5.dp)
+                                                    .fillMaxHeight()
+                                                    .clip(McShape.Circle)
+                                                    .background(Indigo.copy(alpha = 0.72f))
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(Modifier.weight(1f)) {
                                                 Text(
-                                                    text = message.reasoning,
-                                                    fontSize = 11.5.sp,
-                                                    color = Muted,
-                                                    lineHeight = 16.sp
+                                                    text = "深度思考过程（${message.reasoning.length} 字）",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Indigo
                                                 )
+                                                Spacer(Modifier.height(3.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 180.dp)
+                                                        .verticalScroll(rememberScrollState())
+                                                ) {
+                                                    Text(
+                                                        text = message.reasoning,
+                                                        fontSize = 11.5.sp,
+                                                        color = Muted,
+                                                        lineHeight = 16.5.sp
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2077,8 +2414,8 @@ private fun ChatMessageItem(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(McShape.Small)
-                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
-                                                .border(1.dp, Line.copy(alpha = 0.32f), McShape.Small)
+                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                                                .border(1.dp, Line.copy(alpha = 0.34f), McShape.Small)
                                         ) {
                                             timelineCalls.forEachIndexed { idx, tc ->
                                                 if (idx > 0) {
@@ -2124,7 +2461,7 @@ private fun ChatMessageItem(
                         )
                     }
 
-                    // 5. 底部轻量元信息（Token/耗时）与日常操作栏（复制 / 重生成 / 删除）
+                    // 5. 底部元信息与操作栏（满足 ≥36dp 触控热区）
                     if (!message.isStreaming || !isTurnRunning) {
                         val metaParts = buildList {
                             if (message.inputTokens > 0L || message.outputTokens > 0L) {
@@ -2137,47 +2474,55 @@ private fun ChatMessageItem(
                         }
                         val hasCopyable = message.content.isNotBlank()
                         if (metaParts.isNotEmpty() || hasCopyable || !isTurnRunning) {
+                            HorizontalDivider(color = Line.copy(alpha = 0.25f))
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 2.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = metaParts.joinToString(" · "),
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     color = Muted,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (hasCopyable) {
                                     IconButton(
-                                        onClick = { onCopyText(message.content, "已复制回复正文") },
-                                        modifier = Modifier.size(28.dp)
+                                        onClick = {
+                                            onCopyText(message.content, "已复制回复正文")
+                                            copiedAssistant = true
+                                        },
+                                        modifier = Modifier.size(McIcon.TouchCompact)
                                     ) {
-                                        Icon(Icons.Outlined.ContentCopy, "复制", tint = Muted, modifier = Modifier.size(14.dp))
+                                        Icon(
+                                            if (copiedAssistant) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                            "复制",
+                                            tint = if (copiedAssistant) Mint else Muted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
                                 if (isLastAssistant && !isTurnRunning) {
                                     IconButton(
                                         onClick = onRegenerate,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(McIcon.TouchCompact)
                                     ) {
                                         Icon(
                                             Icons.Outlined.Refresh,
                                             if (!message.errorMessage.isNullOrBlank()) "重试" else "重新生成",
                                             tint = if (!message.errorMessage.isNullOrBlank()) Coral else Indigo,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
                                 if (!isTurnRunning) {
                                     IconButton(
                                         onClick = { onDeleteMessage(message.id) },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(McIcon.TouchCompact)
                                     ) {
-                                        Icon(Icons.Outlined.DeleteOutline, "删除", tint = Muted, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Outlined.DeleteOutline, "删除", tint = Muted, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -2185,6 +2530,32 @@ private fun ChatMessageItem(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UserActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = McShape.Circle,
+        color = tint.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.22f))
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 32.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = tint)
         }
     }
 }
@@ -2269,11 +2640,11 @@ private fun InlineApprovalCard(
 ) {
     Surface(
         shape = McShape.Row,
-        color = CoralSoft.copy(alpha = 0.35f),
-        border = BorderStroke(1.2.dp, Coral.copy(alpha = 0.7f)),
+        color = CoralSoft.copy(alpha = 0.34f),
+        border = BorderStroke(1.2.dp, Coral.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Shield, null, tint = Coral, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -2291,15 +2662,30 @@ private fun InlineApprovalCard(
                 )
             }
             if (tc.riskReason.isNotBlank()) {
-                Text(tc.riskReason, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    tc.riskReason,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 17.sp
+                )
             }
             if (tc.argumentsSummary.isNotBlank()) {
-                Text(
-                    text = "目标与参数：${tc.argumentsSummary}",
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = Muted
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(McShape.Small)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                        .border(1.dp, Coral.copy(alpha = 0.20f), McShape.Small)
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = tc.argumentsSummary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = 15.sp
+                    )
+                }
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2308,7 +2694,7 @@ private fun InlineApprovalCard(
                 Button(
                     onClick = { onApprove(AiApprovalDecision.AllowOnce) },
                     shape = McShape.ControlCompact,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text("允许本次", fontSize = 12.sp)
                 }
@@ -2316,16 +2702,18 @@ private fun InlineApprovalCard(
                     OutlinedButton(
                         onClick = { onApprove(AiApprovalDecision.AllowForSession) },
                         shape = McShape.ControlCompact,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("本次会话信任此类", fontSize = 12.sp)
                     }
                 }
-                TextButton(
+                OutlinedButton(
                     onClick = { onApprove(AiApprovalDecision.Deny) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    shape = McShape.ControlCompact,
+                    border = BorderStroke(1.dp, Coral.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text("拒绝", color = Coral, fontSize = 12.sp)
+                    Text("拒绝", color = Coral, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -2354,7 +2742,7 @@ private fun ToolCallTimelineCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { expanded = !expanded }
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2372,43 +2760,53 @@ private fun ToolCallTimelineCard(
                     },
                     contentDescription = null,
                     tint = statusColor,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
-            Text(
-                text = tc.displayName.ifBlank { tc.toolName },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             val briefArg = when {
                 tc.jobProgressText.isNotBlank() && isActivelyRunning -> tc.jobProgressText
                 isPausedOrCancelled -> tc.resultText.ifBlank { "已暂停" }.lineSequence().firstOrNull().orEmpty().take(36)
                 else -> tc.argumentsSummary
             }
-            if (briefArg.isNotBlank()) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
-                    text = briefArg,
-                    fontSize = 10.5.sp,
-                    color = if (isActivelyRunning) Indigo else Muted,
+                    text = tc.displayName.ifBlank { tc.toolName },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = if (briefArg.isBlank()) Modifier.weight(1f) else Modifier.widthIn(max = 150.dp)
                 )
-            } else {
-                Spacer(Modifier.weight(1f))
+                if (briefArg.isNotBlank()) {
+                    Text(
+                        text = briefArg,
+                        fontSize = 10.5.sp,
+                        color = if (isActivelyRunning) Indigo else Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             if (isPausedOrCancelled) {
                 Text("已暂停", fontSize = 10.sp, color = Muted)
             } else if (tc.durationMs > 0) {
-                Text("${tc.durationMs}ms", fontSize = 10.sp, color = Muted)
+                Text(
+                    "${tc.durationMs}ms",
+                    fontSize = 10.sp,
+                    color = Muted,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
             }
             Icon(
                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 null,
                 tint = Muted,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(15.dp)
             )
         }
 
@@ -2426,7 +2824,7 @@ private fun ToolCallTimelineCard(
         }
 
         AnimatedVisibility(visible = expanded) {
-            Column(modifier = Modifier.padding(top = 5.dp)) {
+            Column(modifier = Modifier.padding(top = 6.dp)) {
                 if (tc.argumentsJson.isNotBlank() && tc.argumentsJson != "{}") {
                     val safeArgs = remember(tc.callId, tc.argumentsJson) {
                         SensitiveDataRedactor.redact(tc.argumentsJson.take(400)).first
@@ -2517,19 +2915,19 @@ private fun AiSessionsSheet(
             ) {
                 Text("会话管理 (${sessions.size})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClearCurrent) {
+                    IconButton(onClick = onClearCurrent, modifier = Modifier.size(McIcon.TouchCompact)) {
                         Icon(Icons.Outlined.CleaningServices, "清空当前对话", tint = Coral, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onCopyMarkdown) {
+                    IconButton(onClick = onCopyMarkdown, modifier = Modifier.size(McIcon.TouchCompact)) {
                         Icon(Icons.Outlined.ContentCopy, "复制当前会话 Markdown", tint = Indigo, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onExportMarkdown) {
+                    IconButton(onClick = onExportMarkdown, modifier = Modifier.size(McIcon.TouchCompact)) {
                         Icon(Icons.Outlined.Download, "导出 Markdown", tint = Indigo, modifier = Modifier.size(18.dp))
                     }
-                    TextButton(onClick = onCreate) {
+                    TextButton(onClick = onCreate, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("新对话")
+                        Spacer(Modifier.width(3.dp))
+                        Text("新对话", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -2549,11 +2947,30 @@ private fun AiSessionsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
+                                .then(
+                                    if (selected) Modifier.background(IndigoSoft.copy(alpha = 0.25f)) else Modifier
+                                )
+                                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(s.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        s.title,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (selected) {
+                                        StatusDotPill("当前", Indigo, showDot = false)
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
                                 val tokTotal = s.totalInputTokens + s.totalOutputTokens
                                 Text(
                                     text = buildString {
@@ -2568,13 +2985,19 @@ private fun AiSessionsSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = {
-                                renamingTarget = s
-                                renameText = s.title
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    renamingTarget = s
+                                    renameText = s.title
+                                },
+                                modifier = Modifier.size(McIcon.TouchCompact)
+                            ) {
                                 Icon(Icons.Outlined.Edit, "重命名", tint = Muted, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { onDelete(s.id) }) {
+                            IconButton(
+                                onClick = { onDelete(s.id) },
+                                modifier = Modifier.size(McIcon.TouchCompact)
+                            ) {
                                 Icon(Icons.Outlined.DeleteOutline, "删除", tint = Coral, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -2616,6 +3039,16 @@ private fun AiAuditLogSheet(
     onDismiss: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+    var filterTab by remember { mutableStateOf(0) } // 0: 全部, 1: 成功, 2: 失败/拒绝
+    val filteredEntries = remember(entries, filterTab) {
+        when (filterTab) {
+            1 -> entries.filter { it.ok }
+            2 -> entries.filter { !it.ok }
+            else -> entries
+        }
+    }
+    val failCount = remember(entries) { entries.count { !it.ok } }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2637,23 +3070,39 @@ private fun AiAuditLogSheet(
                     TextButton(onClick = onClear) { Text("清空", color = Coral) }
                 }
             }
-            if (entries.isEmpty()) {
+            if (entries.isNotEmpty()) {
+                com.mineserve.mobile.ui.SegmentedTabs(
+                    options = listOf(
+                        "全部 (${entries.size})",
+                        "成功 (${entries.size - failCount})",
+                        "异常/拒绝 ($failCount)"
+                    ),
+                    selectedIndex = filterTab,
+                    dots = listOf(null, null, if (failCount > 0) Coral else null),
+                    onSelect = { filterTab = it }
+                )
+            }
+            if (filteredEntries.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(160.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("暂无工具调用记录", fontSize = 13.sp, color = Muted)
+                    Text(
+                        if (entries.isEmpty()) "暂无工具调用记录" else "当前筛选下无记录",
+                        fontSize = 13.sp,
+                        color = Muted
+                    )
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(380.dp),
+                        .height(360.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(entries, key = { it.id }) { e ->
+                    items(filteredEntries, key = { it.id }) { e ->
                         McSurfaceCard(shape = McShape.Row) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(

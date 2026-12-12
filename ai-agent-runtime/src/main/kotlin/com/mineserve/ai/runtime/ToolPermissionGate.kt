@@ -4,6 +4,7 @@ import com.mineserve.ai.api.AiHostBridge
 import com.mineserve.ai.api.AiPermissionMode
 import com.mineserve.ai.api.AiToolRiskLevel
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -75,6 +76,10 @@ internal object ToolPermissionGate {
         "start", "run", "launch", "entrypoint", "init", "bootstrap", "gradlew"
     )
 
+    private val PERSISTENT_EXEC_BASENAMES = setOf(
+        ".bashrc", ".profile", ".bash_profile", ".zshrc", ".zprofile", "crontab"
+    )
+
     private val SENSITIVE_UI_ROUTE_TARGETS = setOf(
         "settings", "setting", "设置",
         "mcp", "mcp_server",
@@ -85,10 +90,24 @@ internal object ToolPermissionGate {
         val normalized = path.trim().replace('\\', '/').lowercase()
         if (normalized.isEmpty()) return false
         if (normalized.contains("/.git/hooks/") || normalized.startsWith(".git/hooks/")) return true
+        if (normalized == ".ssh/authorized_keys" || normalized.endsWith("/.ssh/authorized_keys")) return true
         val fileName = normalized.substringAfterLast('/')
-        if (fileName in EXECUTABLE_BASENAMES) return true
+        if (fileName in EXECUTABLE_BASENAMES || fileName in PERSISTENT_EXEC_BASENAMES) return true
         val ext = fileName.substringAfterLast('.', missingDelimiterValue = "")
         return ext.isNotEmpty() && ext in EXECUTABLE_SCRIPT_EXTENSIONS
+    }
+
+    private fun startsWithShebang(text: String?): Boolean =
+        text != null && text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#!")
+
+    private fun hasShebangContent(args: JsonObject): Boolean {
+        if (startsWithShebang((args["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content)) return true
+        if (startsWithShebang((args["new_text"] as? JsonPrimitive)?.takeIf { it.isString }?.content)) return true
+        val edits = args["edits"] as? JsonArray ?: return false
+        return edits.any { el ->
+            val obj = el as? JsonObject ?: return@any false
+            startsWithShebang((obj["new_text"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
+        }
     }
 
     internal fun isSensitiveUiRouteSummary(routeSummary: String): Boolean {
@@ -196,12 +215,12 @@ internal object ToolPermissionGate {
             "restart_server" ->
                 Triple(AiToolRiskLevel.Dangerous, "重启 Minecraft 服务器，在线玩家将暂时掉线", true)
             "write_file", "upload_file" -> {
-                val path = args["path"]?.jsonPrimitive?.content.orEmpty()
-                val server = args["server"]?.jsonPrimitive?.content
+                val path = (args["path"] as? JsonPrimitive)?.content.orEmpty()
+                val server = (args["server"] as? JsonPrimitive)?.content
                 val exists = path.isNotBlank() && bridge.serverFileExists(path, server)
                 when {
-                    isExecutableOrScriptPath(path) ->
-                        Triple(AiToolRiskLevel.Dangerous, "将写入可执行/脚本文件（防提示注入需确认）：$path", true)
+                    isExecutableOrScriptPath(path) || hasShebangContent(args) ->
+                        Triple(AiToolRiskLevel.Dangerous, "将写入可执行/脚本文件（防提示注入需确认）：$path", false)
                     exists ->
                         Triple(AiToolRiskLevel.Dangerous, "将覆盖服务器中已存在的文件：$path", true)
                     else ->
@@ -209,9 +228,9 @@ internal object ToolPermissionGate {
                 }
             }
             "edit_file" -> {
-                val path = args["path"]?.jsonPrimitive?.content.orEmpty()
-                if (isExecutableOrScriptPath(path)) {
-                    Triple(AiToolRiskLevel.Dangerous, "将修改可执行/脚本文件（防提示注入需确认）：$path", true)
+                val path = (args["path"] as? JsonPrimitive)?.content.orEmpty()
+                if (isExecutableOrScriptPath(path) || hasShebangContent(args)) {
+                    Triple(AiToolRiskLevel.Dangerous, "将修改可执行/脚本文件（防提示注入需确认）：$path", false)
                 } else {
                     Triple(AiToolRiskLevel.SafeWrite, "局部修改服务器文本文件：$path", true)
                 }

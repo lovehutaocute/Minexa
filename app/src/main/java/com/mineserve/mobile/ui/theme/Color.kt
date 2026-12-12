@@ -196,3 +196,8 @@ val CoralSoft: Color @Composable get() = MaterialTheme.colorScheme.tertiaryConta
 val FieldBg: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 val TrackBg: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 val FieldGray: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
+
+// 语义辅助强调色（深浅模式自适应，避免业务页面硬编码十六进制色值）
+val Amber: Color @Composable get() = if (LocalSkin.current.isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+val SkyAccent: Color @Composable get() = if (LocalSkin.current.isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+val VioletAccent: Color @Composable get() = if (LocalSkin.current.isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)

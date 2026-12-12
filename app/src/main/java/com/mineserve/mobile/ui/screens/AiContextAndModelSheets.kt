@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -61,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +81,7 @@ import com.mineserve.mobile.ui.McSwitch
 import com.mineserve.mobile.ui.MonospaceCodeWell
 import com.mineserve.mobile.ui.StatusDotPill
 import com.mineserve.mobile.ui.TonalSurfaceCard
+import com.mineserve.mobile.ui.theme.Amber
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.DarkTerminalPalette
 import com.mineserve.mobile.ui.theme.FieldBg
@@ -89,6 +93,8 @@ import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.SkyAccent
+import com.mineserve.mobile.ui.theme.VioletAccent
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -105,9 +111,10 @@ internal fun formatCharCount(chars: Int): String = when {
     else -> "$chars 字"
 }
 
+@Composable
 internal fun contextUsageColor(percent: Int): Color = when {
     percent >= 85 -> Coral
-    percent >= 65 -> Color(0xFFD97706)
+    percent >= 65 -> Amber
     else -> Indigo
 }
 
@@ -317,11 +324,11 @@ internal fun AiContextSheet(
                     Spacer(Modifier.height(8.dp))
                     val total = snapshot.effectiveTotalChars.coerceAtLeast(1)
                     ContextBreakdownRow("系统提示词与环境快照", snapshot.systemPromptChars, total, Indigo)
-                    ContextBreakdownRow("工具定义（${snapshot.activeToolCount} 个）", snapshot.toolsSchemaChars, total, Color(0xFF0EA5E9))
+                    ContextBreakdownRow("工具定义（${snapshot.activeToolCount} 个）", snapshot.toolsSchemaChars, total, SkyAccent)
                     ContextBreakdownRow("活跃对话正文", snapshot.historyTextChars, total, Mint)
-                    ContextBreakdownRow("工具执行输出", snapshot.toolOutputChars, total, Color(0xFFD97706))
+                    ContextBreakdownRow("工具执行输出", snapshot.toolOutputChars, total, Amber)
                     if (snapshot.compactedSummaryChars > 0) {
-                        ContextBreakdownRow("已压缩历史摘要", snapshot.compactedSummaryChars, total, Color(0xFF8B5CF6))
+                        ContextBreakdownRow("已压缩历史摘要", snapshot.compactedSummaryChars, total, VioletAccent)
                     }
 
                     if (snapshot.loadedToolGroups.isNotEmpty()) {
@@ -474,7 +481,7 @@ internal fun AiContextSheet(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
-                                    color = Color.White
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text("压缩中…", fontSize = 12.sp)
@@ -677,11 +684,19 @@ private fun ContextMetricTile(
         modifier = modifier
             .clip(McShape.Row)
             .background(FieldBg.copy(alpha = 0.65f))
+            .border(1.dp, Line.copy(alpha = 0.28f), McShape.Row)
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Text(label, fontSize = 10.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(2.dp))
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -787,6 +802,9 @@ internal fun AiModelSwitcherSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (isActive) Modifier.background(IndigoSoft.copy(alpha = 0.25f)) else Modifier
+                                    )
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {

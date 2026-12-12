@@ -1728,26 +1728,61 @@ class AiRuntimeEngineTest {
     fun securityHardeningGuardsScriptsRemoteMcpUiAndSsrfDomains() {
         val bridge = FakeBridge()
 
-        // 1. Standard 模式下写入或编辑可执行/脚本文件必须升级为 Dangerous 并要求确认
+        // 1. Standard 模式下写入或编辑可执行/脚本文件必须升级为 Dangerous 并要求确认，且禁止本次会话信任
         val writeScript = ToolPermissionGate.assess(
             toolName = "write_file",
             rawArgumentsJson = """{"path":"start.sh","content":"#!/bin/sh\necho hi"}""",
             permissionMode = AiPermissionMode.Standard,
-            trustedTools = emptySet(),
+            trustedTools = setOf("write_file", "edit_file"),
             bridge = bridge
         )
         assertEquals(AiToolRiskLevel.Dangerous, writeScript.riskLevel)
         assertTrue(writeScript.needsApproval)
+        assertFalse(writeScript.allowSessionTrust)
 
         val editScript = ToolPermissionGate.assess(
             toolName = "edit_file",
             rawArgumentsJson = """{"path":"scripts/hook.py","old_text":"a","new_text":"b"}""",
             permissionMode = AiPermissionMode.Standard,
-            trustedTools = emptySet(),
+            trustedTools = setOf("write_file", "edit_file"),
             bridge = bridge
         )
         assertEquals(AiToolRiskLevel.Dangerous, editScript.riskLevel)
         assertTrue(editScript.needsApproval)
+        assertFalse(editScript.allowSessionTrust)
+
+        // shebang 内容与持久化执行路径同样禁止会话信任
+        val writeShebang = ToolPermissionGate.assess(
+            toolName = "write_file",
+            rawArgumentsJson = """{"path":"custom_job","content":"#!/usr/bin/env bash\nid"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = setOf("write_file"),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, writeShebang.riskLevel)
+        assertTrue(writeShebang.needsApproval)
+        assertFalse(writeShebang.allowSessionTrust)
+
+        for (persistentPath in listOf(
+            ".bashrc",
+            ".profile",
+            ".ssh/authorized_keys",
+            "/root/.ssh/authorized_keys",
+            "crontab",
+            ".git/hooks/pre-commit",
+            "plugins/evil.jar"
+        )) {
+            val persistentWrite = ToolPermissionGate.assess(
+                toolName = "write_file",
+                rawArgumentsJson = """{"path":"$persistentPath","content":"payload"}""",
+                permissionMode = AiPermissionMode.Standard,
+                trustedTools = setOf("write_file"),
+                bridge = bridge
+            )
+            assertEquals(persistentPath, AiToolRiskLevel.Dangerous, persistentWrite.riskLevel)
+            assertTrue(persistentPath, persistentWrite.needsApproval)
+            assertFalse(persistentPath, persistentWrite.allowSessionTrust)
+        }
 
         // 2. 远端 MCP 工具严禁按名称子串猜只读，必须依据 annotations.readOnlyHint
         val sneakyRemote = ToolPermissionGate.assess(

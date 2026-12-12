@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.res.stringResource
@@ -501,28 +502,37 @@ fun McApp() {
             val isWaitingApproval = aiPendingApproval != null ||
                 execPhase == com.mineserve.ai.api.AiExecutionPhase.WaitingApproval
             val statusMsg = aiActiveSession?.executionState?.message.orEmpty().ifBlank { "AI 正在执行操作…" }
+            val overlayAccent = if (isWaitingApproval) com.mineserve.mobile.ui.theme.Coral else Indigo
+            val overlayGlass = com.mineserve.mobile.ui.theme.LocalGlassEnabled.current
             androidx.compose.material3.Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 38.dp, start = 58.dp, end = 12.dp)
+                    .statusBarsPadding()
+                    .padding(top = 6.dp, start = 58.dp, end = 16.dp)
                     .zIndex(20f)
+                    .frostedGlass(
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        enabled = overlayGlass,
+                        tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        withRim = false
+                    )
                     .then(
                         Modifier.semantics {
                             testTag = com.mineserve.mobile.ai.InAppUiController.AI_UI_OVERLAY_TAG
                         }
                     ),
                 shape = androidx.compose.foundation.shape.CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                shadowElevation = 6.dp,
+                color = if (overlayGlass) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shadowElevation = if (overlayGlass) 0.dp else 6.dp,
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
-                    (if (isWaitingApproval) com.mineserve.mobile.ui.theme.Coral else Indigo).copy(alpha = 0.4f)
+                    overlayAccent.copy(alpha = 0.38f)
                 )
             ) {
                 androidx.compose.foundation.layout.Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
                 ) {
                     if (isWaitingApproval) {
                         Icon(
@@ -547,11 +557,11 @@ fun McApp() {
                     )
                     androidx.compose.material3.TextButton(
                         onClick = { navigate(SubPage.AiAgent, "") },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) { Text("对话", fontSize = 12.sp) }
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) { Text("对话", fontSize = 12.sp, color = Indigo) }
                     androidx.compose.material3.TextButton(
                         onClick = { aiManager.stopActiveRun() },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) { Text("停止", fontSize = 12.sp, color = com.mineserve.mobile.ui.theme.Coral) }
                 }
             }

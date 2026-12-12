@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -154,6 +155,7 @@ fun AiAgentSettingsSheet(
     val settings by manager.settings.collectAsState()
     val profiles by manager.profiles.collectAsState()
     val credRev by manager.credentialRevision.collectAsState()
+    val vaultError by manager.vaultError.collectAsState()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var editingProfile by remember { mutableStateOf<AiProviderProfile?>(null) }
@@ -168,6 +170,13 @@ fun AiAgentSettingsSheet(
 
     val activeProfile = remember(profiles, settings.activeProfileId) {
         profiles.firstOrNull { it.id == settings.activeProfileId } ?: profiles.firstOrNull()
+    }
+
+    LaunchedEffect(vaultError) {
+        val err = vaultError
+        if (!err.isNullOrBlank()) {
+            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+        }
     }
 
     val dexPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -233,6 +242,37 @@ fun AiAgentSettingsSheet(
                     }
                     TextButton(onClick = onDismiss) {
                         Text("完成", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = !vaultError.isNullOrBlank(),
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(McShape.Row)
+                            .background(CoralSoft)
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "密钥库错误：${vaultError.orEmpty()}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Coral,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { manager.clearVaultError() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("忽略", fontSize = 12.sp, color = Coral, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
@@ -593,6 +633,9 @@ private fun ModelAndCapabilitiesTab(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(
+                                    if (isActive) Modifier.background(IndigoSoft.copy(alpha = 0.25f)) else Modifier
+                                )
                                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1798,6 +1841,7 @@ private fun MetricTile(
         modifier = modifier
             .clip(McShape.Row)
             .background(FieldBg.copy(alpha = 0.65f))
+            .border(1.dp, Line.copy(alpha = 0.28f), McShape.Row)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.Start
     ) {
@@ -1807,6 +1851,7 @@ private fun MetricTile(
             text = value,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

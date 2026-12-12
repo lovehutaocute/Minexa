@@ -14,15 +14,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,7 +31,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,7 +45,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.ui.MonospaceCodeWell
@@ -48,8 +55,11 @@ import com.mineserve.mobile.ui.theme.DarkTerminalPalette
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Line
+import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
+import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Muted
+import kotlinx.coroutines.delay
 
 private sealed class MdBlock {
     data class Code(val lang: String, val content: String) : MdBlock()
@@ -75,39 +85,41 @@ fun AiMarkdownText(
     val codeBg = IndigoSoft.copy(alpha = 0.45f)
 
     SelectionContainer(modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            blocks.forEach { block ->
+        Column(verticalArrangement = Arrangement.spacedBy(McSpacing.CardGap)) {
+            blocks.forEachIndexed { blockIdx, block ->
                 when (block) {
                     is MdBlock.Heading -> {
                         val size = when (block.level) {
-                            1 -> 17.sp
-                            2 -> 15.5.sp
-                            else -> 14.5.sp
+                            1 -> 16.5.sp
+                            2 -> 15.sp
+                            else -> 14.sp
                         }
                         Text(
                             text = parseInlineMarkdown(block.text, codeBg, Indigo),
                             fontSize = size,
                             fontWeight = FontWeight.Bold,
                             color = textColor,
-                            lineHeight = (size.value + 6f).sp
+                            lineHeight = (size.value + 6f).sp,
+                            modifier = if (blockIdx > 0) Modifier.padding(top = 4.dp) else Modifier
                         )
                     }
                     is MdBlock.Quote -> {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
                                 .clip(McShape.Small)
                                 .background(IndigoSoft.copy(alpha = 0.28f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(18.dp)
+                                    .fillMaxHeight()
                                     .clip(McShape.Circle)
                                     .background(Indigo)
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(McSpacing.Row))
                             Text(
                                 text = parseInlineMarkdown(block.text, codeBg, Indigo),
                                 fontSize = 13.sp,
@@ -117,6 +129,13 @@ fun AiMarkdownText(
                         }
                     }
                     is MdBlock.Code -> {
+                        var copied by remember(block.content) { mutableStateOf(false) }
+                        LaunchedEffect(copied) {
+                            if (copied) {
+                                delay(1500L)
+                                copied = false
+                            }
+                        }
                         MonospaceCodeWell {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -133,15 +152,16 @@ fun AiMarkdownText(
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("code", block.content))
+                                        copied = true
                                         Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
                                     },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(McIcon.TouchCompact)
                                 ) {
                                     Icon(
-                                        Icons.Outlined.ContentCopy,
+                                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                                         contentDescription = "复制代码",
-                                        tint = DarkTerminalPalette.muted,
-                                        modifier = Modifier.size(14.dp)
+                                        tint = if (copied) DarkTerminalPalette.logSuccess else DarkTerminalPalette.muted,
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
@@ -360,11 +380,24 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         }
         if (trimmed.startsWith("> ")) {
             flushPara()
-            result += MdBlock.Quote(trimmed.removePrefix("> ").trim())
+            val quoteLines = mutableListOf(trimmed.removePrefix("> ").trim())
+            while (idx + 1 < lines.size) {
+                val nextTrimmed = lines[idx + 1].trimStart()
+                if (nextTrimmed.startsWith("> ")) {
+                    quoteLines += nextTrimmed.removePrefix("> ").trim()
+                    idx++
+                } else {
+                    break
+                }
+            }
+            result += MdBlock.Quote(quoteLines.joinToString("\n"))
             idx++
             continue
         }
+        val indentCount = line.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
         val normalized = when {
+            trimmed.startsWith("- ") && indentCount >= 2 -> "  ◦ " + trimmed.removePrefix("- ")
+            trimmed.startsWith("* ") && indentCount >= 2 -> "  ◦ " + trimmed.removePrefix("* ")
             trimmed.startsWith("- ") -> "• " + trimmed.removePrefix("- ")
             trimmed.startsWith("* ") -> "• " + trimmed.removePrefix("* ")
             else -> line
@@ -394,6 +427,16 @@ private fun parseInlineMarkdown(text: String, codeBg: Color, codeColor: Color): 
                 continue
             }
         }
+        if (text.startsWith("~~", i)) {
+            val end = text.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                append(text.substring(i + 2, end))
+                pop()
+                i = end + 2
+                continue
+            }
+        }
         if (text[i] == '`') {
             val end = text.indexOf('`', i + 1)
             if (end > i + 1) {
@@ -402,6 +445,30 @@ private fun parseInlineMarkdown(text: String, codeBg: Color, codeColor: Color): 
                 pop()
                 i = end + 1
                 continue
+            }
+        }
+        if (text[i] == '*' && (i + 1 >= text.length || text[i + 1] != ' ')) {
+            val end = text.indexOf('*', i + 1)
+            if (end > i + 1) {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                append(text.substring(i + 1, end))
+                pop()
+                i = end + 1
+                continue
+            }
+        }
+        if (text[i] == '[') {
+            val closeBracket = text.indexOf(']', i + 1)
+            if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                val closeParen = text.indexOf(')', closeBracket + 2)
+                if (closeParen > closeBracket + 2) {
+                    val label = text.substring(i + 1, closeBracket)
+                    pushStyle(SpanStyle(color = codeColor, textDecoration = TextDecoration.Underline))
+                    append(label)
+                    pop()
+                    i = closeParen + 1
+                    continue
+                }
             }
         }
         append(text[i])
