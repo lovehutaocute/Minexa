@@ -2055,7 +2055,12 @@
     <string name="tm_resume_scroll">از سرگیری پیمایش خودکار</string>
     <string name="tm_pause_scroll">توقف پیمایش خودکار</string>
     <string name="tm_copied">گزارش جاری کپی شد</string>
+    <string name="tm_copied_selection">متن انتخاب‌شده کپی شد</string>
     <string name="tm_copy_log">کپی گزارش جاری</string>
+    <string name="tm_selected_count">%1$d نویسه انتخاب شد</string>
+    <string name="tm_copy_selection">کپی</string>
+    <string name="tm_select_all">انتخاب همه</string>
+    <string name="tm_cancel_selection">لغو</string>
     <string name="tm_new_session">نشست جدید</string>
     <string name="tm_close">بستن</string>
     <string name="tm_done">پایان</string>

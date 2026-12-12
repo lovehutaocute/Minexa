@@ -137,6 +137,9 @@ class McApplication : Application(), Configuration.Provider {
     @Volatile private var termuxInstallJob: kotlinx.coroutines.Job? = null
     @Volatile private var backgroundWorkRegistered = false
     @Volatile private var notificationChannelsCreated = false
+    private val startedActivityCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val trimLock = Any()
+    private var delayedTrimJob: kotlinx.coroutines.Job? = null
 
     /**
      * 语言覆盖的唯一入口。
@@ -274,14 +277,20 @@ class McApplication : Application(), Configuration.Provider {
         aiAgentManager = AiAgentManager(this, repository, mcpServerManager)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
-            override fun onActivityStarted(activity: android.app.Activity) {}
+            override fun onActivityStarted(activity: android.app.Activity) {
+                startedActivityCount.incrementAndGet()
+                cancelDelayedImageCacheTrim()
+            }
             override fun onActivityResumed(activity: android.app.Activity) {
+                cancelDelayedImageCacheTrim()
                 aiAgentManager.uiController.onActivityResumed(activity)
             }
             override fun onActivityPaused(activity: android.app.Activity) {
                 aiAgentManager.uiController.onActivityPaused(activity)
             }
-            override fun onActivityStopped(activity: android.app.Activity) {}
+            override fun onActivityStopped(activity: android.app.Activity) {
+                startedActivityCount.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
+            }
             override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
             override fun onActivityDestroyed(activity: android.app.Activity) {
                 aiAgentManager.uiController.onActivityDestroyed(activity)
@@ -355,8 +364,9 @@ class McApplication : Application(), Configuration.Provider {
             kotlinx.coroutines.delay(3_000)
             val prefs = getSharedPreferences(BootReceiver.META_PREFS, Context.MODE_PRIVATE)
             if (prefs.getBoolean(BootReceiver.KEY_KEEP_ALIVE, true)) {
-                // 先排心跳闹钟再拉服务：即便这一次 startForegroundService 因厂商限制失败，
-                // 10 分钟后的心跳仍会重试，不会出现「开了一次没起来就再也没起来」。
+                // 省电设计：冷启动空闲时不预排 10 分钟唤醒闹钟，仅在 MC 服务端已在运行/启动中才立即续排；
+                // 服务启动后由 McForegroundService 按实际运行态或待机状态决定是否挂闹钟，
+                // 若此次 startForegroundService 因厂商后台限制失败，则交由下方 15 分钟周期的 WorkManager（KeepAliveWorker）兜底拉起并按需重连闹钟链。
                 if (runCatching { termuxRuntime.isMcRunning() || termuxRuntime.isStartupPending() }.getOrDefault(false)) {
                     runCatching { com.mineserve.mobile.service.KeepAliveWatchdog.schedule(this@McApplication) }
                 }
@@ -662,8 +672,36 @@ class McApplication : Application(), Configuration.Provider {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::skinRepository.isInitialized) {
-            skinRepository.trimImageCaches()
+        if (!::skinRepository.isInitialized) return
+        when (decideImageCacheTrim(level)) {
+            ImageTrimAction.IMMEDIATE -> {
+                cancelDelayedImageCacheTrim()
+                skinRepository.trimImageCaches()
+            }
+            ImageTrimAction.DELAYED -> scheduleDelayedImageCacheTrim()
+            ImageTrimAction.NONE -> Unit
+        }
+    }
+
+    private fun scheduleDelayedImageCacheTrim() {
+        synchronized(trimLock) {
+            if (delayedTrimJob?.isActive == true) return
+            delayedTrimJob = appScope.launch {
+                kotlinx.coroutines.delay(UI_HIDDEN_TRIM_DELAY_MS)
+                synchronized(trimLock) {
+                    if (startedActivityCount.get() == 0 && ::skinRepository.isInitialized) {
+                        skinRepository.trimImageCaches()
+                    }
+                    delayedTrimJob = null
+                }
+            }
+        }
+    }
+
+    private fun cancelDelayedImageCacheTrim() {
+        synchronized(trimLock) {
+            delayedTrimJob?.cancel()
+            delayedTrimJob = null
         }
     }
 
@@ -682,6 +720,22 @@ class McApplication : Application(), Configuration.Provider {
     }
 
     companion object {
+        internal const val UI_HIDDEN_TRIM_DELAY_MS = 60_000L
+
+        internal enum class ImageTrimAction {
+            NONE,
+            DELAYED,
+            IMMEDIATE
+        }
+
+        @Suppress("DEPRECATION")
+        internal fun decideImageCacheTrim(level: Int): ImageTrimAction = when {
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> ImageTrimAction.IMMEDIATE
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> ImageTrimAction.DELAYED
+            else -> ImageTrimAction.NONE
+        }
+
         @Volatile private var instance: McApplication? = null
         fun get(): McApplication = instance!!
         fun get(context: Context): McApplication =

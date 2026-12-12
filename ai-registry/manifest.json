@@ -1,28 +1,28 @@
 {
   "schemaVersion": 1,
   "registryRepo": "lovehutaocute/Minexa",
-  "updatedAt": "2026-12-12T07:41:21.591476600Z",
+  "updatedAt": "2026-12-12T12:02:17.276425500Z",
   "runtime": {
-    "versionName": "1.4.6",
-    "versionCode": 14,
+    "versionName": "1.4.7",
+    "versionCode": 15,
     "abiVersion": 4,
     "minAppVersionCode": 70,
     "size": 456208,
-    "sha256": "2ac3355bb076673e8dc729d96110a130239aa5a0b4b456f1aca32d21a9dc83a9",
+    "sha256": "da3fe7f7a6ae12aaf34967d60e5fb7b4c1e2c946aabc89fba3e9ab813f7c9af0",
     "urls": [
-      "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.6/ai-agent-runtime.dex",
-      "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.6/ai-agent-runtime.dex",
-      "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.6/ai-agent-runtime.dex"
+      "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
+      "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
+      "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex"
     ]
   },
   "toolPack": {
-    "version": "1.4.6",
+    "version": "1.4.7",
     "size": 14393,
-    "sha256": "6b9532858d8c3105f2092dd772e008ab7e51d51cc944ef05118651a2274a4d6d",
+    "sha256": "b5bf7f99a31be88418acea16c07a241d3ecc5d1e6f858c8df1343210a6f64697",
     "urls": [
-      "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.6/tool-pack.json",
-      "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.6/tool-pack.json",
-      "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.6/tool-pack.json"
+      "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/tool-pack.json",
+      "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/tool-pack.json",
+      "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.7/tool-pack.json"
     ]
   }
 }

@@ -2099,7 +2099,12 @@
     <string name="tm_resume_scroll">繼續自動捲動</string>
     <string name="tm_pause_scroll">暫停自動捲動</string>
     <string name="tm_copied">已複製目前日誌</string>
+    <string name="tm_copied_selection">已複製選取文字</string>
     <string name="tm_copy_log">複製目前日誌</string>
+    <string name="tm_selected_count">已選取 %1$d 字</string>
+    <string name="tm_copy_selection">複製</string>
+    <string name="tm_select_all">全選</string>
+    <string name="tm_cancel_selection">取消</string>
     <string name="tm_new_session">新增工作階段</string>
     <string name="tm_close">關閉</string>
     <string name="tm_done">完成</string>

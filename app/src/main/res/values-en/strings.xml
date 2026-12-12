@@ -2083,7 +2083,12 @@
     <string name="tm_resume_scroll">Resume auto-scroll</string>
     <string name="tm_pause_scroll">Pause auto-scroll</string>
     <string name="tm_copied">Log copied</string>
+    <string name="tm_copied_selection">Selection copied</string>
     <string name="tm_copy_log">Copy this log</string>
+    <string name="tm_selected_count">%1$d chars selected</string>
+    <string name="tm_copy_selection">Copy</string>
+    <string name="tm_select_all">Select all</string>
+    <string name="tm_cancel_selection">Cancel</string>
     <string name="tm_new_session">New session</string>
     <string name="tm_close">Close</string>
     <string name="tm_done">Done</string>

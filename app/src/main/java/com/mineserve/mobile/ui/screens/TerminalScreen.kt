@@ -268,6 +268,15 @@ private fun TerminalPane(
     var autoScrollPaused by rememberSaveable(active.id) { mutableStateOf(false) }
     var pendingDangerousCommand by remember { mutableStateOf<String?>(null) }
     val listState = remember(active.id) { LazyListState() }
+    val ptySelection = remember(active.id, rawMode) { PtySelectionController() }
+    val usePtyViewport = !(active.type == TerminalSessionType.Minecraft && !rawMode)
+
+    val copyToClipboard: (String, Int) -> Unit = { text, toastResId ->
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val safeText = if (text.length > 240_000) text.takeLast(240_000) else text
+        runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(active.name, safeText)) }
+        Toast.makeText(context, context.getString(toastResId), Toast.LENGTH_SHORT).show()
+    }
 
     LaunchedEffect(translateLogs, isChineseUi) {
         vm.setLogTranslationEnabled(translateLogs && isChineseUi)
@@ -441,20 +450,27 @@ private fun TerminalPane(
                 autoScrollPaused = autoScrollPaused,
                 onTogglePause = { autoScrollPaused = !autoScrollPaused },
                 onCopy = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val rawText = if (active.type == TerminalSessionType.Minecraft && !rawMode) {
-                        val original = vm.consoleLines.value
-                        if (original.isNotEmpty()) {
-                            original.joinToString("\n")
+                    val selected = if (usePtyViewport && ptySelection.hasSelection) {
+                        ptySelection.selectedText()
+                    } else {
+                        ""
+                    }
+                    if (selected.isNotEmpty()) {
+                        copyToClipboard(selected, R.string.tm_copied_selection)
+                        ptySelection.clear()
+                    } else {
+                        val rawText = if (!usePtyViewport) {
+                            val original = vm.consoleLines.value
+                            if (original.isNotEmpty()) {
+                                original.joinToString("\n")
+                            } else {
+                                activeSnapshot.lines.joinToString("\n") { it.plainText }
+                            }
                         } else {
                             activeSnapshot.lines.joinToString("\n") { it.plainText }
                         }
-                    } else {
-                        activeSnapshot.lines.joinToString("\n") { it.plainText }
+                        copyToClipboard(rawText, R.string.tm_copied)
                     }
-                    val safeText = if (rawText.length > 240_000) rawText.takeLast(240_000) else rawText
-                    runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(active.name, safeText)) }
-                    Toast.makeText(context, context.getString(R.string.tm_copied), Toast.LENGTH_SHORT).show()
                 },
                 onClear = clearSession,
                 onNewSession = { showContainerPicker = true },
@@ -497,7 +513,7 @@ private fun TerminalPane(
                     )
                 }
                 key(active.id, rawMode) {
-                    if (active.type == TerminalSessionType.Minecraft && !rawMode) {
+                    if (!usePtyViewport) {
                         McLineConsoleViewport(
                             lines = mcConsoleLines,
                             emptyMessage = stringResource(R.string.tm_empty),
@@ -518,6 +534,7 @@ private fun TerminalPane(
                             rawMode = rawMode,
                             listState = listState,
                             autoScrollPaused = autoScrollPaused,
+                            selectionController = ptySelection,
                             pal = pal,
                             onResize = { cols, rows -> vm.resizeTerminalSession(active.id, cols, rows) },
                             onTapTerminal = {
@@ -528,6 +545,24 @@ private fun TerminalPane(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+                }
+                if (usePtyViewport && ptySelection.hasSelection) {
+                    // Overlay above PtyTerminalView so entering/leaving selection never resizes
+                    // the canvas or shifts lines away from the user's finger.
+                    TerminalSelectionActionBar(
+                        selectedCount = ptySelection.selectedLength,
+                        onCopySelection = {
+                            val selected = ptySelection.selectedText()
+                            if (selected.isNotEmpty()) {
+                                copyToClipboard(selected, R.string.tm_copied_selection)
+                            }
+                            ptySelection.clear()
+                        },
+                        onSelectAll = { ptySelection.selectAll() },
+                        onCancel = { ptySelection.clear() },
+                        pal = pal,
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
                 }
             }
         }
@@ -819,6 +854,75 @@ private fun McLineConsoleViewport(
     }
 }
 
+private class PtySelectionController {
+    var view: com.mineserve.mobile.ui.terminal.PtyTerminalView? = null
+    var hasSelection by mutableStateOf(false)
+    var selectedLength by mutableIntStateOf(0)
+
+    fun selectedText(): String = view?.getSelectedText().orEmpty()
+    fun selectAll() { view?.selectAll() }
+    fun clear() { view?.clearSelection() }
+}
+
+@Composable
+private fun TerminalSelectionActionBar(
+    selectedCount: Int,
+    onCopySelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onCancel: () -> Unit,
+    pal: TerminalPalette,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(pal.bar.copy(alpha = 0.94f))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.tm_selected_count, selectedCount),
+            color = pal.ink,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .clip(McShape.ControlCompact)
+                .background(pal.chipBg)
+                .clickable(onClick = onSelectAll)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(stringResource(R.string.tm_select_all), color = pal.ink, fontSize = 11.sp)
+        }
+        Box(
+            modifier = Modifier
+                .clip(McShape.ControlCompact)
+                .background(pal.accent)
+                .clickable(onClick = onCopySelection)
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        ) {
+            Text(
+                stringResource(R.string.tm_copy_selection),
+                color = pal.onAccent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(McShape.ControlCompact)
+                .background(pal.chipBg)
+                .clickable(onClick = onCancel)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(stringResource(R.string.tm_cancel_selection), color = pal.muted, fontSize = 11.sp)
+        }
+    }
+}
+
 @Suppress("UNUSED_PARAMETER")
 @Composable
 private fun PtyTerminalViewport(
@@ -828,12 +932,17 @@ private fun PtyTerminalViewport(
     rawMode: Boolean,
     listState: LazyListState,
     autoScrollPaused: Boolean,
+    selectionController: PtySelectionController,
     pal: TerminalPalette,
     onResize: (Int, Int) -> Unit,
     onTapTerminal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (snapshot.lines.isEmpty()) {
+        LaunchedEffect(selectionController) {
+            selectionController.hasSelection = false
+            selectionController.selectedLength = 0
+        }
         BoxWithConstraints(
             modifier = modifier
                 .clickable(
@@ -875,17 +984,29 @@ private fun PtyTerminalViewport(
     val surfaceColorArgb = pal.surface.toArgb()
     val cursorBgArgb = pal.accent.copy(alpha = 0.75f).toArgb()
     val cursorTextArgb = pal.onAccent.toArgb()
+    val selectionBgArgb = pal.accent.copy(alpha = 0.35f).toArgb()
+    val selectionHandleArgb = pal.accent.toArgb()
 
     AndroidView(
         factory = { ctx ->
             com.mineserve.mobile.ui.terminal.PtyTerminalView(ctx).apply {
+                selectionController.view = this
                 this.onResizeGrid = { cols, rows -> pendingGrid = cols to rows }
                 this.onTapTerminal = { latestOnTap() }
+                this.onSelectionChanged = { hasSel, len ->
+                    selectionController.hasSelection = hasSel
+                    selectionController.selectedLength = len
+                }
             }
         },
         update = { view ->
+            selectionController.view = view
             view.onResizeGrid = { cols, rows -> pendingGrid = cols to rows }
             view.onTapTerminal = { latestOnTap() }
+            view.onSelectionChanged = { hasSel, len ->
+                selectionController.hasSelection = hasSel
+                selectionController.selectedLength = len
+            }
             view.updateState(
                 snapshot = snapshot,
                 rawMode = rawMode,
@@ -893,7 +1014,9 @@ private fun PtyTerminalViewport(
                 defaultTextColor = defaultColorArgb,
                 surfaceBgColor = surfaceColorArgb,
                 cursorBgColor = cursorBgArgb,
-                cursorTextColor = cursorTextArgb
+                cursorTextColor = cursorTextArgb,
+                selectionBgColor = selectionBgArgb,
+                selectionHandleColor = selectionHandleArgb
             )
         },
         modifier = modifier
