@@ -58,6 +58,28 @@ class AiHostInstallerAndVaultTest {
         val sources = AiRegistryConfig.manifestSources(DownloadMirror.Auto)
         assertTrue(sources.isNotEmpty())
         assertTrue(sources.all { it.url.contains("lovehutaocute/Minexa") && it.url.contains("/ai-registry/manifest.json") })
+        assertTrue(
+            "manifestSources must prefer raw.githubusercontent.com first to avoid jsDelivr 12h cache",
+            sources.first().url.startsWith("https://raw.githubusercontent.com/")
+        )
+        assertTrue(
+            "manifestSources must keep jsDelivr as fallback",
+            sources.any { it.url.startsWith("https://cdn.jsdelivr.net/") }
+        )
+
+        val mirrorSources = AiRegistryConfig.manifestSources(DownloadMirror.GhProxy)
+        assertTrue(mirrorSources.first().url.startsWith("https://raw.githubusercontent.com/"))
+
+        val artifactInput = listOf(
+            "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
+            "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
+            "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex"
+        )
+        val artifactSources = AiRegistryConfig.artifactSources(artifactInput, DownloadMirror.Auto)
+        assertTrue(
+            "artifactSources must still prefer jsDelivr first",
+            artifactSources.first().url.startsWith("https://cdn.jsdelivr.net/")
+        )
 
         val custom = AiRegistryConfig.manifestSources(DownloadMirror.Auto, "https://example.com/custom-manifest.json")
         assertEquals(1, custom.size)
@@ -96,44 +118,44 @@ class AiHostInstallerAndVaultTest {
         }
     }
 
+    private fun buildTestManifestBody(ver: String, code: Int, sha: String = "a".repeat(64)): String = """
+        {
+          "schemaVersion": 1,
+          "runtime": {"versionName": "$ver", "versionCode": $code, "abiVersion": 4, "minAppVersionCode": 1, "size": 256, "sha256": "$sha", "urls": ["https://example.com/$ver.dex"]},
+          "toolPack": {"version": "$ver", "size": 64, "sha256": "$sha", "urls": ["https://example.com/$ver.json"]}
+        }
+    """.trimIndent()
+
+    private fun startMockManifestServer(ss: java.net.ServerSocket, delayMs: Long, payload: String) {
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!ss.isClosed) {
+                val sock = runCatching { ss.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.use { s ->
+                        val r = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        if (delayMs > 0) Thread.sleep(delayMs)
+                        val bytes = payload.toByteArray(Charsets.UTF_8)
+                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        s.getOutputStream().write(hdr.toByteArray(Charsets.US_ASCII))
+                        s.getOutputStream().write(bytes)
+                        s.getOutputStream().flush()
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     fun installerPrefersHighestVersionCodeWhenStaleCdnMirrorRepliesFirst() = runBlocking {
         val dir = Files.createTempDirectory("ai-stale-cdn-test").toFile()
         val fastStaleServer = java.net.ServerSocket(0)
         val slowerFreshServer = java.net.ServerSocket(0)
-        val validSha = "a".repeat(64)
-        fun manifestBody(ver: String, code: Int) = """
-            {
-              "schemaVersion": 1,
-              "runtime": {"versionName": "$ver", "versionCode": $code, "abiVersion": 4, "minAppVersionCode": 1, "size": 256, "sha256": "$validSha", "urls": ["https://example.com/$ver.dex"]},
-              "toolPack": {"version": "$ver", "size": 64, "sha256": "$validSha", "urls": ["https://example.com/$ver.json"]}
-            }
-        """.trimIndent()
-
-        fun startMock(ss: java.net.ServerSocket, delayMs: Long, payload: String) {
-            kotlin.concurrent.thread(isDaemon = true) {
-                while (!ss.isClosed) {
-                    val sock = runCatching { ss.accept() }.getOrNull() ?: break
-                    runCatching {
-                        sock.use { s ->
-                            val r = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
-                            while (true) {
-                                val line = r.readLine() ?: break
-                                if (line.isEmpty()) break
-                            }
-                            if (delayMs > 0) Thread.sleep(delayMs)
-                            val bytes = payload.toByteArray(Charsets.UTF_8)
-                            val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                            s.getOutputStream().write(hdr.toByteArray(Charsets.US_ASCII))
-                            s.getOutputStream().write(bytes)
-                            s.getOutputStream().flush()
-                        }
-                    }
-                }
-            }
-        }
-        startMock(fastStaleServer, 0L, manifestBody("1.1.0", 2))
-        startMock(slowerFreshServer, 180L, manifestBody("1.1.2", 4))
+        startMockManifestServer(fastStaleServer, 0L, buildTestManifestBody("1.1.0", 2))
+        startMockManifestServer(slowerFreshServer, 180L, buildTestManifestBody("1.1.2", 4))
 
         try {
             val installer = AiComponentInstaller(dir, appVersionCode = 70)
@@ -145,6 +167,31 @@ class AiHostInstallerAndVaultTest {
             assertEquals("FreshOrigin", chosenSrc.label)
             assertEquals(4, manifest.runtime?.versionCode)
             assertEquals("1.1.2", manifest.runtime?.versionName)
+        } finally {
+            fastStaleServer.close()
+            slowerFreshServer.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun installerWaitsExtendedGraceWhenCachedManifestMatchesInstalledAndNewerArrivesAfter1200ms() = runBlocking {
+        val dir = Files.createTempDirectory("ai-stale-cache-1200ms-test").toFile()
+        val fastStaleServer = java.net.ServerSocket(0)
+        val slowerFreshServer = java.net.ServerSocket(0)
+        startMockManifestServer(fastStaleServer, 0L, buildTestManifestBody("1.4.6", 14))
+        startMockManifestServer(slowerFreshServer, 1_200L, buildTestManifestBody("1.4.7", 15))
+
+        try {
+            val installer = AiComponentInstaller(dir, appVersionCode = 70)
+            val sources = listOf(
+                com.mineserve.mobile.data.DownloadSource("FastStaleCDN", "http://127.0.0.1:${fastStaleServer.localPort}/manifest.json"),
+                com.mineserve.mobile.data.DownloadSource("FreshOrigin", "http://127.0.0.1:${slowerFreshServer.localPort}/manifest.json")
+            )
+            val (_, chosenSrc, manifest) = installer.raceFetchBestManifestForTest(sources, currentInstalledCode = 14)
+            assertEquals("FreshOrigin", chosenSrc.label)
+            assertEquals(15, manifest.runtime?.versionCode)
+            assertEquals("1.4.7", manifest.runtime?.versionName)
         } finally {
             fastStaleServer.close()
             slowerFreshServer.close()

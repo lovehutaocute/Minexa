@@ -98,6 +98,7 @@ pwsh tools/list-git-nodes.ps1    # 列出主库（镜像存在时连带镜像）
 4. 推送：`git push origin master --follow-tags`。
 5. 校验：`git ls-remote --tags origin | grep vX.Y.Z`（确认标签真的到了远端；
    镜像已停用，本地没有第二份副本可对照）。
+6. 若本次推送同步更新了 `ai-registry/manifest.json`，在旧版客户端（`<= 1.5.9 / 70`）仍在使用 jsDelivr `@master` 优先拉取期间，推送后手动刷新一次 jsDelivr 缓存：`https://purge.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/manifest.json`（详见 [`ai-registry/README.md`](../ai-registry/README.md)）。
 
 ## 7. 仓库配置
 

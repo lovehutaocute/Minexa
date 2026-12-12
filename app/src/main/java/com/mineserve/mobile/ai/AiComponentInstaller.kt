@@ -431,8 +431,8 @@ class AiComponentInstaller(
 
     /**
      * 并发竞速获取最优 manifest.json：
-     * 命中首个有效清单后短暂等待同批快源（1.2s）并优先选择 `versionCode` 最高的版本，
-     * 防止单个 CDN 节点缓存尚未失效时返回旧版本导致误报或意外降级。
+     * 命中首个有效清单后短暂等待同批源（已命中更高版本 wait 600ms，否则等待 3000ms）并优先选择 `versionCode` 最高的版本，
+     * 防止单个 CDN 节点缓存尚未失效时返回旧版本导致误报“已是最新”或意外降级。
      */
     internal suspend fun raceFetchBestManifestForTest(
         sources: List<DownloadSource>,
@@ -509,7 +509,11 @@ class AiComponentInstaller(
                     val waitMs = if (firstHitAtMs == 0L) {
                         overallTimeoutMs
                     } else {
-                        val grace = if (validHits.any { it.versionCode > currentInstalledCode }) 600L else 1_600L
+                        val grace = if (validHits.any { it.versionCode > currentInstalledCode }) {
+                            MANIFEST_UPGRADE_GRACE_MS
+                        } else {
+                            MANIFEST_STALE_WAIT_GRACE_MS
+                        }
                         (firstHitAtMs + grace - System.currentTimeMillis()).coerceAtLeast(1L)
                     }
                     val out = if (firstHitAtMs == 0L) {
@@ -891,6 +895,8 @@ class AiComponentInstaller(
         private const val LEGACY_RUNTIME_DEX_NAME = "ai-agent-runtime.dex"
         private const val MANIFEST_OVERALL_TIMEOUT_MS = 10_000L
         private const val ARTIFACT_OVERALL_TIMEOUT_MS = 20_000L
+        private const val MANIFEST_UPGRADE_GRACE_MS = 600L
+        private const val MANIFEST_STALE_WAIT_GRACE_MS = 3_000L
 
         private val raceExecutor = Executors.newCachedThreadPool { r ->
             Thread(r, "ai-comp-race").apply { isDaemon = true }

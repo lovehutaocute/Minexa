@@ -32,7 +32,7 @@ object AiRegistryConfig {
     }
 
     /**
-     * 构造 `manifest.json` 的多源下载地址列表（自定义清单地址优先；否则按用户下载镜像偏好 + jsDelivr + GitHub 直连回退）。
+     * 构造 `manifest.json` 的多源下载地址列表（自定义清单地址优先；否则 GitHub 直连优先以避开 jsDelivr `@master` 12h 缓存，jsDelivr 与反代作为后备）。
      */
     fun manifestSources(
         preferredMirror: DownloadMirror,
@@ -49,8 +49,9 @@ object AiRegistryConfig {
         val jsdelivr = "https://cdn.jsdelivr.net/gh/$DEFAULT_REGISTRY_REPO@$DEFAULT_REGISTRY_BRANCH/$DEFAULT_REGISTRY_DIR/manifest.json"
         val fastlyJsdelivr = "https://fastly.jsdelivr.net/gh/$DEFAULT_REGISTRY_REPO@$DEFAULT_REGISTRY_BRANCH/$DEFAULT_REGISTRY_DIR/manifest.json"
         return buildMirroredSources(
-            rawUrls = listOf(jsdelivr, fastlyJsdelivr, rawGithub),
-            preferredMirror = preferredMirror
+            rawUrls = listOf(rawGithub, jsdelivr, fastlyJsdelivr),
+            preferredMirror = preferredMirror,
+            preferGithubDirect = true
         )
     }
 
@@ -60,11 +61,12 @@ object AiRegistryConfig {
     fun artifactSources(
         urls: List<String>,
         preferredMirror: DownloadMirror
-    ): List<DownloadSource> = buildMirroredSources(urls, preferredMirror)
+    ): List<DownloadSource> = buildMirroredSources(urls, preferredMirror, preferGithubDirect = false)
 
     private fun buildMirroredSources(
         rawUrls: List<String>,
-        preferredMirror: DownloadMirror
+        preferredMirror: DownloadMirror,
+        preferGithubDirect: Boolean = false
     ): List<DownloadSource> {
         val cleaned = rawUrls.map { it.trim() }.filter { isSecureHttpsUrl(it) }
         val result = mutableListOf<DownloadSource>()
@@ -77,13 +79,6 @@ object AiRegistryConfig {
         val githubUrls = cleaned.filter { isGithubDirectUrl(it) }
         val nonGithubUrls = cleaned.filterNot { isGithubDirectUrl(it) }
 
-        // 1. 优先尝试非 GitHub 边缘 CDN（如 jsDelivr），对国内通常最快
-        nonGithubUrls.forEachIndexed { idx, url ->
-            val host = runCatching { java.net.URI(url).host ?: "CDN-${idx + 1}" }.getOrDefault("CDN-${idx + 1}")
-            add(host, url)
-        }
-
-        // 2. GitHub URL 按镜像顺序包装
         val orderedMirrors = buildList {
             if (preferredMirror != DownloadMirror.Auto && !preferredMirror.retired && preferredMirror != DownloadMirror.GitHub) {
                 add(preferredMirror)
@@ -92,17 +87,42 @@ object AiRegistryConfig {
                 if (m != DownloadMirror.GitHub && m !in this) add(m)
             }
         }
-        for (mirror in orderedMirrors) {
-            val prefix = mirror.proxyPrefix
-            if (prefix.isEmpty()) continue
-            for (url in githubUrls) {
-                add("${mirror.displayName}", prefix + url)
+
+        fun addNonGithub() {
+            nonGithubUrls.forEachIndexed { idx, url ->
+                val host = runCatching { java.net.URI(url).host ?: "CDN-${idx + 1}" }.getOrDefault("CDN-${idx + 1}")
+                add(host, url)
             }
         }
 
-        // 3. GitHub 直连兜底
-        for (url in githubUrls) {
-            add("GitHub 直连", url)
+        fun addMirroredGithub() {
+            for (mirror in orderedMirrors) {
+                val prefix = mirror.proxyPrefix
+                if (prefix.isEmpty()) continue
+                for (url in githubUrls) {
+                    add("${mirror.displayName}", prefix + url)
+                }
+            }
+        }
+
+        fun addGithubDirect() {
+            for (url in githubUrls) {
+                add("GitHub 直连", url)
+            }
+        }
+
+        if (preferGithubDirect) {
+            // 清单需尽快感知新版，优先直连 raw.githubusercontent.com 绕过 jsDelivr 缓存，CDN 与反代作后备
+            addGithubDirect()
+            addNonGithub()
+            addMirroredGithub()
+        } else {
+            // 1. 优先尝试非 GitHub 边缘 CDN（如 jsDelivr），对国内通常最快
+            addNonGithub()
+            // 2. GitHub URL 按镜像顺序包装
+            addMirroredGithub()
+            // 3. GitHub 直连兜底
+            addGithubDirect()
         }
 
         return result
