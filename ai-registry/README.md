@@ -20,8 +20,8 @@
 
 ## CDN 缓存与发布注意事项
 
-- **客户端拉取策略**：自下一个大于 `1.5.9`（`versionCode 70`）的 App 版本起，客户端在拉取 `manifest.json` 时会优先直连 `raw.githubusercontent.com`（`preferGithubDirect = true`），并将 jsDelivr 与反代作为后备；当已命中版本均 `<=` 本地已装版本时，竞速等待延长至 `3000ms`（命中更高版本仍于 `600ms` 收口），以避开 jsDelivr `@master` 的 12 小时缓存滞后。而 `ai-agent-runtime.dex` 与 `tool-pack.json` 带版本号路径不变，仍走 jsDelivr 优先。
-- **App 发版前及旧版兼容**：当前主程序版本为 `1.5.9`（`versionCode 70`），该客户端修改需 **App 发版后**才会对用户生效；在发版前（以及存量 `<= 1.5.9 / 70` 用户尚未升级期间），推送 `ai-registry/` 更新至 `master` 后，仍需**手动 purge jsDelivr 缓存**：
+- **客户端拉取策略**：自 `1.6.0`（`versionCode 71`）版本起，客户端在拉取 `manifest.json` 时会优先直连 `raw.githubusercontent.com`（`preferGithubDirect = true`），并将 jsDelivr 与反代作为后备；当已命中版本均 `<=` 本地已装版本时，竞速等待延长至 `3000ms`（命中更高版本仍于 `600ms` 收口），以避开 jsDelivr `@master` 的 12 小时缓存滞后。而 `ai-agent-runtime.dex` 与 `tool-pack.json` 带版本号路径不变，仍走 jsDelivr 优先。
+- **旧版兼容（`<= 1.5.9 / 70`）**：在存量 `1.5.9`（`versionCode 70`）及更早版本客户端尚未全部升级到 `1.6.0+` 期间，推送 `ai-registry/` 更新至 `master` 后，仍需**手动 purge jsDelivr 缓存**：
 
 ```bash
 curl -fsSL "https://purge.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/manifest.json"

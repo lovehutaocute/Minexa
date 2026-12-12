@@ -1,5 +1,31 @@
 # 更新日志
 
+## 1.6.0（versionCode 71）
+
+① **AI Agent 智能助手与独立 OTA 分发**
+- 新增动态加载模块 `ai-agent-runtime`（当前内置对接至 `v1.4.7` / `versionCode 15`，不占用主安装包体积）与对话/配置界面，支持多模型预设、上下文自动压缩（`ContextCompactor`）、应用内导航联动（`InAppUiController`）与多引擎融合联网检索（含网页正文抽取与 `SsrfGuard` 内网防护）。
+- 安全与校验加固：`AiCredentialVault` 在无 AndroidKeyStore 时拒绝明文回退并提高密钥掩码阈值；强制 HTTPS 下载清单与产物、前置校验 ABI 与 `minAppVersionCode`、按内容哈希隔离 DEX 并清理过期缓存；通过不可信内容围栏、脚本写入确认、MCP `readOnlyHint` 与敏感界面防护落实分层权限门控。
+- 解决清单 CDN 12 小时缓存滞后：`manifestSources` 改为优先直连 `raw.githubusercontent.com`（jsDelivr 与反代后备），当命中版本均不超过已装版本时竞速等待延长至 `3000ms`。
+
+② **终端 Canvas 自绘、中文测量排版与选择复制**
+- 终端由 `LazyColumn<Text>` 升级为自绘不透明画布 `PtyTerminalView` 与原生数组行缓冲 `TerminalBuffer`，配合 33ms 自适应批刷新与持久化会话日志流，彻底消除高频日志刷屏掉帧。
+- 新增 `TerminalLineLayout`，基于 `paint.measureText` 实测宽度推进字形位置，修复纯中文、中英混排与含 Emoji 日志字距错位或重叠问题。
+- 恢复 Canvas 终端局部选择复制：支持长按进选择模式、拖动手柄调整行列选区与剪贴板复制。
+
+③ **包体瘦身、内存优化与合规后台保活**
+- `Box64`（`box64.xz`）与 `x86libs.tar.xz` 外置到独立托管仓库并结合多路 HTTPS 镜像与 SHA-256 / ELF 架构校验按需下载，大幅缩减 Release 安装包体积；同步建立真机性能基线文档 `docs/perf-baseline.md`。
+- 优化后台资源与省电策略：`McApplication` 对 `TRIM_MEMORY_UI_HIDDEN` 的背景位图释放延迟 60 秒执行（切回前台取消，避免秒回首帧闪背景），仅内存危急时立即释放；收紧 `McWifi` 与心跳闹钟/Watchdog/WidgetUpdater 调度，仅在 MC 服务端运行时调度保活心跳。
+
+④ **运行时与服务端重构、整机诊断与更新链路优化**
+- 系统性拆分 `TermuxRuntime` 与 `McServerController`（抽离 `McProcessSupervisor`、JVM/BDS/Shell 启动器、信任库管理、诊断采样、核心下载与生命周期编排器），消除嵌套 `runBlocking` 与主线程偏好/文件 IO，统一全局 `McServerController` 单例并加固进程锁与退出清理。
+- 改进整机与进程 CPU 诊断：`DeviceCpuMath` 在系统限制 `/proc/stat` 时回退至基于 `cpu_capacity` / `maxFreq` 算力加权与 EMA 平滑的 `cpufreq` 估算（计入离线核心），`McProcessCpuMath` 完善含空格/括号进程名的 `/proc/<pid>/stat` 解析。
+- 升级 `AppUpdateService`（可取消阻塞 HTTP 请求与 GitHub API/Atom 多源竞速、支持密钥轮换验签）、MCP 工具目录/执行器、插件列表与崩溃报告分析流程。
+
+### 兼容性
+
+- 需要 Android 8.0（API 26）及以上，仅提供 `arm64-v8a`
+- 签名密钥不变，可直接覆盖安装；服务器、世界与设置不受影响
+
 ## 1.5.9（versionCode 70）
 
 ① **Android 16（`targetSdk 36`）适配与 16 KB 页对齐**
