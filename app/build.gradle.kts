@@ -36,9 +36,9 @@ android {
     }
 
     androidResources {
-        // 仅保留应用支持的 4 种语言（zh / zh-TW / en / fa），裁掉 AndroidX/Material 自带的 80+ 冗余语言表，
+        // 仅保留应用支持的 5 种语言（zh / zh-TW / en / de / fa），裁掉 AndroidX/Material 自带的 80+ 冗余语言表，
         // 直接缩减未压缩 STORED 的 resources.arsc 体积。
-        localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "en", "fa")
+        localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "en", "de", "fa")
         // .xz 已采用 LZMA2 + BCJ 极限压缩，APK 打包直接 STORED 避免无意义的二次 DEFLATE。
         noCompress += listOf("xz")
     }
