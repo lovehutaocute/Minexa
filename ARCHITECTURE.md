@@ -1,23 +1,43 @@
 # Minexa 技术架构
 
+> 本文记录 Minexa（当前 **v1.6.1 / versionCode 72**，`targetSdk 36`，`arm64-v8a`，16 KB 页对齐）的运行时链路、容器治理、并发不变量与 1.6.0～1.6.1 架构演进。
+> 相关文档：[简体中文 README](./README.zh-CN.md) · [English README](./README.md) · [更新日志](./CHANGELOG.md)
+
+## 目录
+
+- [范围](#范围)
+- [运行时与进程链路](#运行时与进程链路)
+- [存储布局](#存储布局)
+- [服务端生命周期](#服务端生命周期)
+- [容器与运行环境的增删](#容器与运行环境的增删)
+- [下载与导入](#下载与导入)
+- [UI 结构与导航](#ui-结构与导航)
+- [后台运行与状态](#后台运行与状态)
+- [配置写入与并发](#配置写入与并发)
+- [日志、崩溃与网络](#日志崩溃与网络)
+- [1.6.0 ～ 1.6.1 架构演进](#160--161-架构演进)
+- [关键类](#关键类)
+
 ## 范围
 
 Minexa 在无 Root 的 Android 设备上运行 Minecraft 服务端进程。它不是内核容器，也不会修改 Android 系统权限：运行时、Java 包、世界和服务端进程均归应用沙盒所有。
 
 ## 运行时与进程链路
 
-```text
-Compose UI
-  -> McViewModel / Repository (StateFlow + DataStore)
-  -> McServerController (下载、安装、启动参数)
-  -> TermuxRuntime / ServerProcessRunner (统一进程启动与监控入口)
-  -> PtyProcess (libminexapty.so 伪终端，不可用时回退 ProcessBuilder)
-     ├─ 宿主 JDK / FCL JRE -> liblaunch.so (dlopen libjli.so)
-     ├─ PRoot 来宾 JVM / BDS -> libproot.so + libproot-loader.so
-     └─ PocketMine-MP PHP -> libphploader.so (用户态静态 ELF 加载器)
-  -> Minecraft 服务端子进程
-       -> stdin / PTY master: 控制台命令 / 原始字节
-       -> stdout/stderr / PTY: VT100 缓冲 + 去 ANSI 后写入 logs/latest.log
+```mermaid
+flowchart TD
+    UI["Compose UI"] --> VM["McViewModel / ServerRepository<br/>(StateFlow + DataStore)"]
+    VM --> CTRL["McServerController<br/>(下载 / 安装 / 启动参数)"]
+    CTRL --> RUN["TermuxRuntime / ServerProcessRunner<br/>(统一进程启动与监控入口)"]
+    RUN --> PTY["PtyProcess<br/>(libminexapty.so 伪终端 / 回退 ProcessBuilder)"]
+    PTY --> A["宿主 JDK / FCL JRE<br/>liblaunch.so (dlopen libjli.so)"]
+    PTY --> B["PRoot 来宾 JVM / BDS<br/>libproot.so + libproot-loader.so"]
+    PTY --> D["PocketMine-MP PHP<br/>libphploader.so (用户态静态 ELF 加载器)"]
+    A --> PROC["Minecraft 服务端子进程"]
+    B --> PROC
+    D --> PROC
+    PROC --> IN["stdin / PTY master<br/>控制台命令 / 原始字节"]
+    PROC --> OUT["stdout/stderr / PTY<br/>VT100 缓冲 + 去 ANSI -> logs/latest.log"]
 ```
 
 项目已移除内置 Termux bootstrap 压缩包与 21 个预编译 `.so` 冗余库，改为**原生运行时 + 纯 Kotlin APT + NDK 自编译可执行体**架构（`targetSdk 36`，所有原生产物全局开启 `-Wl,-z,max-page-size=16384` 以满足 Android 15+ 16 KB 页对齐，并通过 `useLegacyPackaging = true` 解压至 `nativeLibraryDir` 满足 Android W^X 执行白名单）：
@@ -243,9 +263,9 @@ runtime/, native/                 运行时辅助工作目录
 官方只发布 Linux x86_64 + glibc 构建，本 APK 只打包 arm64-v8a、运行环境是 bionic，所以启动链是：
 
 1. **glibc 容器**：复用 `ProotContainerProfile`（默认 jammy）的 rootfs。box64 自己是 aarch64 **glibc** 程序，bionic 上跑不起来；容器同时提供 BDS 依赖的 glibc。
-2. **box64 + x86_64 运行库**：**随 APK 内置**（`app/src/main/assets/box64/`：
-   `box64` 28MB aarch64 可执行文件、`box64.box64rc`、`x86libs/` 7 个库），
-   初始化时复制到 `<prefix>/var/lib/mineserve/bds/`，无网络、无解压。
+2. **box64 + x86_64 运行库**：
+   > **1.6.0+ 口径更新**：为瘦身主包，`box64.xz` 与 `x86libs.tar.xz` 已从 APK 资产移出（`assets/box64/` 仅保留 `box64.box64rc`），改为首次初始化时从托管仓库（经 `MirrorUrlResolver`）**按需下载并做 SHA-256 与 ELF 架构校验**；下方保留早期从 zstd `.deb` 转向预打包资产的历史背景。
+   早先版本曾随 APK 内置（`app/src/main/assets/box64/`：`box64` 28MB aarch64 可执行文件、`box64.box64rc`、`x86libs/` 7 个库），初始化时复制到 `<prefix>/var/lib/mineserve/bds/`，无网络、无解压。
 
    **`x86libs` 不是可选项**：官方 `bedrock_server` 是**动态链接**的 x86_64 程序，
    `DT_NEEDED` 实测为 `libpthread.so.0 / libdl.so.2 / libm.so.6 / libgcc_s.so.1 /
@@ -522,7 +542,7 @@ CurseForge 整合包没有实现直接导入，因为它的元数据/API 流程�
 UI 近期重构要点：
 
 - **设置页**收拢为三组（`TonalSurfaceCard`）：通用（语言、3 档事件通知）/ 下载与更新（下载源与测速、内联折叠 APT 源、多线程滑块）/ 关于与支持（版本、检查更新、下载帮助、开源许可、**支持与赞助 `DonateScreen`**）。外部链接收敛为底部三个图标（GitHub、邮箱、QQ 群）。
-- **终端页**升级为基于 `libminexapty.so` 的真伪终端（`TerminalBuffer` 支持 1000 行滚动缓冲、UTF-8 跨包拼接、SGR 16/256/RGB、CSI 光标控制、CJK 宽字符；`TerminalKeyMap` 支持粘滞 `CTRL`/`ALT` 与功能键），支持 Raw PTY / 命令行双模式切换、100 条历史记录、23 个快捷指令，以及 Native（`mksh`）/ 独立 Termux / PRoot 三类容器会话。
+- **终端页**升级为基于 `libminexapty.so` 的真伪终端与 **Canvas 自绘画布 `PtyTerminalView`**（`TerminalBuffer` 支持原生数组行缓冲、1000 行滚动缓冲、UTF-8 跨包拼接、SGR 16/256/RGB、CSI 光标控制；`TerminalLineLayout` 按实测字宽排版修复中文/Emoji 重叠），支持长按局部选择复制、Raw PTY / 命令行双模式切换、100 条历史记录、23 个快捷指令，以及 Native（`mksh`）/ 独立 Termux / PRoot 三类容器会话。
 - **世界页与自动化页**新增纯 Kotlin Anvil `.mca` **区块优化器**（`ChunkOptimizer`，支持 `InhabitedTime` 阈值预设、Dry-Run 扫描与清理前备份）以及**低功耗待机自动唤醒**开关。
 - **赞助支持页（`DonateScreen`）**：支持微信/支付宝收款码切换、保存至相册与一键跳转，配置由 `DonateRepository` 从 Cloudflare Worker 主源（`cloudflare-donate/`）与 GitHub 镜像双源拉取并做 Schema/URL 白名单校验。
 
@@ -548,7 +568,53 @@ Java 与 PHP 运行时的安装状态都通过探测可执行文件是否存在�
 
 终端输出作为 Flow 共享给 Compose 控制台，并保存到 `logs/latest.log`。发生异常退出时，`CrashReportManager` 生成应用报告：先按关键词（Watchdog、`Current Thread: Server thread`、`Exception in thread`、`Caused by:`、`OutOfMemoryError` 等）成块提取关键片段并保留其后的缩进栈行，再补上最近 800 行日志作为上下文，两者按原顺序去重输出。这样 Paper Watchdog 转储的数百行线程栈不会被单纯截尾丢掉。界面会扫描所有已安装核心的原生 `crash-reports/`，并由 `CrashReportAnalyzer` 在本地执行启发式分析；不会上传崩溃报告。
 
-Minecraft 通过手机的普通网络套接字监听。局域网连接使用手机 LAN IP 和服务端口。隧道侧支持自建 frp 与托管平台 SakuraFrp / ME Frp，三者仅作为隧道客户端；bore 后端（`BoreBackend`，纯 Kotlin 协议实现）仍在 `TunnelManager` 注册表里，但网络页没有入口，属于「代码在、用户不可达」；公网可达性仍取决于所选隧道或用户配置的网络映射，应用不会绕过运营商 CGNAT 或 NAT。
+Minecraft 通过手机的普通网络套接字监听。局域网连接使用手机 LAN IP 和服务端口。隧道侧支持自建 frp、**Playit.gg** 与托管平台 SakuraFrp / ME Frp，作为隧道客户端运行；另有 STUN 直连与 EasyTier 组网两条独立通道；bore 后端（`BoreBackend`，纯 Kotlin 协议实现）仍在 `TunnelManager` 注册表里，但网络页没有入口，属于「代码在、用户不可达」；公网可达性仍取决于所选隧道或用户配置的网络映射，应用不会绕过运营商 CGNAT 或 NAT。
+
+## 1.6.0 ～ 1.6.1 架构演进
+
+以下模块在 1.6.0 / 1.6.1（`versionCode 72`）落地，是当前仓库的最新实现口径：
+
+### AI Agent 动态运行时与浮层体系（`ai-agent-api/`、`ai-agent-runtime/`、`ai-registry/`）
+
+```mermaid
+flowchart LR
+    REG["ai-registry/manifest.json<br/>(多源 HTTPS + SHA-256)"] --> HOST["宿主 App (ai-agent-api)<br/>ABI & 最低版本校验"]
+    HOST --> DEX["ai-agent-runtime DEX<br/>(v1.4.9 / vc 17 / abi 4)"]
+    DEX --> GUARD["ToolLoopGuard<br/>+ ToolPermissionGate + SsrfGuard"]
+    GUARD --> MCP["MCP / 本地工具执行<br/>(95 个工具)"]
+    DEX --> SNAP["AiExecutionSnapshot"]
+    SNAP --> INAPP["InAppAiExecutionOverlay<br/>+ AiAmbientGlowBackdrop"]
+    SNAP --> SYS["AiAgentSystemOverlay<br/>(退后台按策略挂载)"]
+```
+
+- **独立 DEX 热更新**：AI 引擎与工具提示包解耦到 `ai-agent-runtime`（当前 **v1.4.9 / versionCode 17**，`abiVersion 4`，`minAppVersionCode 70`），通过 `ai-registry/manifest.json` 经多源 HTTPS（直连 `raw.githubusercontent.com` 优先，jsDelivr/反代兜底）下发，按内容 SHA-256 隔离缓存并做 ABI 与最低宿主版本校验。
+- **凭证与权限防护**：`AiCredentialVault` 在缺少 `AndroidKeyStore` 时拒绝明文回退；`ToolPermissionGate` 执行不可信内容围栏、脚本写入确认、MCP `readOnlyHint` 与敏感页防护；`SsrfGuard` 拦截内网探测；`app/proguard-rules.pro` 配合 `AiHostInstallerAndVaultTest.proguardRulesCoverAllRuntimeDexHostTypes` 守卫防止 R8 裁剪动态 DEX 依赖的 Kotlin/Coroutines 类。
+- **防死循环熔断（`ToolLoopGuard`）**：拦截同 URL 重复抓取、同参数工具连续调用 ≥ 3 次、无效命令/旧版 `gamerule` 命名盲猜及控制台反复调用仅限玩家命令。
+- **实时执行浮层与辉光**：`AiExecutionSnapshot` 统一映射步骤进度、当前工具与审批态；应用内渲染 `InAppAiExecutionOverlay`（小球/胶囊/展开卡）与 `AiAmbientGlowBackdrop`；应用退后台且授权悬浮窗权限时，由 `AiAgentOverlayCoordinator` 按 `AiOverlayVisibilityPolicy` 挂载 `AiAgentSystemOverlay`。
+
+### Canvas 自绘终端与外置运行资产
+
+- **终端画布**：`PtyTerminalView`（不透明自绘画布）+ `TerminalBuffer`（原生数组行缓冲）+ 33 ms 自适应批刷新；`TerminalLineLayout` 以 `paint.measureText` 实测宽度推进字形位置，修复中文/混排/Emoji 重叠；支持长按局部选择复制。
+- **Box64 / x86libs 外置**：`box64.xz` 与 `x86libs.tar.xz` 自 1.6.0 起移出 APK 资产（仅保留 `box64.box64rc`），按需从托管仓库下载并校验 SHA-256 与 ELF 架构。
+
+### 运行时稳定性与安全加固
+
+- **双层关闭 bionic 堆指针标签（TBI/MTE）**：修正 `heaptagfix.c`、`libheaptagfix.so` 与 `jvm_launcher.c` 中 `M_BIONIC_SET_HEAP_TAGGING_LEVEL = -204` 及 `mallopt`/`android_mallopt` 返回值判断；`liblaunch.so` 构造函数在任何堆分配前提前关闭，FCL JVM 启动环境亦注入 `LD_PRELOAD`。
+- **私有 `jvm-tmp` 隔离**：`RuntimePaths.serverTmpDirFor` 将临时目录迁至 `files/jvm-tmp/<safeName>` 并加入 FCL 原生库搜索路径，启动前 `prepareCleanServerTmpDir` 自动清理残留，避免 shared storage `noexec`/linker namespace 导致的 sqlite-jdbc / JNA 加载失败。
+- **旧版核心 Java 上限校验**：`LaunchArtifacts.maxSupportedJavaForMinecraft` 覆盖 Forge ≤ 1.16 及 Paper/Purpur/Spigot/CraftBukkit ≤ 1.15（Java 8/11 上限），保持 Allay ≥ Java 21 下限。
+- **`MTDataFilesProvider` 与安全 Activity 启动**：Manifest 显式启用、R8 保留 `bin.mt.file.content.**`、`ProviderHealth.ensureEnabledAndNotify` 并在 `BootReceiver` 调用；新增 `ActivityLaunchSafe.kt` 全局消除 `ActivityNotFoundException`；修复 `Motion.kt` `PressScaleNode` 解绑后协程崩溃。
+
+### 统一下载源、快速更新与崩溃诊断重做
+
+- **`MirrorUrlResolver` 与 Gitee 源**：`DownloadMirror` 新增 `Gitee`，统一调度 `minexa-assets/runtime-assets` 的 Gitee / GitHub / jsDelivr / 多路反代候选 URL；`AppUpdateService.download` 接入源健康度排序、前 4 源并发 64 KB Range 测速竞速（`450ms` 窗口收口、拦截伪 200 HTML 页）及内置 `MultiThreadDownloader` 多线程分片下载。
+- **崩溃诊断**：`CrashShareFormatter` 生成精简聚焦的「环境信息 + 全部日志」分享文本；`CrashInsightEngine` 区分会话日志行号与诊断附录（行号 `0`）；`CrashReportAnalyzer` 过滤 HotSpot 噪声；`assets/rules/server_errors.json` 新增 `fcl-libinstrument-crash` 与 `java-version-too-high`；`CrashReportsScreen` 重做并支持 `reanalyzeCurrentCrash()`。
+
+### 桌面小组件、隧道、多语言与统一后端
+
+- **桌面小组件重设计**：引入 `widget_*` 深浅色语义令牌、`<ripple>` 波纹反馈及 `ConcurrentHashMap` 并发忙碌态管理；控制台小组件（4×2）移除核心/Java 切换器，改为启动/停止、保存、备份 3 颗操作磁贴。
+- **Playit.gg 后端**：`PlayitBackend`（`libplayit.so`）支持密钥清洗与请求头安全校验（`isHeaderSafeSecret`），兼容 Docker Compose / TOML / CLI 粘贴。
+- **5 种语言本地化**：`AppLanguage` 与 `localeFilters` 覆盖 `zh-CN`、`zh-TW`、`en`、`de`（1.6.1 新增）、`fa`。
+- **统一管理后台 `cloudflare-admin/`**：按 Hostname 整合 `admin.xn--fjqu03a.top`（单密码登录、CSRF、KV + GitHub 双端同步）、`mcc.xn--fjqu03a.top/pulse`（D1 幂等统计）、`crash.xn--fjqu03a.top/report`（原生限流）与 `donate.xn--fjqu03a.top/config`；原 `cloudflare/`、`cloudflare-crash/`、`cloudflare-donate/` 仅作历史参考。
 
 ## 关键类
 
@@ -581,9 +647,15 @@ Minecraft 通过手机的普通网络套接字监听。局域网连接使用手�
 | `PluginManager` | 插件与模组扫描、启停、安装、删除 |
 | `CrashReportManager` / `CrashReportAnalyzer` | 崩溃捕获、汇总、本地诊断 |
 | `McForegroundService` / `StatusOverlay` | 前台寿命、唤醒锁、状态显示 |
-| `McpServerManager` / `McpToolCatalog` | 内嵌 MCP 服务器与工具清单 |
-| `TunnelManager` | frp / bore / SakuraFrp / ME Frp 四个后端的分派 + STUN、EasyTier 两条独立通道（bore 无 UI 入口） |
-| `WidgetUpdater` / `WidgetActionReceiver` | 桌面组件刷新与组件按钮动作分发 |
+| `McpServerManager` / `McpToolCatalog` | 内嵌 MCP 服务器与 **95** 个工具清单（含 `search_plugins`、多源 `install_plugin`、`wait=true`、分页读文件等） |
+| `TunnelManager` / `PlayitBackend` | frp / Playit.gg / SakuraFrp / ME Frp 后端分派 + STUN、EasyTier 两条独立通道（bore 代码保留但无 UI 入口） |
+| `WidgetUpdater` / `WidgetActionReceiver` | 桌面组件刷新、并发忙碌态调度与组件按钮动作分发 |
+| `AiExecutionSnapshot` / `AiAgentOverlayCoordinator` | AI 实时执行态快照、应用内浮层/辉光与后台系统悬浮窗协调 |
+| `ToolLoopGuard` / `AiCredentialVault` | AI Agent 防死循环熔断器与 KeyStore 加密凭证库 |
+| `CrashShareFormatter` / `CrashInsightEngine` | 精简崩溃分享格式化、规则匹配与日志附录分离分析 |
+| `MirrorUrlResolver` / `MultiThreadDownloader` | 统一下载源调度（含 Gitee）与多线程分片高速下载 |
+| `PtyTerminalView` / `TerminalLineLayout` | Canvas 不透明画布终端、字形实测宽度排版与局部选择复制 |
+| `ActivityLaunchSafe` | 全局安全 Activity/SAF 启动封装，防止 `ActivityNotFoundException` |
 | `ScheduleManager` | 每日定时开/停服闹钟 |
 | `AutomationTask` / `AutomationScheduler` / `AutomationRunner` | 周期任务（间隔 / 每 N 天 / 每周 / cron）的定义、闹钟排期与执行 |
 | `FtpServerManager` | Apache FTPServer 实例的启停与配置应用 |

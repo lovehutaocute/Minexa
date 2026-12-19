@@ -1,180 +1,291 @@
-# Minexa（旧名:MineServe Mobile）
-
 <div align="center">
 
-# ✅ Now Working · 可以正常使用
+<img src="docs/assets/app-icon.png" alt="Minexa App Icon" width="112" />
 
-**Run Minecraft servers on an Android phone, no root required.**
+# Minexa
 
-[简体中文](./README.zh-CN.md) · [Architecture](./ARCHITECTURE.md) · [Changelog](./CHANGELOG.md) · [Automation inventory](./docs/AUTOMATION-TASKS.md)
+**Run full Minecraft servers in your Android pocket — Java & official Bedrock (BDS), no root required.**
+
+<sub>Formerly MineServe Mobile · Current release <b>v1.6.1 (versionCode 72)</b> · AI Runtime <b>v1.4.9</b></sub>
+
+<p>
+  <a href="https://github.com/lovehutaocute/Minexa/releases"><img src="https://img.shields.io/badge/release-v1.6.1-5cc94c?style=flat-square&logo=github" alt="Release v1.6.1" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0--16%20(API%2036)-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0-16" />
+  <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%2016KB-2f6feb?style=flat-square" alt="ABI arm64-v8a" />
+  <img src="https://img.shields.io/badge/AI%20Runtime-v1.4.9-6f42c1?style=flat-square" alt="AI Runtime v1.4.9" />
+  <img src="https://img.shields.io/badge/MCP-95%20Tools-0e8a16?style=flat-square" alt="95 MCP Tools" />
+  <img src="https://img.shields.io/badge/Locales-5%20(incl.%20DE)-1d76db?style=flat-square" alt="5 Locales" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0" /></a>
+</p>
+
+<p>
+  <a href="./README.zh-CN.md">简体中文</a> ·
+  <a href="https://minexa.xn--fjqu03a.top/en/">Website</a> ·
+  <a href="https://manual.xn--fjqu03a.top">Chinese Manual</a> ·
+  <a href="https://minexa-blog.pages.dev">Encyclopedia</a> ·
+  <a href="./ARCHITECTURE.md">Architecture</a> ·
+  <a href="./CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/lovehutaocute/Minexa/releases">Download APK</a>
+</p>
 
 </div>
 
-Minexa is a native Android app (targeting Android 16 / API 36, `arm64-v8a`, 16 KB page-aligned) that runs Minecraft **Java and Bedrock** servers on a phone: Java-edition cores run on the host native runtime (`liblaunch.so` + pure-Kotlin APT-installed JDKs), a PRoot Linux container (`libproot.so`), or a Pojav/FCL native JRE, while Bedrock is served by PowerNukkitX / PocketMine-MP (`libphploader.so`) / Allay or by **Mojang's official Bedrock Dedicated Server (BDS)** via box64. It manages multiple servers, plugins and mods, integrates with Modrinth, tunnels and meshes networks, optimizes world chunks, wakes from low-power standby on player join, backs up automatically, keeps the process alive in the background, schedules tasks, and exposes MCP and FTP endpoints — all without root.
+---
 
-## ✨ Features
+Minexa is a native Android app (`targetSdk 36` / Android 16, `arm64-v8a`, 16 KB page-aligned) that runs Minecraft **Java and Bedrock** servers directly on your phone without root:
 
-- **No root & targetSdk 36 W^X compliant**: no bundled Termux bootstrap tarball or prebuilt `.so` bloat. Host JDKs are installed directly via a pure-Kotlin APT/deb extractor (`TermuxAptClient` / `DebArchiveExtractor`) and launched through NDK-built executables in `nativeLibraryDir` (`liblaunch.so`, `libmksh.so`, `libproot.so`, `libphploader.so`). Java 11/17/21/25 run directly; Java 8 and servers requiring standard glibc use a PRoot Linux container (Ubuntu 20.04 / 22.04).
-- **Official Bedrock (BDS)**: a PRoot Ubuntu container plus box64 translates Mojang's x86_64 `bedrock_server` to arm64. box64 and the x86_64 runtime libraries ship inside the APK, so first setup only downloads a ~32 MB container.
-- **Selectable runtimes**: Java, PHP, and BDS coexist; the launch uses exactly the environment you picked. PocketMine-MP uses an Android aarch64 PHP runtime executed via the user-space ELF loader `libphploader.so`.
-- **18 core options**: Paper, Purpur, Leaves, Leaf, Spigot, CraftBukkit, Fabric, Forge, NeoForge, Quilt, Vanilla, Velocity, BungeeCord, PowerNukkitX, PocketMine-MP, Allay, BDS (stable, Preview, and historical builds), plus an Unknown placeholder.
-- **Multi-server management**: servers are isolated from each other and switch with one tap; worlds, configs, plugins, and mods never mix.
-- **Import**: separate entries for folders, archives, a single JAR, and Modrinth `.mrpack`, with automatic core and version detection.
-- **Plugins and mods**: scan, enable/disable, SAF upload, URL install, and Modrinth search.
-- **World chunk optimization**: pure-Kotlin Anvil `.mca` pruner (Overworld, Nether, End) with `InhabitedTime` presets, dry-run preview, optional pre-backup, and atomic compaction.
-- **Networking**: self-hosted frp, SakuraFrp, and ME Frp; plus STUN hole punching and EasyTier mesh as two independent lanes. The dashboard shows both LAN and public addresses.
-- **Automation & low-power standby**: daily start/stop, periodic tasks (start / stop / restart / world backup / full backup / broadcast / custom command), interval-based auto backup, and **standby auto-wake** (releases WakeLock/WifiLock while stopped and wakes the server on Java SLP / Bedrock RakNet ping).
-- **Interactive PTY terminal**: real VT100/ANSI PTY terminal (`libminexapty.so`) with raw PTY / line mode toggle, command history, 23 quick commands, and multi-session tabs across Native (`mksh`), optional standalone Termux, and PRoot containers.
-- **Backup and crash reports**: world and full-server backups with SAF export; abnormal exits capture key log excerpts and native reports, and the crash screen aggregates every server's `crash-reports/`.
-- **File manager**: create, rename, copy/paste, multi-select delete, sorting, hidden files, details, and path copy.
-- **Remote control**: embedded MCP server (Streamable HTTP, 57 tools, Bearer auth) and an FTP server (default port 2121).
-- **Keep-alive**: `specialUse` foreground service, wake locks (held only while server is active/starting), boot startup, periodic checks, and an optional status overlay.
-- **Home-screen widgets**: overview, console, event log, and mod/plugin widgets with action buttons, refreshed by periodic work.
-- **Material 3 UI**: Jetpack Compose, 6 bottom tabs plus a "More" hub (7 bottom bar items), with a real back stack for secondary pages (including an optional Donation/Support page in Settings).
+- **Java Edition**: launches host-native runtimes (pure-Kotlin APT JDKs), PRoot Linux containers (`libproot.so`), or Pojav / FCL native JREs via `liblaunch.so` (**Java 8–25**).
+- **Bedrock Edition**: supports PowerNukkitX, PocketMine-MP (`libphploader.so`), Allay, and **Mojang's official Bedrock Dedicated Server (BDS)** via PRoot Ubuntu + `box64` translation.
+- **Modern Ops**: OTA-upgradable **AI Agent runtime (v1.4.9)**, a **95-tool MCP server**, a Canvas-rendered PTY terminal, tunneling (including **Playit.gg**), and low-power standby auto-wake.
 
-## 📋 Requirements
+---
 
-- Android 8.0 (API 26) or newer, `arm64-v8a` (targeting Android 16 / API 36, 16 KB page-size aligned).
-- Android 11+ requires "All files access" on first use, otherwise the server directory cannot be read or written.
-- 4 GB RAM recommended; BDS additionally needs roughly 380 MB of disk (container, box64, core copy).
-- Network access is required for JDK/runtime package downloads, core downloads, and modpack imports.
+## 🎬 Video Showcase
 
-## 💾 Where servers live
+<table>
+  <tr>
+    <th width="50%">🚀 Feature Walkthrough (Self-made Preview)</th>
+    <th width="50%">📺 Full Demo Video on Bilibili (01:34)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/assets/minexa-demo.mp4">
+        <img src="docs/assets/minexa-demo.gif" alt="Minexa v1.6.1 feature showcase animation" width="100%" />
+      </a>
+      <br />
+      <sub><a href="docs/assets/minexa-demo.mp4">▶ Play HD MP4 (1280×720 · 30fps · 1.15 MB)</a></sub>
+    </td>
+    <td align="center">
+      <a href="https://www.bilibili.com/video/BV1ZK15zeEMF">
+        <img src="docs/assets/bilibili-cover.jpg" alt="Minexa Bilibili demo video cover" width="100%" />
+      </a>
+      <br />
+      <sub><a href="https://www.bilibili.com/video/BV1ZK15zeEMF">▶ Watch on Bilibili (BV1ZK15zeEMF, Chinese)</a> · <a href="https://b23.tv/2AJGc2n">b23.tv</a></sub>
+    </td>
+  </tr>
+</table>
 
-All servers live in shared storage, so reinstalling the app never loses a world and any system file manager can browse them:
+---
 
-```text
-/storage/emulated/0/Minexa/Minecraftserver/<server-name>/
-```
+## 📸 Screenshots (v1.6.1)
 
-Upgrading from 1.3.2 or earlier prompts a one-time migration from app-private storage: the tree is copied and verified file by file before the old directory is removed, and a single unreadable file no longer aborts the whole move.
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-dashboard.jpg" alt="Dashboard and startup progress" width="100%" /><br />
+      <sub><b>Dashboard</b><br />TPS / CPU / RAM / Startup</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-ai-agent.jpg" alt="AI Agent" width="100%" /><br />
+      <sub><b>AI Agent</b><br />Autonomous Ops / Quick Cards</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-download.jpg" alt="Core download" width="100%" /><br />
+      <sub><b>Core Download</b><br />18 Core Options / Verify</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-server.jpg" alt="Server manager" width="100%" /><br />
+      <sub><b>Server Manager</b><br />Packs / Players / Worlds / Config</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-terminal.jpg" alt="Terminal and console" width="100%" /><br />
+      <sub><b>Canvas PTY Terminal</b><br />Multi-tabs / Keybar / Logs</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-files.jpg" alt="File manager" width="100%" /><br />
+      <sub><b>File Manager</b><br />Shared Storage / Annotated</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-settings.jpg" alt="Settings" width="100%" /><br />
+      <sub><b>Settings &amp; Mirrors</b><br />Gitee-first / Speed Probe</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshot-more.jpg" alt="More tools" width="100%" /><br />
+      <sub><b>More Tools</b><br />11 Hubs / Widgets / Themes</sub>
+    </td>
+  </tr>
+</table>
 
-## 📥 Download and build
+---
 
-### Option 1: download the APK
+## ✨ Key Features
 
-Grab the `arm64-v8a` APK from the [Releases page](https://github.com/lovehutaocute/Minexa/releases).
+| Area | Highlights |
+|---|---|
+| **No Root · 16 KB Aligned** | No bundled Termux bootstrap tarball or prebuilt `.so` bloat. Pure-Kotlin APT (`TermuxAptClient` / `DebArchiveExtractor`) fetches and extracts `.deb` packages, launched via NDK binaries in `nativeLibraryDir` (`liblaunch.so`, `libmksh.so`, `libproot.so`, `libphploader.so`) for Android 16 W^X compliance. |
+| **Java 8–25 + PHP + BDS** | Three Java sources (native APT / Pojav JRE / PRoot Ubuntu) coexist without ever silently overriding your pick. PocketMine-MP runs through the userspace ELF loader `libphploader.so`. Official BDS translates via PRoot + `box64` (assets externalized since 1.6.0 with SHA-256 & ELF checks). |
+| **AI Agent Assistant** | Dynamically loaded `ai-agent-runtime` (**v1.4.9 / versionCode 17**, zero main-APK bloat) with multi-model presets, fused web search, context compaction, `ToolLoopGuard` loop breaker, in-app orb/pill/card overlays, ambient glow, and background system overlay. |
+| **Canvas PTY Terminal** | Real VT100/ANSI PTY (`libminexapty.so`) with opaque `PtyTerminalView` canvas (`TerminalLineLayout` glyph width fix for CJK/Emoji), long-press partial text selection & copy, raw PTY / line mode toggle, 23 quick commands, and multi-session tabs. |
+| **95-Tool MCP + FTP** | Embedded Streamable HTTP MCP server (`127.0.0.1:8931`, Bearer auth, `Origin` rejected) with parallel Modrinth/Hangar plugin search, 4-source install, and `wait=true` start/stop/restart; built-in FTP server (default port `2121`). |
+| **Tunnels & Standby Wake** | Self-hosted frp, **Playit.gg** (TCP/UDP fixed domain with secret sanitization), SakuraFrp, and ME Frp, plus independent STUN and EasyTier mesh lanes. **Low-power standby auto-wake** releases wake locks while stopped and wakes on Java SLP / Bedrock RakNet ping. |
+| **Mirrors & Fast Updater** | Unified `MirrorUrlResolver` adding the **Gitee** domestic mirror; in-app updates rank mirrors by health, run concurrent 64 KB Range speed probes, and download via `MultiThreadDownloader`. |
+| **Backups, Crash & Chunks** | World/full backups and pure-Kotlin Anvil `.mca` chunk pruner. Redesigned crash reports with `CrashShareFormatter`, one-tap reanalysis, dual-layer heap-tag fix (`mallopt(-204)`), and private `jvm-tmp` isolation. |
+| **Themes, Widgets & i18n** | Material 3 / Jetpack Compose with bundled `furina-cloud.mctheme`; 4 redesigned home-screen widgets in 1.6.1; **5 locales** (ZH-CN, ZH-TW, EN, **German**, Persian). |
 
-### Option 2: build it yourself
+---
+
+## 🚀 Quick Start
+
+### 1. Get the APK
+
+- **Download (recommended)**: grab `arm64-v8a` APK from [Releases](https://github.com/lovehutaocute/Minexa/releases).
+- **Build from source**:
 
 ```powershell
 git clone https://github.com/lovehutaocute/Minexa.git
 cd Minexa
 .\gradlew.bat :app:assembleDebug
+# Output: app/build/outputs/apk/debug/
 ```
 
-The APK lands in `app/build/outputs/apk/debug/`.
+### 2. Five-step setup
 
-## 🚀 Quick Start
-
-1. **Grant storage access** as prompted on first launch.
-2. **Set up a runtime**: install a JDK under "Dependencies & environment" for Java cores, or tap "Initialize environment" in the **BDS** section for Bedrock.
-3. **Download or import**: pick a core and version on the Download page, or use Import.
+1. **Grant storage access** ("All files access" on Android 11+).
+2. **Initialize a runtime**: install a JDK under "Dependencies & environment" for Java cores, or tap "Initialize environment" in the **BDS** tab for Bedrock.
+3. **Download or import**: pick a core & version on Download, or import a folder, archive, JAR, or Modrinth `.mrpack`.
 4. **Accept the EULA** (Java editions only) in the generated `eula.txt`.
-5. **Start and connect**: launch from the dashboard. LAN players use the displayed phone IP and port; Bedrock defaults to UDP `19132`.
+5. **Start & connect**: launch from the dashboard; LAN players use the displayed phone IP & port (TCP `25565` / UDP `19132`). Use a tunnel or port forwarding for public access.
 
-For public access, configure a tunnel (frp / SakuraFrp / ME Frp / STUN / EasyTier) or set up port forwarding on your router.
+### 3. Requirements & Storage
 
-## 🧩 Supported Cores
+- **Device**: Android 8.0 (API 26) to Android 16 (API 36), `arm64-v8a`, 16 KB page-size aligned; 4 GB+ RAM recommended, ~380 MB extra disk for BDS.
+- **Network**: required for runtime setup, core downloads, AI runtime OTA, and modpack imports. LAN play works offline afterward.
+- **Shared server directory** (survives reinstalls, visible to system file managers):
 
-The Download page offers 18 core options: the 17 below are downloadable, plus an "Unknown" placeholder used when an import or restore cannot be identified.
+```text
+/storage/emulated/0/Minexa/Minecraftserver/<server-name>/
+```
+
+> Upgrading from `1.3.2` or earlier prompts a one-time verified migration from app-private storage; files are copied and verified before the old tree is removed, and a single unreadable file no longer aborts migration.
+
+---
+
+## 🧩 Supported Cores (18 Options)
+
+The Download tab lists **18 core options**: the 17 downloadable cores below plus an "Unknown" placeholder for unidentified imports/restores.
+
+<details>
+<summary><b>Click to expand the full core matrix</b></summary>
+
+<br />
 
 | Core | Kind | Plugins | Mods | Notes |
 |---|---|---|---|---|
-| Paper | Java | ✅ | ❌ | High-performance plugin server, versions from the PaperMC v3 API |
-| Purpur | Java | ✅ | ❌ | Paper fork with extra knobs |
+| Paper | Java | ✅ | ❌ | High-performance plugin server (PaperMC v3 API) |
+| Purpur | Java | ✅ | ❌ | Paper fork with extra toggles |
 | Leaves | Java | ✅ | ❌ | Paper fork tuned for modern survival |
-| Leaf | Java | ✅ | ❌ | Paper fork, Bukkit plugin compatible |
+| Leaf | Java | ✅ | ❌ | Paper fork, Bukkit-compatible |
 | Spigot | Java | ✅ | ❌ | Classic plugin server |
 | CraftBukkit | Java | ✅ | ❌ | Upstream of Spigot |
 | Fabric | Java | ❌ | ✅ | Lightweight mod loader |
-| Forge | Java | ❌ | ✅ | Classic mod loader, installer flow |
-| NeoForge | Java | ❌ | ✅ | Forge successor, installer flow |
-| Quilt | Java | ❌ | ✅ | Fabric fork, installer flow |
+| Forge | Java | ❌ | ✅ | Classic mod loader (installer flow) |
+| NeoForge | Java | ❌ | ✅ | Forge successor (installer flow) |
+| Quilt | Java | ❌ | ✅ | Fabric fork (installer flow) |
 | Vanilla | Java | ❌ | ❌ | Official vanilla |
-| Velocity | Java | ❌ | ❌ | Proxy; the mod marketplace supports the velocity loader |
-| BungeeCord | Java | ❌ | ❌ | Proxy; the mod marketplace supports the bungeecord loader |
-| PowerNukkitX | Bedrock | ✅ | ❌ | Nukkit core on the JVM, UDP |
-| PocketMine-MP | Bedrock | ❌ | ❌ | PHP server with an auto-downloaded PHP runtime |
-| Allay | Bedrock | ❌ | ❌ | New-generation Bedrock server, needs Java 21+ |
-| BDS | Bedrock | ❌ | ❌ | Mojang's official `bedrock_server`, translated by box64 |
+| Velocity | Java | ❌ | ❌ | Java proxy (velocity loader ecosystem) |
+| BungeeCord | Java | ❌ | ❌ | Java proxy (bungeecord loader ecosystem) |
+| PowerNukkitX | Bedrock | ✅ | ❌ | Nukkit core on JVM, UDP |
+| PocketMine-MP | Bedrock | ❌ | ❌ | PHP server with auto-downloaded PHP runtime |
+| Allay | Bedrock | ❌ | ❌ | Next-gen Bedrock server, needs Java 21+ |
+| BDS | Bedrock | ❌ | ❌ | Mojang's official `bedrock_server` via PRoot + box64 |
+
+</details>
+
+---
 
 ## 📖 Features in Detail
 
-### 🧩 Cores and downloads
+<details>
+<summary><b>🧩 Cores & Multi-Source Downloads</b></summary>
 
-- Version lists come live from each project's official API (including Fabric, Forge, NeoForge, and Quilt), and custom version strings are accepted. Switching cores clears the old list immediately and ignores late responses.
-- Forge, NeoForge, and Quilt run their installers after download. Version sorting compares numeric segments, so `26.2` sorts before `1.21.11`.
-- Every download goes through one multi-source layer: mirrors are tried in order, a failure switches to the next source with a console line naming it, and both per-source and overall budgets are enforced.
-- Duplicate core names are rejected before the download starts.
+- Version lists come live from each project's official API (including Fabric, Forge, NeoForge, and Quilt), and custom version strings are accepted. Switching cores immediately clears stale results and drops late responses.
+- Forge, NeoForge, and Quilt run their installers automatically; numeric-segment sorting places `26.2` before `1.21.11`.
+- Unified `MirrorUrlResolver` supports **Gitee**, GitHub Releases, jsDelivr, and multiple proxies with automatic failover, console logging, per-source timeouts, and overall budgets. In-app updates add concurrent 64 KB Range speed probing and multi-threaded downloads.
+- Duplicate core names are rejected before download starts.
 
-### 🪨 Official Bedrock (BDS)
+</details>
 
-- **Historical versions**: a bundled catalog of 123 builds (1.7.0.13 → 1.21.100.6) merged with Mojang's official links endpoint and a remote manifest carrying SHA-256 digests. The history dialog offers search, stable/Preview filtering, and a confirmation step before downgrading.
-- **Three-level integrity checks**: SHA-256 from the manifest, a locally pinned digest, or a structural zip check with per-entry CRC. A failure can be retried with a fresh download.
-- **Cross-version extraction**: the install plan is derived from the real zip layout (top-level directory, shared libraries, debug symbols, bundled `server.properties`) instead of being hard-coded per version.
-- **Upgrades never destroy data**: only user data is backed up, merging is write-only, the previous core is kept as `bedrock_server.old-<version>`, and a failed post-install check rolls everything back.
-- **Dependency self-healing**: `DT_NEEDED` entries are parsed from the ELF, SONAME aliases are symlinked, missing libraries are reported before launch, and historical builds get their x86_64 compatibility libraries resolved as a dependency closure.
-- Honest disclosure: Mojang ships Linux x86_64 builds only. Translation makes startup slower and performance roughly half of native — that is expected, not a fault.
+<details>
+<summary><b>🪨 Official Bedrock (BDS)</b></summary>
 
-### ⚙️ Runtime environments
+- **Historical catalog**: 123 bundled builds (`1.7.0.13` → `1.21.100.6`) merged with Mojang's official links API and a remote SHA-256 manifest, with search, stable/Preview filtering, and downgrade confirmation.
+- **Three-level integrity**: manifest SHA-256 → locally pinned digest → zip structure + per-entry CRC check.
+- **Safe upgrades**: install plans derive from the real zip layout; only user data is backed up, merging is write-only, previous binary is kept as `bedrock_server.old-<version>`, and failed post-install checks roll back automatically.
+- **Dependency self-healing**: parses ELF `DT_NEEDED`, symlinks SONAME aliases, reports missing libs before launch, and resolves x86_64 compatibility closures for older builds.
+- **Honest disclosure**: Mojang ships Linux x86_64 builds only, so translation runs slower at roughly half native speed. Since 1.6.0, `box64.xz` and `x86libs.tar.xz` are downloaded on demand with verification.
 
-- The dashboard's "Runtime environment" entry switches between Java and PHP and lists the versions available for each. Your choice is authoritative: the app never silently replaces a PRoot runtime with Termux.
-- "Environment & dependency management" separates Java, dependencies, the Termux environment, PHP, and BDS, each with install/uninstall and live status.
+</details>
 
-#### The three Java sources
+<details>
+<summary><b>⚙️ Runtime Environments & Three Java Sources</b></summary>
+
+- The dashboard runtime picker switches between Java and PHP; your choice is authoritative and never silently swapped from PRoot to Termux.
+- "Dependencies & environment" separates Java, dependencies, Termux, PHP, and BDS into dedicated sections with install/uninstall and live status.
 
 | Group | What it is | Installable versions |
 |---|---|---|
-| **Native / Termux JDK** | OpenJDK packages fetched via pure-Kotlin APT (`TermuxAptClient`) into `native-runtime/` and launched via `liblaunch.so` | Java 11 / 17 / 21 / 25 |
-| **Pojav / FCL JRE** | Android-native JRE packaged as `.ecpkg`, IPv6 supported, launched via `liblaunch.so` | Java 17 / 21 / 25 |
-| **PRoot container** | Standard glibc container (`libproot.so`); rootfs downloaded in-app, JDK via apt | Java 8 / 11 / 17 / 21 (per distro) |
+| **Native / Termux JDK** | Pure-Kotlin APT (`TermuxAptClient`) into `native-runtime/`, launched via `liblaunch.so` | Java 11 / 17 / 21 / 25 |
+| **Pojav / FCL JRE** | Android-native JRE (`.ecpkg`), IPv6 supported, launched via `liblaunch.so` | Java 17 / 21 / 25 |
+| **PRoot container** | Standard glibc container (`libproot.so`); rootfs in-app, JDK via apt | Java 8 / 11 / 17 / 21 (per distro) |
 
-- Ubuntu 20.04 (focal): Java 8 / 11 / 17; Ubuntu 22.04 (jammy): Java 11 / 17 / 21. **Java 8 is focal-only**, and **Java 25 is unavailable in containers** (no arm64 package upstream).
-- One container can hold several Java versions; installing another later does not re-download the rootfs, and uninstalling one version leaves the others untouched.
-- Containers grant no root — PRoot is a userspace layer. The server directory enters the container as `/srv/mineserve`, so paths and behaviour stay identical.
-- A standalone **Termux terminal environment** (`TermuxBootstrapInstaller` in `filesDir/termux/`) is completely decoupled from the host server runtime and is only needed if you want an interactive Termux shell tab.
+- Ubuntu 20.04 (`focal`): Java 8 / 11 / 17; Ubuntu 22.04 (`jammy`): Java 11 / 17 / 21. **Java 8 is focal-only**, and **Java 25 is unavailable in containers** (no arm64 upstream package).
+- The standalone **Termux terminal environment** (`TermuxBootstrapInstaller`, in `filesDir/termux/`) is decoupled from the server runtime and installs only when opening a Termux shell tab.
+- **PHP runtime**: ~10 MB Android aarch64 build shared across PocketMine servers, loaded by `libphploader.so` (W^X compliant).
+- **BDS is independent**: setup tracks Container → box64 → Verify progress and includes a DNS / TCP / TLS / CA health check.
 
-- The PHP runtime is an Android aarch64 native build with the extensions PocketMine-MP needs, downloaded on demand (~10 MB), shared by every PocketMine server, and executed via `libphploader.so` (complying with Android W^X).
-- **BDS is a separate runtime**, not a Java source: setup shows container → box64 → verification stages with typed failure reasons, in-place retry, remove/reinstall, and an environment health check covering DNS, TCP, TLS, and CA certificates.
+</details>
 
-### 🔌 Plugins, mods, and files
+<details>
+<summary><b>🔌 Plugins, Mods, Files & Config</b></summary>
 
-- Plugin/mod scan, enable/disable, delete, SAF upload, URL install, and Modrinth search matched by Minecraft version and loader.
-- The Files tab is a full file manager: create files and folders, inline rename, copy and paste, multi-select delete, sort by name/time/size, toggle hidden files, details, copy path, and jump back to the root.
-- Empty states distinguish "no permission", "root not created yet", "only hidden files", and "genuinely empty" instead of showing a blank list; browsing works even before the Java runtime is installed.
-- The bundled DocumentsProvider lets compatible file managers reach app data without root.
-- The properties screen is generated from the config files that actually exist in the server directory: `server.properties` for Java cores, `pnx.yml` for PowerNukkitX, and a localized Bedrock key set for BDS. Unknown keys land in an "Other" section under their raw names, searchable, individually revertible, range-validated, and saved as a merge of changed keys only.
+- Scan, toggle, delete, SAF upload, URL install, and Modrinth/Hangar search matched to Minecraft version and loader.
+- Full file manager: create, inline rename, copy/paste, batch delete, sort, hidden toggle, details, and path copy, with clear empty states.
+- Hardened `MTDataFilesProvider` lets compatible file managers browse app data without root.
+- Config editor generates UI from real files (`server.properties`, `pnx.yml`, localized BDS keys); unknown keys appear under "Other" with search, per-key revert, validation, and minimal merge writes.
 
-### 💾 Backup, crash reports, and network
+</details>
 
-- Snapshot backup, restore, delete, and SAF export for overworld, nether, and end. BDS upgrades back up `worlds/` and the three config files first.
-- Abnormal exits store key log excerpts (Watchdog dumps, exception stacks, fatal errors) plus the last 800 `latest.log` lines, and the crash screen aggregates native `crash-reports/` from all servers.
-- Tunnels: self-hosted frp (importable `.ecpkg` engine), SakuraFrp, and ME Frp (token → official API). The bore backend still exists in code but has no UI entry. STUN hole punching and EasyTier mesh run as independent lanes that never contend.
-- LAN and public addresses copy with one tap; the port source is re-read automatically so tunnels are never pointed at a stale port.
+<details>
+<summary><b>💾 Backups, Crash Reports & Tunnels</b></summary>
 
-### 🤖 Automation and remote control
+- Snapshot backup, restore, delete, and SAF export for Overworld, Nether, and End; BDS upgrades back up `worlds/` and three configs first.
+- Abnormal exits capture Watchdog dumps, exception stacks, and the last 800 `latest.log` lines alongside native `crash-reports/` from all servers.
+- Tunnels: self-hosted frp (importable `.ecpkg`), **Playit.gg** (raw key / Compose / CLI / TOML sanitization, TCP/UDP), SakuraFrp, and ME Frp, plus independent STUN and EasyTier lanes. `bore` remains in code without a UI entry.
+- One-tap LAN & public address copy with automatic port re-read.
 
-- Daily start/stop on exact alarms, degrading to window alarms without the permission.
-- Periodic tasks: interval, every N days, weekly days, or a custom cron expression, with actions for start, stop, restart, world backup, full backup, broadcast, and custom command.
-- Interval-based auto backup, staggered across servers, with the timestamp advanced even on failure so nothing retries every minute.
-- **MCP server**: single `POST /mcp` Streamable HTTP endpoint, Bearer auth, bound to `127.0.0.1:8931` by default, and any request carrying `Origin` is rejected. Tools cover server control, files, plugins/mods, runtime install, backups, config, diagnostics, and long-running jobs.
-- **FTP server**: default port 2121, anonymous or user/password, write toggle, and IPv6 dual stack.
+</details>
 
-### 🛡️ Keep-alive
+<details>
+<summary><b>🤖 Automation, MCP, FTP & Keep-Alive</b></summary>
 
-- Foreground service, persistent notification, CPU/Wi-Fi wake locks, boot startup, and WorkManager periodic checks; the service is revived ~2 s after the task is swiped away.
-- Optional draggable overlay showing state, CPU, and memory.
+- Daily scheduled start/stop (exact alarm with window fallback) and periodic tasks (interval / every N days / weekly / custom cron).
+- Interval-based auto backups staggered across servers, advancing timestamps even on failure.
+- **MCP server**: single `POST /mcp` Streamable HTTP endpoint with Bearer auth on `127.0.0.1:8931` (`Origin` rejected). **95 tools** cover server control (`wait=true`), line-ranged file reads, parallel plugin search (`search_plugins`), 4-source installs (`install_plugin`), runtime setup, backups, configs, diagnostics, Gitee mirror selection, and long jobs.
+- **FTP server**: default port `2121`, anonymous or user/password, write toggle, and IPv6 dual stack.
+- **Keep-alive**: `specialUse` foreground service, persistent notification, active-only wake locks, boot start, WorkManager checks, and optional status overlay. OEM battery policies can still terminate background work — disable optimization and keep powered.
 
-> Android and OEM battery policies can still terminate background work. Disable battery optimization and keep the device powered. CPU values are best effort and may be unavailable where `/proc` is restricted.
+</details>
 
-## 📱 How does a phone run the server?
+---
 
-Java 11/17/21/25 servers (and Pojav/FCL JREs) run through `liblaunch.so` (which `dlopen`s `libjli.so` directly inside `nativeLibraryDir`, complying with Android `targetSdk 36` W^X); servers that need standard glibc (including Java 8) run inside a PRoot Linux container (`libproot.so` + `libproot-loader.so`); PocketMine-MP runs on the AndroidPHP runtime loaded by `libphploader.so`; BDS runs through a PRoot Ubuntu container plus box64 translation. All of them are ordinary child processes managed via `libminexapty.so` (PTY) or `ProcessBuilder`, not root processes.
+## 📱 How It Works
 
-Console commands go to process stdin, output is displayed live and saved to `logs/latest.log`. Servers listen on normal device ports — TCP 25565 for Java, UDP 19132 for Bedrock by default. Use the phone's LAN IP locally, or a tunnel/port mapping publicly; the app cannot bypass NAT, carrier CGNAT, or firewalls.
+Java 11/17/21/25 (and Pojav/FCL JREs) run via `liblaunch.so` (`dlopen(libjli.so)`) inside `nativeLibraryDir`, satisfying `targetSdk 36` W^X rules. glibc servers (including Java 8) run in PRoot (`libproot.so` + `libproot-loader.so`); PocketMine-MP loads through `libphploader.so`; BDS translates through PRoot Ubuntu + `box64`. All are ordinary child processes managed via `libminexapty.so` (PTY) or `ProcessBuilder` — no root involved.
 
-See the [architecture document](./ARCHITECTURE.md) for implementation details.
+> See **[ARCHITECTURE.md](./ARCHITECTURE.md)** for full pipeline diagrams, concurrency invariants, and 1.6.0–1.6.1 evolution notes.
+
+---
+
+## 🌐 Official Sites & Cloud Backend
+
+| Site / Service | URL | Notes |
+|---|---|---|
+| **Official Website (ZH / EN)** | [minexa.xn--fjqu03a.top](https://minexa.xn--fjqu03a.top) · [/en/](https://minexa.xn--fjqu03a.top/en/) | Showcase, v1.6.1 screenshots & APK links |
+| **Official Chinese Manual** | [manual.xn--fjqu03a.top](https://manual.xn--fjqu03a.top) | 69 user & troubleshooting guides |
+| **Bilingual Encyclopedia** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/minexa-articles/) | 120 SEO articles & tutorials |
+| **Unified Admin Worker** | `admin.xn--fjqu03a.top` (`cloudflare-admin/`) | Routes `mcc`, `crash`, and `donate` APIs |
 
 ## 📄 License
 
