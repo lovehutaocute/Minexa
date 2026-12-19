@@ -48,8 +48,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -87,6 +90,9 @@ class AiAgentManager(
     private val _settings = MutableStateFlow(AiAgentSettings())
     val settings: StateFlow<AiAgentSettings> = _settings.asStateFlow()
 
+    private val _uiPrefs = MutableStateFlow(AiHostUiPrefs())
+    val uiPrefs: StateFlow<AiHostUiPrefs> = _uiPrefs.asStateFlow()
+
     private val _profiles = MutableStateFlow<List<AiProviderProfile>>(emptyList())
     val profiles: StateFlow<List<AiProviderProfile>> = _profiles.asStateFlow()
 
@@ -113,6 +119,21 @@ class AiAgentManager(
 
     private val _isCompacting = MutableStateFlow(false)
     val isCompacting: StateFlow<Boolean> = _isCompacting.asStateFlow()
+
+    /** 统一实时执行态快照：同时驱动应用内悬浮 UI 与应用外系统悬浮窗。 */
+    val liveExecution: StateFlow<AiLiveExecutionSnapshot> = combine(
+        _activeSession,
+        _isBusy,
+        _pendingApproval,
+        _isCompacting
+    ) { session, busy, approval, compacting ->
+        AiExecutionSnapshotMapper.from(
+            session = session,
+            isBusy = busy,
+            pendingApproval = approval,
+            isCompacting = compacting
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, AiLiveExecutionSnapshot())
 
     private val _credentialRevision = MutableStateFlow(0)
     val credentialRevision: StateFlow<Int> = _credentialRevision.asStateFlow()
@@ -143,6 +164,8 @@ class AiAgentManager(
     @Volatile
     private var settingsMutatedBeforeInit = false
     @Volatile
+    private var uiPrefsMutatedBeforeInit = false
+    @Volatile
     private var profilesMutatedBeforeInit = false
     @Volatile
     private var activeRunJob: Job? = null
@@ -163,6 +186,9 @@ class AiAgentManager(
                 synchronized(stateLock) {
                     if (!settingsMutatedBeforeInit) {
                         _settings.value = snap.settings
+                    }
+                    if (!uiPrefsMutatedBeforeInit) {
+                        _uiPrefs.value = snap.uiPrefs
                     }
                     if (!profilesMutatedBeforeInit) {
                         _profiles.value = snap.profiles
@@ -288,7 +314,7 @@ class AiAgentManager(
             }
             _profiles.value = updatedList
             _settings.value = nextSettings
-            AiConfigStore.Snapshot(nextSettings, updatedList)
+            AiConfigStore.Snapshot(nextSettings, updatedList, _uiPrefs.value)
         }
         scope.launch {
             initJob?.join()
@@ -320,7 +346,7 @@ class AiAgentManager(
             val nextSettings = _settings.value.copy(activeProfileId = nextActive)
             _profiles.value = remaining
             _settings.value = nextSettings
-            AiConfigStore.Snapshot(nextSettings, remaining)
+            AiConfigStore.Snapshot(nextSettings, remaining, _uiPrefs.value)
         }
         scope.launch {
             initJob?.join()
@@ -336,12 +362,34 @@ class AiAgentManager(
             settingsMutatedBeforeInit = true
             val next = transform(_settings.value)
             _settings.value = next
-            AiConfigStore.Snapshot(next, _profiles.value)
+            AiConfigStore.Snapshot(next, _profiles.value, _uiPrefs.value)
         }
         scope.launch {
             initJob?.join()
             configStore.save(snapToSave)
         }
+    }
+
+    fun updateUiPrefs(transform: (AiHostUiPrefs) -> AiHostUiPrefs) {
+        ensureInitialized()
+        val snapToSave = synchronized(stateLock) {
+            uiPrefsMutatedBeforeInit = true
+            val next = transform(_uiPrefs.value)
+            _uiPrefs.value = next
+            AiConfigStore.Snapshot(_settings.value, _profiles.value, next)
+        }
+        scope.launch {
+            initJob?.join()
+            configStore.save(snapToSave)
+        }
+    }
+
+    fun setAmbientGlowEnabled(enabled: Boolean) {
+        updateUiPrefs { it.copy(ambientGlowEnabled = enabled) }
+    }
+
+    fun setBackgroundOverlayEnabled(enabled: Boolean) {
+        updateUiPrefs { it.copy(backgroundOverlayEnabled = enabled) }
     }
 
     fun saveRemoteMcpServer(server: AiRemoteMcpServer, bearerToken: String?) {
@@ -896,6 +944,18 @@ class AiAgentManager(
 
     private fun launchAgentTurn(initialSession: AiSession, resumeFromCheckpoint: Boolean) {
         _isBusy.value = true
+        // 若用户已开启应用外 AI 悬浮窗且当前处于前台，预先确保前台保活服务已拉起，
+        // 避免 Android 12+ 切至后台后进程迅速被冻结导致长链路推理与悬浮窗状态停更。
+        if (_uiPrefs.value.backgroundOverlayEnabled && app.isAppForeground.value &&
+            !com.mineserve.mobile.service.McForegroundService.isRunning
+        ) {
+            runCatching {
+                app.startForegroundService(
+                    android.content.Intent(app, com.mineserve.mobile.service.McForegroundService::class.java)
+                        .setAction(com.mineserve.mobile.service.McForegroundService.ACTION_START)
+                )
+            }
+        }
         val runToken = activeRunToken.incrementAndGet()
         activeRunJob = scope.launch {
             try {

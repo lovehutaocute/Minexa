@@ -1091,7 +1091,7 @@
     <string name="startup_report_hint">\nPrüfe latest.log und das Verzeichnis crash-reports.</string>
     <string name="msg_core_not_found">Core %1$s existiert nicht</string>
     <string name="diag_check_port_none">Kein Server ausgewählt, Prüfung nicht möglich</string>
-    <string name="st_mirror_hint">Download-Quelle der Termux-Laufzeit (ca. 50 MB), beeinflusst die Initialisierungsgeschwindigkeit</string>
+    <string name="st_mirror_hint">Globale Download-Quelle (Laufzeiten, Server-Kerne, Tunnel-Engines, Updates)</string>
     <string name="st_mirror_test">Quellen der Reihe nach testen</string>
     <string name="st_mirror_test_running">Teste…</string>
     <string name="st_threads_count">%1$d Threads</string>
@@ -1703,7 +1703,7 @@
     <string name="frpc_engine_replace">Engine ersetzen</string>
     <string name="frpc_engine_uninstall">Deinstallieren</string>
     <string name="frpc_engine_uninstall_confirm">Nach der Deinstallation lassen sich Tunnel der frp-Familie erst wieder starten, wenn du die Engine erneut importierst. Jetzt deinstallieren?</string>
-    <string name="frpc_engine_where">Engine-Quelle (arm64): Lade frpc*-aarch64.ecpkg von der Gitee-Release-Seite gitee.com/venti1112/EdgeCubePackage-Frpc/releases herunter und importiere sie; du kannst auch selbst bauen, indem du cmd/frpclib aus dem frp-Quellcode in Go kompilierst (-buildmode=c-shared), was libfrpc.so erzeugt.</string>
+    <string name="frpc_engine_where">Engine-Quelle (arm64): Lade frpc*-aarch64.ecpkg unter frpc-0.70.1 von gitee.com/minexa-assets/runtime-assets/releases herunter und importiere sie; du kannst auch selbst bauen, indem du cmd/frpclib aus dem frp-Quellcode in Go kompilierst (-buildmode=c-shared), was libfrpc.so erzeugt.</string>
     <string name="frpc_engine_open_release">Release-Seite zum Download öffnen</string>
     <string name="easytier_notif_title">EasyTier-Mesh läuft</string>
     <string name="easytier_notif_text">Andere Peers erreichen diesen Server über das virtuelle Netzwerk</string>
@@ -2137,6 +2137,41 @@
     <string name="vm_exit_unknown">Das Log nennt keinen Beendigungsgrund</string>
     <string name="sox_running_stats">Läuft · CPU:%1$s｜RAM:%2$s</string>
     <string name="mirror_auto">Automatisch (Spiegel bevorzugen)</string>
+    <string name="mirror_gitee">Gitee (China-Spiegel)</string>
+    <string name="mirror_details_btn">Details ansehen</string>
+    <string name="mirror_details_hint">Betroffene Upstreams</string>
+    <string name="mirror_details_title">Betroffene Download-Quellen</string>
+    <string name="mirror_details_subtitle">Die obige Auswahl steuert die Priorität dieser Repositories und Spiegel. Bei Fehlern wird automatisch auf Alternativen ausgewichen.</string>
+    <string name="mirror_details_mode_auto_cn">Aktiv (Automatisch): Chinesische Sprache erkannt — Gitee-Spiegel zuerst, danach GitHub-Proxys und direkt.</string>
+    <string name="mirror_details_mode_auto_global">Aktiv (Automatisch): Nicht-chinesische Sprache — GitHub direkt und CDN zuerst, danach Gitee und Proxys.</string>
+    <string name="mirror_details_mode_gitee">Aktiv (Gitee): Eigene Laufzeiten über Gitee zuerst; reine GitHub-Upstreams über China-Proxys.</string>
+    <string name="mirror_details_mode_github">Aktiv (GitHub direkt): Direktverbindung zu github.com / raw zuerst, danach Proxys und Gitee.</string>
+    <string name="mirror_details_mode_proxy">Aktiv (%1$s): Gewählter Proxy zuerst für GitHub, danach Gitee und weitere Spiegel.</string>
+    <string name="mirror_details_group_dual">Doppelt gehostete Laufzeiten (Gitee ⇄ GitHub)</string>
+    <string name="mirror_details_group_github">GitHub-Upstreams (Kerne / KI / Updates)</string>
+    <string name="mirror_details_group_independent">Unabhängige Quellen (nicht betroffen)</string>
+    <string name="mirror_up_fcl_jre_name">FCL Java-Laufzeit</string>
+    <string name="mirror_up_fcl_jre_desc">JDK 17 / 21 / 25 Pakete</string>
+    <string name="mirror_up_php_name">PHP 8.2-Laufzeit</string>
+    <string name="mirror_up_php_desc">Android-PHP-Paket für PocketMine-MP</string>
+    <string name="mirror_up_frpc_name">frpc-Tunnel-Engine</string>
+    <string name="mirror_up_frpc_desc">frpc 0.70.1 Metadaten und Release-Paket</string>
+    <string name="mirror_up_easytier_name">EasyTier-Mesh-Engine</string>
+    <string name="mirror_up_easytier_desc">EasyTier 2.7.0 Android JNI-Bibliothek</string>
+    <string name="mirror_up_bds_name">BDS Box64-Schicht</string>
+    <string name="mirror_up_bds_desc">box64 &amp; x86_64 Laufzeitbibliotheken (Gitee / jsDelivr CDN / GitHub)</string>
+    <string name="mirror_up_termux_name">Termux Bootstrap</string>
+    <string name="mirror_up_termux_desc">Kompatibilitäts-Rootfs &amp; Geschwindigkeitstest-Ziel</string>
+    <string name="mirror_up_cores_name">Server-Kerne</string>
+    <string name="mirror_up_cores_desc">Auf GitHub gehostete Kerne (Allay, PocketMine-MP, PowerNukkitX)</string>
+    <string name="mirror_up_ai_name">KI-Erweiterungen</string>
+    <string name="mirror_up_ai_desc">KI-Registry-Manifest und Laufzeit- / Tool-Pakete</string>
+    <string name="mirror_up_update_name">App-Updates</string>
+    <string name="mirror_up_update_desc">Minexa Releases APK-Downloads &amp; Versionsprüfung</string>
+    <string name="mirror_up_bds_data_name">BDS-Versionsmetadaten</string>
+    <string name="mirror_up_bds_data_desc">Bedrock-Versionsindex, Build-Dateinamen &amp; SHA-256-Prüfsummen</string>
+    <string name="mirror_up_independent_name">Distro-Images &amp; offizielle Kerne</string>
+    <string name="mirror_up_independent_desc">APT nutzt die Auswahl unten; Ubuntu Rootfs &amp; Vanilla/Paper nutzen eigene Spiegel</string>
     <string name="mirror_github">GitHub direkt</string>
     <string name="mirror_tuna">Tsinghua-Spiegel (TUNA)</string>
     <string name="mirror_aliyun">Aliyun-Spiegel</string>
@@ -2961,4 +2996,23 @@
     <string name="dash_oem_bg_warn">Herstellersysteme können Hintergrund-Apps bei ausgeschaltetem Bildschirm weiterhin einfrieren; erlaube zusätzlich Autostart und hohen Hintergrundverbrauch</string>
     <string name="dash_oem_bg_btn">Einstellungen</string>
     <string name="dash_oem_bg_done">Aktiviert</string>
+
+    <!-- Server Management & More UI redesign strings -->
+    <string name="sm_profile_edit">Bearbeiten</string>
+    <string name="sm_spec_online">Spieler</string>
+    <string name="sm_spec_port">Port</string>
+    <string name="sm_spec_ext">Erweiterung</string>
+    <string name="sm_cap_plugins_mods">Plugins &amp; Mods</string>
+    <string name="sm_cap_plugins">Plugins</string>
+    <string name="sm_cap_mods">Mods</string>
+    <string name="sm_cap_addons">Add-Ons</string>
+    <string name="sm_cap_datapacks">Datenpakete</string>
+    <string name="sm_group_core">Kern &amp; Spiel</string>
+    <string name="sm_group_appearance">Aussehen &amp; Info</string>
+    <string name="sm_players_online_badge">%1$d online</string>
+    <string name="sm_items_count">%1$d Einträge</string>
+    <string name="more_tools_count">%1$d Werkzeuge</string>
+    <string name="more_group_ops">Netzwerk &amp; Betrieb</string>
+    <string name="more_group_diag">Diagnose &amp; Ökosystem</string>
+    <string name="more_group_personalize">Personalisierung</string>
 </resources>

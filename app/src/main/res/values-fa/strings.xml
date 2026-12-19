@@ -1104,7 +1104,7 @@
 
     <string name="diag_check_port_none">سروری انتخاب نشده؛ بررسی ممکن نیست</string>
 
-    <string name="st_mirror_hint">منبع دانلود محیط اجرای Termux (حدود ۵۰ مگابایت) که سرعت آماده‌سازی را تعیین می‌کند</string>
+    <string name="st_mirror_hint">منبع دانلود سراسری (محیط‌های اجرا، هسته‌های سرور، موتورهای تانل و به‌روزرسانی‌ها)</string>
     <string name="st_mirror_test">امتحان منبع‌های دانلود به ترتیب</string>
     <string name="st_mirror_test_running">در حال امتحان…</string>
     <string name="st_threads_count">%1$d رشته</string>
@@ -1754,7 +1754,7 @@
     <string name="frpc_engine_replace">تغییر موتور</string>
     <string name="frpc_engine_uninstall">حذف</string>
     <string name="frpc_engine_uninstall_confirm">پس از حذف، تونل‌های خانواده frp اجرا نمی‌شوند و باید موتور را دوباره وارد کنید. حذف شود؟</string>
-    <string name="frpc_engine_where">منبع موتور (arm64): از صفحه انتشار Gitee به نشانی gitee.com/venti1112/EdgeCubePackage-Frpc/releases فایل frpc*-aarch64.ecpkg را دانلود و مستقیم وارد کنید؛ می‌توانید خودتان هم بسازید: کد منبع frp را با Go و cmd/frpclib (با ‎-buildmode=c-shared) کامپایل کنید تا libfrpc.so ساخته شود.</string>
+    <string name="frpc_engine_where">منبع موتور (arm64): از صفحه انتشار Gitee به نشانی gitee.com/minexa-assets/runtime-assets/releases زیر نسخه frpc-0.70.1 فایل frpc*-aarch64.ecpkg را دانلود و مستقیم وارد کنید؛ می‌توانید خودتان هم بسازید: کد منبع frp را با Go و cmd/frpclib (با ‎-buildmode=c-shared) کامپایل کنید تا libfrpc.so ساخته شود.</string>
     <string name="frpc_engine_open_release">باز کردن صفحه انتشار برای دانلود</string>
     <string name="easytier_notif_title">EasyTier mesh running</string>
     <string name="easytier_notif_text">Other peers are reaching this server over the virtual network</string>
@@ -2222,6 +2222,41 @@
 
     <!-- Mirrors / install steps -->
     <string name="mirror_auto">خودکار (اولویت با آینه‌ها)</string>
+    <string name="mirror_gitee">Gitee (آینه داخلی)</string>
+    <string name="mirror_details_btn">مشاهده جزئیات</string>
+    <string name="mirror_details_hint">مخازن بالادستی تحت تأثیر</string>
+    <string name="mirror_details_title">مخازن تحت تأثیر منبع دانلود</string>
+    <string name="mirror_details_subtitle">انتخاب منبع دانلود بالا اولویت دسترسی به مخازن و آینه‌های زیر را تعیین می‌کند و در صورت خطا به منابع جایگزین می‌رود.</string>
+    <string name="mirror_details_mode_auto_cn">سیاست فعال (خودکار): زبان چینی شناسایی شد — اولویت با آینه Gitee و سپس پروکسی‌ها و GitHub مستقیم.</string>
+    <string name="mirror_details_mode_auto_global">سیاست فعال (خودکار): زبان غیرچینی — اولویت با اتصال مستقیم GitHub و CDN و سپس Gitee و پروکسی‌ها.</string>
+    <string name="mirror_details_mode_gitee">سیاست فعال (Gitee): برای محیط‌های اجرا اولویت با Gitee و برای مخازن فقط GitHub اولویت با پروکسی‌هاست.</string>
+    <string name="mirror_details_mode_github">سیاست فعال (GitHub مستقیم): اتصال مستقیم به github.com و raw در اولویت اول است.</string>
+    <string name="mirror_details_mode_proxy">سیاست فعال (%1$s): درخواست‌های GitHub ابتدا از پروکسی انتخاب‌شده و سپس از Gitee عبور می‌کنند.</string>
+    <string name="mirror_details_group_dual">محیط‌های اجرای دوگانه (Gitee ⇄ GitHub)</string>
+    <string name="mirror_details_group_github">مخازن GitHub (هسته‌ها / هوش مصنوعی / به‌روزرسانی)</string>
+    <string name="mirror_details_group_independent">منابع مستقل (بدون تغییر از گزینه بالا)</string>
+    <string name="mirror_up_fcl_jre_name">محیط اجرای FCL Java</string>
+    <string name="mirror_up_fcl_jre_desc">بسته‌های JDK 17 / 21 / 25</string>
+    <string name="mirror_up_php_name">محیط اجرای PHP 8.2</string>
+    <string name="mirror_up_php_desc">بسته بومی PHP برای PocketMine-MP</string>
+    <string name="mirror_up_frpc_name">موتور تانل frpc</string>
+    <string name="mirror_up_frpc_desc">فراداده و بسته انتشار frpc 0.70.1</string>
+    <string name="mirror_up_easytier_name">موتور شبکه EasyTier</string>
+    <string name="mirror_up_easytier_desc">کتابخانه اشتراکی EasyTier 2.7.0 Android JNI</string>
+    <string name="mirror_up_bds_name">لایه سازگاری BDS Box64</string>
+    <string name="mirror_up_bds_desc">کتابخانه‌های box64 و x86_64 (Gitee / jsDelivr / GitHub)</string>
+    <string name="mirror_up_termux_name">پایه Termux Bootstrap</string>
+    <string name="mirror_up_termux_desc">بسته سازگاری و نشانی پایه تست سرعت</string>
+    <string name="mirror_up_cores_name">هسته‌های سرور</string>
+    <string name="mirror_up_cores_desc">هسته‌های میزبانی‌شده در GitHub (Allay، PocketMine-MP، PowerNukkitX)</string>
+    <string name="mirror_up_ai_name">افزونه‌های هوش مصنوعی</string>
+    <string name="mirror_up_ai_desc">مانیفست و بسته‌های ابزار/اجرای هوش مصنوعی</string>
+    <string name="mirror_up_update_name">به‌روزرسانی برنامه</string>
+    <string name="mirror_up_update_desc">بررسی نسخه و دانلود APK از Minexa Releases</string>
+    <string name="mirror_up_bds_data_name">فراداده نسخه‌های BDS</string>
+    <string name="mirror_up_bds_data_desc">فهرست نسخه‌های تاریخی Bedrock، نام فایل بیلد و هش SHA-256</string>
+    <string name="mirror_up_independent_name">تصاویر سیستم و هسته‌های رسمی</string>
+    <string name="mirror_up_independent_desc">منبع APT از بخش پایین کنترل می‌شود؛ Ubuntu Rootfs و Vanilla/Paper آینه اختصاصی دارند</string>
     <string name="mirror_github">اتصال مستقیم GitHub</string>
     <string name="mirror_tuna">آینهٔ دانشگاه تسینگ‌هوا (TUNA)</string>
     <string name="mirror_aliyun">آینهٔ علی‌بابا کلود</string>
@@ -3044,4 +3079,23 @@
     <string name="dash_oem_bg_warn">ممکن است سیستم سازنده پس از خاموش شدن صفحه برنامه را فریز کند؛ اجرای خودکار و مصرف پس‌زمینه را نیز مجاز کنید</string>
     <string name="dash_oem_bg_btn">تنظیمات</string>
     <string name="dash_oem_bg_done">انجام شد</string>
+
+    <!-- Server Management & More UI redesign strings -->
+    <string name="sm_profile_edit">ویرایش</string>
+    <string name="sm_spec_online">بازیکنان</string>
+    <string name="sm_spec_port">پورت</string>
+    <string name="sm_spec_ext">افزونه‌ها</string>
+    <string name="sm_cap_plugins_mods">پلاگین و ماد</string>
+    <string name="sm_cap_plugins">پلاگین</string>
+    <string name="sm_cap_mods">ماد</string>
+    <string name="sm_cap_addons">افزونه</string>
+    <string name="sm_cap_datapacks">دیتاپک</string>
+    <string name="sm_group_core">هسته و بازی</string>
+    <string name="sm_group_appearance">ظاهر و اطلاعات</string>
+    <string name="sm_players_online_badge">%1$d آنلاین</string>
+    <string name="sm_items_count">%1$d مورد</string>
+    <string name="more_tools_count">%1$d ابزار</string>
+    <string name="more_group_ops">شبکه و مدیریت</string>
+    <string name="more_group_diag">عیب‌یابی و اکوسیستم</string>
+    <string name="more_group_personalize">شخصی‌سازی</string>
 </resources>

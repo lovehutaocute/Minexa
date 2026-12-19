@@ -1115,7 +1115,7 @@
     
     <string name="diag_check_port_none">未選擇伺服端，無法檢查</string>
 
-    <string name="st_mirror_hint">Termux 運行環境下載源（約 50MB），影響初始化速度</string>
+    <string name="st_mirror_hint">全域下載源（運行庫、伺服端核心、通道引擎與更新），影響國內連線速度</string>
     <string name="st_mirror_test">依次嘗試下載源</string>
     <string name="st_mirror_test_running">正在測試…</string>
     <string name="st_threads_count">%1$d 執行緒</string>
@@ -1790,7 +1790,7 @@
     <string name="frpc_engine_replace">更換引擎</string>
     <string name="frpc_engine_uninstall">解除安裝</string>
     <string name="frpc_engine_uninstall_confirm">解除安裝後 frp 系隧道將無法啟動，需要重新導入引擎。確定解除安裝？</string>
-    <string name="frpc_engine_where">引擎來源（arm64）：Gitee 發行頁 gitee.com/venti1112/EdgeCubePackage-Frpc/releases 下載 frpc*-aarch64.ecpkg 後直接導入；也可自建 —— 用 Go 編譯 frp 源碼的 cmd/frpclib（-buildmode=c-shared），產物即 libfrpc.so。</string>
+    <string name="frpc_engine_where">引擎來源（arm64）：Gitee 發行頁 gitee.com/minexa-assets/runtime-assets/releases 下找到 frpc-0.70.1 下載 frpc*-aarch64.ecpkg 後直接導入；也可自建 —— 用 Go 編譯 frp 源碼的 cmd/frpclib（-buildmode=c-shared），產物即 libfrpc.so。</string>
     <string name="frpc_engine_open_release">打開發行頁下載</string>
     <string name="easytier_notif_title">EasyTier 組網執行中</string>
     <string name="easytier_notif_text">其他節點正在透過虛擬網路存取本機伺服器</string>
@@ -2265,7 +2265,42 @@
 
 
     <!-- Mirrors / install steps -->
-    <string name="mirror_auto">自動（鏡像優先）</string>
+    <string name="mirror_auto">自動（Gitee 優先）</string>
+    <string name="mirror_gitee">Gitee 國內源</string>
+    <string name="mirror_details_btn">查看詳情</string>
+    <string name="mirror_details_hint">查看受影響的上游倉庫</string>
+    <string name="mirror_details_title">下載源影響範圍</string>
+    <string name="mirror_details_subtitle">切換上方下載源時，將依對應優先順序存取下列託管倉庫與加速節點；若首選失敗會自動依序回退其餘候選源。</string>
+    <string name="mirror_details_mode_auto_cn">目前生效（自動）：偵測到系統/應用語言為中文，預設優先 Gitee 國內源，不可用時自動回退 GitHub 加速反代與直連。</string>
+    <string name="mirror_details_mode_auto_global">目前生效（自動）：非中文環境下預設優先 GitHub 直連與 CDN，失敗後自動回退 Gitee 與反代。</string>
+    <string name="mirror_details_mode_gitee">目前生效（Gitee 國內源）：自有運行庫優先直連 Gitee 發行頁；僅託管於 GitHub 的上游優先走國內加速反代。</string>
+    <string name="mirror_details_mode_github">目前生效（GitHub 直連）：優先直連 github.com / raw.githubusercontent.com，失敗後回退反代與 Gitee。</string>
+    <string name="mirror_details_mode_proxy">目前生效（%1$s）：優先透過所選反代加速存取 GitHub，失敗後回退 Gitee 與其餘候選。</string>
+    <string name="mirror_details_group_dual">自有雙端託管運行庫（Gitee ⇄ GitHub）</string>
+    <string name="mirror_details_group_github">GitHub 上游加速（核心 / AI / 更新）</string>
+    <string name="mirror_details_group_independent">獨立下載源（不受上方選項影響）</string>
+    <string name="mirror_up_fcl_jre_name">FCL Java 運行時</string>
+    <string name="mirror_up_fcl_jre_desc">JDK 17 / 21 / 25（Java 啟動環境，依系統語言與目前設定排序）</string>
+    <string name="mirror_up_php_name">PHP 8.2 運行環境</string>
+    <string name="mirror_up_php_desc">PocketMine-MP 原生 PHP 擴展與二進位運行庫</string>
+    <string name="mirror_up_frpc_name">frpc 內網穿透引擎</string>
+    <string name="mirror_up_frpc_desc">frpc 0.70.1 中繼資料（jsDelivr / GitHub Raw）與 Gitee/GitHub 發行包</string>
+    <string name="mirror_up_easytier_name">EasyTier 組網引擎</string>
+    <string name="mirror_up_easytier_desc">EasyTier 2.7.0 Android JNI 共用庫</string>
+    <string name="mirror_up_bds_name">BDS Box64 相容層</string>
+    <string name="mirror_up_bds_desc">box64 與 x86_64 基礎運行庫（結合 Gitee / jsDelivr CDN / GitHub）</string>
+    <string name="mirror_up_termux_name">Termux Bootstrap 底座</string>
+    <string name="mirror_up_termux_desc">相容終端基礎環境壓縮包與「測速」延遲探測基準位址</string>
+    <string name="mirror_up_cores_name">伺服端核心下載</string>
+    <string name="mirror_up_cores_desc">託管在 GitHub Releases 的核心（Allay、PocketMine-MP、PowerNukkitX）</string>
+    <string name="mirror_up_ai_name">AI 擴展與工具包</string>
+    <string name="mirror_up_ai_desc">AI 註冊表清單與可動態更新的運行時 / 工具包</string>
+    <string name="mirror_up_update_name">應用內版本更新</string>
+    <string name="mirror_up_update_desc">Minexa Releases 安裝包（APK）及版本更新檢查</string>
+    <string name="mirror_up_bds_data_name">BDS 版本中繼資料</string>
+    <string name="mirror_up_bds_data_desc">基岩版歷史版本目錄、建置檔名與 SHA-256 校驗索引</string>
+    <string name="mirror_up_independent_name">系統映像與非 GitHub 核心</string>
+    <string name="mirror_up_independent_desc">APT 套件源由下方「APT 軟體源」控制；Ubuntu Rootfs 與 Vanilla/Paper 等預設直連各自國內鏡像或官方站</string>
     <string name="mirror_github">GitHub 直連</string>
     <string name="mirror_tuna">清華鏡像 (TUNA)</string>
     <string name="mirror_aliyun">阿里雲鏡像</string>
@@ -3088,4 +3123,23 @@
     <string name="dash_oem_bg_warn">廠商系統可能仍會在熄屏後凍結背景程序，建議在系統權限頁同時允許自啟動與背景高耗電</string>
     <string name="dash_oem_bg_btn">去設定</string>
     <string name="dash_oem_bg_done">已開啟</string>
+
+    <!-- 伺服器管理 & 更多功能改版文案 -->
+    <string name="sm_profile_edit">編輯</string>
+    <string name="sm_spec_online">線上玩家</string>
+    <string name="sm_spec_port">監聽連接埠</string>
+    <string name="sm_spec_ext">擴充能力</string>
+    <string name="sm_cap_plugins_mods">外掛與模組</string>
+    <string name="sm_cap_plugins">支援外掛</string>
+    <string name="sm_cap_mods">支援模組</string>
+    <string name="sm_cap_addons">支援附加包</string>
+    <string name="sm_cap_datapacks">資料包</string>
+    <string name="sm_group_core">核心與遊玩</string>
+    <string name="sm_group_appearance">外觀與資訊</string>
+    <string name="sm_players_online_badge">%1$d 線上</string>
+    <string name="sm_items_count">%1$d 項常用</string>
+    <string name="more_tools_count">%1$d 項工具</string>
+    <string name="more_group_ops">連線與維運</string>
+    <string name="more_group_diag">診斷與生態</string>
+    <string name="more_group_personalize">個人化</string>
 </resources>

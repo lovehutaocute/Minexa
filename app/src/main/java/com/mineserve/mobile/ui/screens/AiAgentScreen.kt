@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -165,6 +167,7 @@ import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.ai.AiAgentManager
 import com.mineserve.mobile.ai.AiDiagnosticReporter
+import com.mineserve.mobile.ai.AiExecutionSnapshotMapper
 import com.mineserve.mobile.ai.SensitiveDataRedactor
 import java.io.File
 import com.mineserve.mobile.ui.McSurfaceCard
@@ -172,6 +175,7 @@ import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.MonospaceCodeWell
 import com.mineserve.mobile.ui.StatusDotPill
 import com.mineserve.mobile.ui.TonalSurfaceCard
+import com.mineserve.mobile.ui.components.AiAmbientGlowBackdrop
 import com.mineserve.mobile.ui.components.AppDialog
 import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.theme.Amber
@@ -190,6 +194,7 @@ import com.mineserve.mobile.ui.theme.McSpacing
 import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
+import com.mineserve.mobile.ui.theme.SkyAccent
 import com.mineserve.mobile.ui.theme.frostedGlass
 import com.mineserve.mobile.ui.theme.pressScale
 import com.mineserve.mobile.ui.theme.rememberTickHaptic
@@ -246,6 +251,7 @@ fun AiAgentScreen(
 
     val compStatus by manager.componentStatus.collectAsState()
     val settings by manager.settings.collectAsState()
+    val uiPrefs by manager.uiPrefs.collectAsState()
     val profiles by manager.profiles.collectAsState()
     val toolPack by manager.toolPack.collectAsState()
     val sessions by manager.sessions.collectAsState()
@@ -253,6 +259,7 @@ fun AiAgentScreen(
     val auditLog by manager.auditLog.collectAsState()
     val isBusy by manager.isBusy.collectAsState()
     val isCompacting by manager.isCompacting.collectAsState()
+    val liveExec by manager.liveExecution.collectAsState()
 
     val serverState by vm.serverState.collectAsState()
     val mcConfig by vm.config.collectAsState()
@@ -415,6 +422,7 @@ fun AiAgentScreen(
         }
 
         val needsSetup = !compStatus.installed || activeProfile == null
+        val ambientGlowEnabled = uiPrefs.ambientGlowEnabled
 
         Box(
             modifier = Modifier
@@ -422,6 +430,15 @@ fun AiAgentScreen(
                 .padding(innerPadding)
                 .imePadding()
         ) {
+            // ── 细腻动态背景光晕层（可在 AI 设置中自由开关，零重组 GPU 绘制） ──
+            AiAmbientGlowBackdrop(
+                enabled = ambientGlowEnabled,
+                phase = execState.phase,
+                isBusy = isBusy,
+                hasWallpaper = hasBackdrop,
+                modifier = Modifier.fillMaxSize()
+            )
+
             // ── 对话内容区 / 空会话欢迎页（全屏滚动，自然穿梭于透明悬浮顶底栏之后） ──
             if (messages.isEmpty()) {
                 val quickPrompts = toolPack.quickPrompts.ifEmpty { FALLBACK_QUICK_PROMPTS }
@@ -613,8 +630,12 @@ fun AiAgentScreen(
                 }
             }
 
-            // ── 边缘渐隐过渡层（无壁纸时柔化滚动消息与悬浮栏之间的边界） ──
+            // ── 边缘渐隐过渡层（无壁纸时柔化滚动消息与悬浮栏之间的边界；光晕开启时略微通透以保留光场层次） ──
             if (!hasBackdrop) {
+                val topScrimStrong = if (ambientGlowEnabled) 0.78f else 0.92f
+                val topScrimMid = if (ambientGlowEnabled) 0.42f else 0.62f
+                val botScrimMid = if (ambientGlowEnabled) 0.48f else 0.72f
+                val botScrimStrong = if (ambientGlowEnabled) 0.84f else 0.95f
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -624,8 +645,8 @@ fun AiAgentScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    pageBg.copy(alpha = 0.92f),
-                                    pageBg.copy(alpha = 0.62f),
+                                    pageBg.copy(alpha = topScrimStrong),
+                                    pageBg.copy(alpha = topScrimMid),
                                     Color.Transparent
                                 )
                             )
@@ -641,8 +662,8 @@ fun AiAgentScreen(
                             Brush.verticalGradient(
                                 listOf(
                                     Color.Transparent,
-                                    pageBg.copy(alpha = 0.72f),
-                                    pageBg.copy(alpha = 0.95f)
+                                    pageBg.copy(alpha = botScrimMid),
+                                    pageBg.copy(alpha = botScrimStrong)
                                 )
                             )
                         )
@@ -667,27 +688,46 @@ fun AiAgentScreen(
                         .padding(start = 56.dp, end = McSpacing.Page, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val titleBorder = if (ambientGlowEnabled && isBusy) {
+                        BorderStroke(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                listOf(Indigo.copy(alpha = 0.45f), SkyAccent.copy(alpha = 0.35f))
+                            )
+                        )
+                    } else {
+                        BorderStroke(1.dp, Line.copy(alpha = 0.62f))
+                    }
                     Surface(
                         shape = CircleShape,
-                        color = if (glassEnabled) Color.Transparent else pillBg(),
+                        color = if (glassEnabled) Color.Transparent else pillBg(if (isBusy) Indigo else null),
                         shadowElevation = if (glassEnabled) 0.dp else 4.dp,
-                        border = BorderStroke(1.dp, Line.copy(alpha = 0.65f)),
+                        border = titleBorder,
                         modifier = Modifier
                             .height(40.dp)
-                            .widthIn(max = 176.dp)
-                            .floatingChrome(CircleShape)
+                            .widthIn(max = 188.dp)
+                            .floatingChrome(CircleShape, if (isBusy) Indigo else null)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(start = 8.dp, end = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_minexa_ai_glyph),
-                                contentDescription = null,
-                                tint = Indigo,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(IndigoSoft.copy(alpha = 0.80f))
+                                    .border(0.8.dp, Indigo.copy(alpha = 0.24f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_minexa_ai_glyph),
+                                    contentDescription = null,
+                                    tint = Indigo,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                             Text(
                                 text = stringResource(R.string.ai_agent_title),
                                 fontSize = 14.sp,
@@ -1015,9 +1055,14 @@ fun AiAgentScreen(
                     }
                 }
 
-                if (execState.phase != AiExecutionPhase.Idle) {
+                AnimatedVisibility(
+                    visible = execState.phase != AiExecutionPhase.Idle,
+                    enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(160)) + shrinkVertically(tween(200))
+                ) {
                     ExecutionStatusBanner(
                         state = execState,
+                        liveSnapshot = liveExec,
                         isBusy = isBusy,
                         onStop = { manager.stopActiveRun() },
                         onResume = { manager.resumeActiveSession() }
@@ -1233,14 +1278,25 @@ fun AiAgentScreen(
 
                 val dockActive = inputText.isNotBlank() || pendingAttachments.isNotEmpty()
                 val dockShape = RoundedCornerShape(24.dp)
+                val dockBorder = when {
+                    ambientGlowEnabled && (isBusy || dockActive) -> BorderStroke(
+                        1.15.dp,
+                        Brush.horizontalGradient(
+                            listOf(
+                                Indigo.copy(alpha = 0.52f),
+                                (if (isBusy) Mint else SkyAccent).copy(alpha = 0.42f),
+                                Indigo.copy(alpha = 0.46f)
+                            )
+                        )
+                    )
+                    dockActive -> BorderStroke(1.dp, Indigo.copy(alpha = 0.45f))
+                    else -> BorderStroke(1.dp, Line.copy(alpha = 0.65f))
+                }
                 Surface(
                     shape = dockShape,
                     color = if (glassEnabled) Color.Transparent else pillBg(alpha = 0.98f),
                     shadowElevation = if (glassEnabled) 0.dp else 6.dp,
-                    border = BorderStroke(
-                        1.dp,
-                        if (dockActive) Indigo.copy(alpha = 0.45f) else Line.copy(alpha = 0.65f)
-                    ),
+                    border = dockBorder,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = McSpacing.Page)
@@ -1606,6 +1662,7 @@ fun AiAgentScreen(
 @Composable
 private fun ExecutionStatusBanner(
     state: AiExecutionState,
+    liveSnapshot: com.mineserve.mobile.ai.AiLiveExecutionSnapshot,
     isBusy: Boolean,
     onStop: () -> Unit,
     onResume: () -> Unit
@@ -1615,10 +1672,29 @@ private fun ExecutionStatusBanner(
         AiExecutionPhase.WaitingApproval -> Amber
         AiExecutionPhase.Error -> Coral
         AiExecutionPhase.Interrupted, AiExecutionPhase.StepLimitReached -> Indigo
-        else -> Mint
+        AiExecutionPhase.RunningTool -> Mint
+        else -> Indigo
     }
-    val pillSurface = accent.copy(alpha = 0.11f).compositeOver(
-        MaterialTheme.colorScheme.surface.copy(alpha = if (glassEnabled) 0.72f else 0.96f)
+    var nowMs by remember(state.startedAtMs, isBusy) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isBusy, state.startedAtMs) {
+        if (isBusy && state.startedAtMs > 0L) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
+        }
+    }
+    val elapsedText = remember(state.startedAtMs, nowMs, isBusy) {
+        if (isBusy && state.startedAtMs > 0L) AiExecutionSnapshotMapper.formatElapsed(state.startedAtMs, nowMs) else ""
+    }
+    val targetProgress = liveSnapshot.stepProgressFraction
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress ?: 0f,
+        animationSpec = tween(durationMillis = 320),
+        label = "aiBannerProgress"
+    )
+    val pillSurface = accent.copy(alpha = 0.10f).compositeOver(
+        MaterialTheme.colorScheme.surface.copy(alpha = if (glassEnabled) 0.74f else 0.96f)
     )
     Surface(
         shape = McShape.Row,
@@ -1641,57 +1717,112 @@ private fun ExecutionStatusBanner(
                 }
             )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isBusy && state.phase != AiExecutionPhase.WaitingApproval) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = accent
-                )
-            } else {
-                Icon(
-                    imageVector = when (state.phase) {
-                        AiExecutionPhase.WaitingApproval -> Icons.Outlined.Shield
-                        AiExecutionPhase.Error -> Icons.Outlined.ErrorOutline
-                        else -> Icons.Outlined.PlayArrow
-                    },
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(Modifier.width(McSpacing.Row))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = state.message.ifBlank { state.phase.name },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (state.currentStep > 0) {
-                    Text(
-                        text = "进度：第 ${state.currentStep}/${state.maxSteps} 步" +
-                            (if (state.activeJobId != null) " · 后台任务 ${state.activeJobId}" else ""),
-                        fontSize = 11.sp,
-                        color = Muted,
-                        style = TextStyle(fontFeatureSettings = "tnum")
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isBusy && state.phase != AiExecutionPhase.WaitingApproval) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = accent
                     )
+                } else {
+                    Icon(
+                        imageVector = when (state.phase) {
+                            AiExecutionPhase.WaitingApproval -> Icons.Outlined.Shield
+                            AiExecutionPhase.Error -> Icons.Outlined.ErrorOutline
+                            else -> Icons.Outlined.PlayArrow
+                        },
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(McSpacing.Row))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = liveSnapshot.phaseLabel.ifBlank { state.phase.name },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                        if (liveSnapshot.stepBadgeText.isNotEmpty()) {
+                            Text(
+                                text = "第 ${liveSnapshot.stepBadgeText} 步",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Muted,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                        if (elapsedText.isNotEmpty()) {
+                            Text(
+                                text = "· $elapsedText",
+                                fontSize = 10.5.sp,
+                                color = Muted,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
+                    Text(
+                        text = liveSnapshot.operationHeadline.ifBlank { state.message.ifBlank { state.phase.name } },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val sub = liveSnapshot.operationSubtitle
+                    if (sub.isNotBlank()) {
+                        Text(
+                            text = sub,
+                            fontSize = 11.sp,
+                            color = Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (isBusy) {
+                    TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("中止", color = Coral, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (state.phase == AiExecutionPhase.Interrupted || state.phase == AiExecutionPhase.StepLimitReached) {
+                    TextButton(onClick = onResume, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("继续恢复", color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             if (isBusy) {
-                TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("中止", color = Coral, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            } else if (state.phase == AiExecutionPhase.Interrupted || state.phase == AiExecutionPhase.StepLimitReached) {
-                TextButton(onClick = onResume, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("继续恢复", color = Indigo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (targetProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { animatedProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = accent,
+                        trackColor = accent.copy(alpha = 0.14f)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = accent,
+                        trackColor = accent.copy(alpha = 0.14f)
+                    )
                 }
             }
         }
@@ -1818,7 +1949,16 @@ private fun WelcomeServerSummaryCard(
 ) {
     McSurfaceCard(
         shape = McShape.Card,
-        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.24f))
+        border = BorderStroke(
+            1.dp,
+            Brush.linearGradient(
+                listOf(
+                    Indigo.copy(alpha = 0.28f),
+                    SkyAccent.copy(alpha = 0.16f),
+                    Line.copy(alpha = 0.35f)
+                )
+            )
+        )
     ) {
         Column(
             modifier = Modifier
@@ -1826,13 +1966,14 @@ private fun WelcomeServerSummaryCard(
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            Indigo.copy(alpha = 0.08f),
+                            Indigo.copy(alpha = 0.085f),
+                            SkyAccent.copy(alpha = 0.035f),
                             Color.Transparent
                         )
                     )
                 )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1941,11 +2082,20 @@ private fun QuickPromptTile(
     McSurfaceCard(
         onClick = onClick,
         modifier = modifier.pressScale(pressedScale = 0.975f),
-        shape = McShape.Row
+        shape = McShape.Row,
+        border = BorderStroke(1.dp, qpAccent.copy(alpha = 0.16f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            qpAccent.copy(alpha = 0.055f),
+                            Color.Transparent
+                        )
+                    )
+                )
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1958,7 +2108,8 @@ private fun QuickPromptTile(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(McShape.Small)
-                        .background(qpAccent.copy(alpha = 0.12f)),
+                        .background(qpAccent.copy(alpha = 0.12f))
+                        .border(0.8.dp, qpAccent.copy(alpha = 0.22f), McShape.Small),
                     contentAlignment = Alignment.Center
                 ) {
                     when (qp.id) {

@@ -1,6 +1,11 @@
 package com.mineserve.mobile.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -35,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -45,6 +51,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
@@ -109,7 +116,9 @@ import com.mineserve.ai.api.AiWebSearchDepth
 import com.mineserve.ai.api.AiWebSearchProvider
 import com.mineserve.mobile.ai.AiAgentManager
 import com.mineserve.mobile.ai.AiComponentStatus
+import com.mineserve.mobile.ai.AiHostUiPrefs
 import com.mineserve.mobile.ai.AiRegistryConfig
+import com.mineserve.mobile.service.StatusOverlay
 import com.mineserve.mobile.ui.CardHeaderRow
 import com.mineserve.mobile.ui.HintNote
 import com.mineserve.mobile.ui.McSurfaceCard
@@ -153,6 +162,7 @@ fun AiAgentSettingsSheet(
 
     val compStatus by manager.componentStatus.collectAsState()
     val settings by manager.settings.collectAsState()
+    val uiPrefs by manager.uiPrefs.collectAsState()
     val profiles by manager.profiles.collectAsState()
     val credRev by manager.credentialRevision.collectAsState()
     val vaultError by manager.vaultError.collectAsState()
@@ -315,6 +325,7 @@ fun AiAgentSettingsSheet(
                     0 -> ModelAndCapabilitiesTab(
                         compStatus = compStatus,
                         settings = settings,
+                        uiPrefs = uiPrefs,
                         profiles = profiles,
                         activeProfileId = activeProfile?.id.orEmpty(),
                         manager = manager,
@@ -507,6 +518,7 @@ private fun ReadinessSubtitleRow(
 private fun ModelAndCapabilitiesTab(
     compStatus: AiComponentStatus,
     settings: com.mineserve.ai.api.AiAgentSettings,
+    uiPrefs: AiHostUiPrefs,
     profiles: List<AiProviderProfile>,
     activeProfileId: String,
     manager: AiAgentManager,
@@ -1165,6 +1177,127 @@ private fun ModelAndCapabilitiesTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 4. 界面光效与后台悬浮窗 ─────────────────────────────────────
+    var canDrawOverlay by remember { mutableStateOf(StatusOverlay.canDraw(context)) }
+    LifecycleResumeEffect(Unit) {
+        canDrawOverlay = StatusOverlay.canDraw(context)
+        onPauseOrDispose { }
+    }
+    fun openOverlayPermissionSettings() {
+        val opened = runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                )
+            )
+        }.isSuccess
+        if (!opened) {
+            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+        }
+    }
+
+    TonalSurfaceCard(animateSize = true) {
+        CardHeaderRow(
+            icon = Icons.Outlined.BlurOn,
+            iconBg = IndigoSoft,
+            iconTint = Indigo,
+            title = "界面光效与悬浮窗"
+        )
+        Spacer(Modifier.height(8.dp))
+
+        CapabilitySwitchRow(
+            icon = Icons.Outlined.BlurOn,
+            iconBg = if (uiPrefs.ambientGlowEnabled) IndigoSoft else FieldBg,
+            iconTint = if (uiPrefs.ambientGlowEnabled) Indigo else Muted,
+            title = "动态背景光晕",
+            subtitle = "在 AI 智能体界面背景叠加低饱和呼吸光场，随思考与执行阶段柔和变化，关闭后零动画开销。",
+            checked = uiPrefs.ambientGlowEnabled,
+            onCheckedChange = { manager.setAmbientGlowEnabled(it) }
+        )
+
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = Line.copy(alpha = 0.35f))
+        Spacer(Modifier.height(10.dp))
+
+        CapabilitySwitchRow(
+            icon = Icons.Outlined.PictureInPictureAlt,
+            iconBg = if (uiPrefs.backgroundOverlayEnabled) MintSoft else FieldBg,
+            iconTint = if (uiPrefs.backgroundOverlayEnabled) Mint else Muted,
+            title = "应用外 AI 智能体悬浮窗",
+            subtitle = "应用退至后台后，通过系统悬浮窗实时查看 AI 执行状态、步骤进度与当前操作，并支持一键返回或停止。",
+            checked = uiPrefs.backgroundOverlayEnabled,
+            onCheckedChange = { enabled ->
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !StatusOverlay.canDraw(context)) {
+                    openOverlayPermissionSettings()
+                    Toast.makeText(
+                        context,
+                        "请授予「显示在其他应用上层」权限后返回，退至后台时悬浮窗将自动生效",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                manager.setBackgroundOverlayEnabled(enabled)
+            }
+        )
+
+        AnimatedVisibility(
+            visible = uiPrefs.backgroundOverlayEnabled,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .clip(McShape.Row)
+                    .background(if (canDrawOverlay) MintSoft.copy(alpha = 0.45f) else CoralSoft.copy(alpha = 0.45f))
+                    .border(
+                        1.dp,
+                        (if (canDrawOverlay) Mint else Coral).copy(alpha = 0.32f),
+                        McShape.Row
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (canDrawOverlay) {
+                        "悬浮窗权限已就绪：AI 执行任务期间退至后台将自动展示可拖动状态悬浮窗。"
+                    } else {
+                        "尚未授予系统悬浮窗权限，当前已安全降级（不影响 AI 后台运行）。"
+                    },
+                    fontSize = 11.sp,
+                    color = if (canDrawOverlay) Mint else Coral,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!canDrawOverlay) {
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(
+                        onClick = { openOverlayPermissionSettings() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("去授权", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Coral)
+                    }
+                } else {
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(
+                        onClick = {
+                            val ok = com.mineserve.mobile.McApplication.get(context)
+                                .aiOverlayCoordinator.showPreview()
+                            if (!ok) {
+                                canDrawOverlay = false
+                                openOverlayPermissionSettings()
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("预览", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Mint)
                     }
                 }
             }

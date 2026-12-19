@@ -3,6 +3,7 @@ package com.mineserve.mobile.ui.vm
 import android.content.Context
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.McConfig
+import com.mineserve.mobile.data.ServerCore
 import com.mineserve.mobile.runtime.TermuxRuntime
 import com.mineserve.mobile.server.CrashCaseStore
 import com.mineserve.mobile.server.CrashInsight
@@ -53,10 +54,17 @@ internal class CrashDetailsDelegate(
     /** 崩溃分析用的环境快照：从用户配置读取，比从日志里猜更可靠。 */
     private fun crashEnv(): EnvInfo {
         val c = config.value
+        val activeCore = c.installedCores.find { it.name == c.activeCoreName }
+        val coreLabel = activeCore?.core
+            ?.takeUnless { it == ServerCore.Unknown }
+            ?.displayName
+            ?: c.activeCoreName?.takeIf { it.isNotBlank() }
+            ?: "unknown"
+        val mcVer = activeCore?.version?.takeIf { it.isNotBlank() } ?: c.mcVersion
         return EnvInfo(
-            core = c.activeCoreName ?: "unknown",
-            coreVersion = c.mcVersion,
-            mcVersion = c.mcVersion,
+            core = coreLabel,
+            coreVersion = mcVer,
+            mcVersion = mcVer,
             javaVersion = c.selectedJavaVersion.displayName.removePrefix("Java "),
             javaVendor = c.selectedJavaVendor.logName,
             heapMb = c.maxHeapMb,

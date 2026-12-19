@@ -98,6 +98,7 @@ import com.mineserve.mobile.ui.SegmentedTabs
 import com.mineserve.mobile.ui.SubPage
 import com.mineserve.mobile.ui.TonalSurfaceCard
 import com.mineserve.mobile.ui.components.AppDialog
+import com.mineserve.mobile.ui.components.DownloadUpstreamDetailsDialog
 import com.mineserve.mobile.ui.components.MirrorSpeedTestDialog
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
@@ -594,6 +595,7 @@ private fun EventNotifyBlock(vm: McViewModel) {
 private fun DownloadSourceBlock(vm: McViewModel) {
     val config by vm.config.collectAsState()
     var showSpeedTest by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     val haptic = rememberTickHaptic()
 
     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -666,10 +668,62 @@ private fun DownloadSourceBlock(vm: McViewModel) {
                 )
             }
         }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pressScale(0.98f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(FieldBg)
+                .border(1.dp, Line, RoundedCornerShape(10.dp))
+                .clickable {
+                    haptic()
+                    showDetails = true
+                }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Outlined.Info,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = stringResource(R.string.mirror_details_btn),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = Indigo
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.mirror_details_hint),
+                fontSize = 11.sp,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.End
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = Muted,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
 
     if (showSpeedTest) {
         MirrorSpeedTestDialog(vm = vm, onDismiss = { showSpeedTest = false })
+    }
+    if (showDetails) {
+        DownloadUpstreamDetailsDialog(
+            mirror = config.downloadMirror,
+            onDismiss = { showDetails = false }
+        )
     }
 }
 
@@ -860,6 +914,7 @@ private fun DownloadTuningBlock(vm: McViewModel) {
 @Composable
 private fun downloadMirrorLabel(mirror: DownloadMirror): String = when (mirror) {
     DownloadMirror.Auto -> stringResource(R.string.mirror_auto)
+    DownloadMirror.Gitee -> stringResource(R.string.mirror_gitee)
     DownloadMirror.GitHub -> stringResource(R.string.mirror_github)
     else -> mirror.displayName
 }

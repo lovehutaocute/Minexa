@@ -30,8 +30,9 @@ internal class DownloadMirrorDelegate(
     }
 
     fun setDownloadMirror(mirror: DownloadMirror) {
+        com.mineserve.mobile.data.DownloadPrefs.setDownloadMirror(mirror)
         updateConfig { it.copy(downloadMirror = mirror) }
-        // 立即应用到 bootstrap 下载器（下次下载生效；App 重启后由 McApplication 从配置恢复）
+        // 立即应用到所有运行期下载器（下次下载生效；App 重启后由 McApplication 从配置恢复）
         applyMirror(mirror)
     }
 

@@ -111,7 +111,9 @@ object AiRegistryConfig {
             }
         }
 
-        if (preferGithubDirect) {
+        val effectiveDirect = preferGithubDirect ||
+            com.mineserve.mobile.data.MirrorUrlResolver.effectiveMirror(preferredMirror) == DownloadMirror.GitHub
+        if (effectiveDirect) {
             // 清单需尽快感知新版，优先直连 raw.githubusercontent.com 绕过 jsDelivr 缓存，CDN 与反代作后备
             addGithubDirect()
             addNonGithub()

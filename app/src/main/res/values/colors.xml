@@ -11,4 +11,6 @@
     <color name="coral">#F97066</color>
     <color name="coral_soft">#FDEEEC</color>
     <color name="line">#E4E7EE</color>
+    <!-- 桌面自适应图标独立纯白底色（不随深浅色主题切换，避免复用 indigo 导致图标外围蓝边） -->
+    <color name="ic_launcher_background">#FFFFFF</color>
 </resources>

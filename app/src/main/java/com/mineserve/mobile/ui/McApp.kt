@@ -261,15 +261,23 @@ fun McApp() {
         }
     }
 
+    // 应用外 AI 悬浮窗点击「进入对话」→ 直达 AI 智能体页
+    val openAiAgentRequested by McApplication.get().openAiAgentRequest.collectAsState()
+    LaunchedEffect(openAiAgentRequested) {
+        if (openAiAgentRequested) {
+            navigate(SubPage.AiAgent, "")
+            McApplication.get().consumeOpenAiAgentRequest()
+        }
+    }
+
     // 系统返回键 / 侧滑返回：与悬浮返回键共用 [goBack] 的层级规则。
     // 逐级返回，只有在一级页面（概览）时这才交给系统退出应用。
     BackHandler { goBack() }
 
     // ── AI Agent 原生应用内 UI 导航桥接（零额外权限、零截图） ────────
     val aiManager = remember { McApplication.get().aiAgentManager }
-    val aiBusy by aiManager.isBusy.collectAsState()
     val aiPendingApproval by aiManager.pendingApproval.collectAsState()
-    val aiActiveSession by aiManager.activeSession.collectAsState()
+    val aiLiveExecution by aiManager.liveExecution.collectAsState()
     val latestRouteSummary by androidx.compose.runtime.rememberUpdatedState(
         when {
             showLogs -> "二级页: 实时日志 (logs)"
@@ -496,76 +504,13 @@ fun McApp() {
             )
         }
 
-        // ── AI 跨页操作界面时的应用内状态悬浮条（零 SYSTEM_ALERT_WINDOW 权限） ──
-        if ((aiBusy || aiPendingApproval != null) && current?.page != SubPage.AiAgent) {
-            val execPhase = aiActiveSession?.executionState?.phase
-            val isWaitingApproval = aiPendingApproval != null ||
-                execPhase == com.mineserve.ai.api.AiExecutionPhase.WaitingApproval
-            val statusMsg = aiActiveSession?.executionState?.message.orEmpty().ifBlank { "AI 正在执行操作…" }
-            val overlayAccent = if (isWaitingApproval) com.mineserve.mobile.ui.theme.Coral else Indigo
-            val overlayGlass = com.mineserve.mobile.ui.theme.LocalGlassEnabled.current
-            androidx.compose.material3.Surface(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 6.dp, start = 58.dp, end = 16.dp)
-                    .zIndex(20f)
-                    .frostedGlass(
-                        shape = androidx.compose.foundation.shape.CircleShape,
-                        enabled = overlayGlass,
-                        tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        withRim = false
-                    )
-                    .then(
-                        Modifier.semantics {
-                            testTag = com.mineserve.mobile.ai.InAppUiController.AI_UI_OVERLAY_TAG
-                        }
-                    ),
-                shape = androidx.compose.foundation.shape.CircleShape,
-                color = if (overlayGlass) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                shadowElevation = if (overlayGlass) 0.dp else 6.dp,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    overlayAccent.copy(alpha = 0.38f)
-                )
-            ) {
-                androidx.compose.foundation.layout.Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
-                ) {
-                    if (isWaitingApproval) {
-                        Icon(
-                            imageVector = Icons.Outlined.Security,
-                            contentDescription = null,
-                            tint = com.mineserve.mobile.ui.theme.Coral,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else {
-                        androidx.compose.material3.CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = Indigo
-                        )
-                    }
-                    Text(
-                        text = statusMsg,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    androidx.compose.material3.TextButton(
-                        onClick = { navigate(SubPage.AiAgent, "") },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) { Text("对话", fontSize = 12.sp, color = Indigo) }
-                    androidx.compose.material3.TextButton(
-                        onClick = { aiManager.stopActiveRun() },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) { Text("停止", fontSize = 12.sp, color = com.mineserve.mobile.ui.theme.Coral) }
-                }
-            }
-        }
+        // ── AI 跨页执行时的应用内悬浮 UI（三态可拖动避让，零 SYSTEM_ALERT_WINDOW 权限） ──
+        com.mineserve.mobile.ui.components.InAppAiExecutionOverlay(
+            snapshot = aiLiveExecution,
+            isOnAiScreen = current?.page == SubPage.AiAgent,
+            onOpenAiScreen = { navigate(SubPage.AiAgent, "") },
+            onStopRun = { aiManager.stopActiveRun() }
+        )
 
         val crossPageApproval = aiPendingApproval
         if (crossPageApproval != null && current?.page != SubPage.AiAgent) {
