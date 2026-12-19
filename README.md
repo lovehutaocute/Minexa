@@ -285,7 +285,6 @@ Java 11/17/21/25 (and Pojav/FCL JREs) run via `liblaunch.so` (`dlopen(libjli.so)
 | **Official Website (ZH / EN)** | [minexa.xn--fjqu03a.top](https://minexa.xn--fjqu03a.top) · [/en/](https://minexa.xn--fjqu03a.top/en/) | Showcase, v1.6.1 screenshots & APK links |
 | **Official Chinese Manual** | [manual.xn--fjqu03a.top](https://manual.xn--fjqu03a.top) | 69 user & troubleshooting guides |
 | **Bilingual Encyclopedia** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/minexa-articles/) | 120 SEO articles & tutorials |
-| **** |  | Routes `mcc`, `crash`, and `donate` APIs |
 
 ## 📄 License
 
