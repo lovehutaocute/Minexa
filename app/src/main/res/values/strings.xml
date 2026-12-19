@@ -704,7 +704,7 @@
     <string name="s1001">部分属性需重启服务器才生效，是否继续？</string>
     <string name="s1002">继续</string>
     <string name="s1003">JVM 内存上限</string>
-    <string name="s1004">为 MC 进程分配 -Xmx，建议不超过设备可用 RAM 的 60%%。</string>
+    <string name="s1004" formatted="false">为 MC 进程分配 -Xmx，建议不超过设备可用 RAM 的 60%。</string>
     <string name="s1005">修改后需重启服务器生效（-Xmx 为 JVM 启动参数）</string>
     <string name="s1006">最大堆 (MB)</string>
     <string name="s1007">下载源设置</string>
@@ -1184,7 +1184,25 @@
     <string name="crash_log_search_hint">搜索日志</string>
     <string name="crash_log_no_match">无匹配</string>
     <string name="crash_log_matches">%1$d 处匹配</string>
-    <string name="crash_share_hint">如果需要请求别人帮助，请不要把此报告的总结发给对方，请直接将完整日志发给对方，以便准确排查问题。</string>
+    <string name="crash_share_hint">求助他人时请直接点击「分享完整日志」，仅发送环境信息与全部日志，不含分析总结。</string>
+    <string name="crash_reanalyze">重新分析</string>
+    <string name="crash_analyzing">分析中…</string>
+    <string name="crash_scope_lines">本次启动 · 共 %1$d 行</string>
+    <string name="crash_risk_low">低</string>
+    <string name="crash_risk_medium">中</string>
+    <string name="crash_risk_high">高</string>
+    <string name="crash_evidence_appendix">诊断附录</string>
+    <string name="crash_extraction_title">异常与线索</string>
+    <string name="crash_extraction_first">首个异常</string>
+    <string name="crash_extraction_caused_by">Caused by 链</string>
+    <string name="crash_extraction_java_req">最低 Java 要求：Java %1$d</string>
+    <string name="crash_extraction_components">涉及组件</string>
+    <string name="crash_env_title">运行环境</string>
+    <string name="crash_env_core">核心 / MC</string>
+    <string name="crash_env_java">Java</string>
+    <string name="crash_env_heap">堆内存</string>
+    <string name="crash_env_device">设备 / 系统</string>
+    <string name="crash_stats_summary">已评估 %1$d 条规则 · 命中 %2$d 条 · 对比 %3$d 例历史</string>
     <string name="player_history_summary">%1$d 名玩家，累计在线 %2$s</string>
     <string name="player_search">搜索玩家</string>
     <string name="player_export_csv">导出 CSV</string>
@@ -1435,24 +1453,6 @@
     <string name="widget_console_title">控制台</string>
     <string name="widget_console_desc">服务器启停与存档管理</string>
     <string name="widget_console_no_core">未选择核心</string>
-    <string name="widget_mod_plugin_title">模组与插件</string>
-    <string name="widget_mod_plugin_desc">已安装模组与插件预览</string>
-    <string name="widget_mod_plugin_empty">未安装模组或插件</string>
-    <string name="widget_mod_label">模组</string>
-    <string name="widget_plugin_label">插件</string>
-    <string name="widget_mod_count">%1$d 个</string>
-    <string name="widget_plugin_count">%1$d 个</string>
-    <string name="widget_status_enabled">已启用</string>
-    <string name="widget_status_disabled">已禁用</string>
-    <string name="widget_backup_done_title">世界快照已备份</string>
-    <string name="widget_backup_done_text">文件：%1$s</string>
-    <string name="widget_backup_failed_title">存档备份失败</string>
-    <string name="widget_backup_failed_text">外部目录不可写或没有可备份的数据</string>
-    <!-- MCP 服务 -->
-    <string name="more_mcp">MCP 服务</string>
-    <string name="more_mcp_desc">让 AI 助手通过 MCP 协议管理服务器</string>
-    <string name="mcp_title">MCP 服务</string>
-    <string name="mcp_intro">内嵌 Model Context Protocol 服务端：AI 助手连接后，可启停与创建服务端、操作控制台与容器 Shell、读写 server.properties 与文件、管理玩家与模组插件、执行 BDS 与区块优化、运行诊断并控制内网穿透与自动化任务。</string>
     <string name="widget_metric_tps">TPS</string>
     <string name="widget_metric_memory">内存</string>
     <string name="widget_metric_uptime">时长</string>
@@ -1483,6 +1483,24 @@
     <string name="widget_feedback_backup_failed">存档备份失败</string>
     <string name="widget_feedback_start_failed">启动失败，请查看通知</string>
     <string name="widget_feedback_stop_failed">停止失败</string>
+    <string name="widget_mod_plugin_title">模组与插件</string>
+    <string name="widget_mod_plugin_desc">已安装模组与插件预览</string>
+    <string name="widget_mod_plugin_empty">未安装模组或插件</string>
+    <string name="widget_mod_label">模组</string>
+    <string name="widget_plugin_label">插件</string>
+    <string name="widget_mod_count">%1$d 个</string>
+    <string name="widget_plugin_count">%1$d 个</string>
+    <string name="widget_status_enabled">已启用</string>
+    <string name="widget_status_disabled">已禁用</string>
+    <string name="widget_backup_done_title">世界快照已备份</string>
+    <string name="widget_backup_done_text">文件：%1$s</string>
+    <string name="widget_backup_failed_title">存档备份失败</string>
+    <string name="widget_backup_failed_text">外部目录不可写或没有可备份的数据</string>
+    <!-- MCP 服务 -->
+    <string name="more_mcp">MCP 服务</string>
+    <string name="more_mcp_desc">让 AI 助手通过 MCP 协议管理服务器</string>
+    <string name="mcp_title">MCP 服务</string>
+    <string name="mcp_intro">内嵌 Model Context Protocol 服务端：AI 助手连接后，可启停与创建服务端、操作控制台与容器 Shell、读写 server.properties 与文件、管理玩家与模组插件、执行 BDS 与区块优化、运行诊断并控制内网穿透与自动化任务。</string>
     <string name="mcp_subtitle">JSON-RPC 2.0 · %1$d 个工具</string>
     <string name="mcp_metric_tools">可用工具</string>
     <string name="mcp_metric_requests">请求次数</string>
@@ -3236,4 +3254,7 @@
     <string name="more_group_ops">联机与运维</string>
     <string name="more_group_diag">诊断与生态</string>
     <string name="more_group_personalize">个性化</string>
+    <string name="err_activity_not_found_file_picker">当前设备缺少系统文件选择器，无法打开或保存文件</string>
+    <string name="err_activity_not_found_generic">当前设备缺少对应的系统组件，无法完成此操作</string>
+    <string name="easytier_vpn_unavailable">当前系统缺少 VPN 授权组件，无法启动 EasyTier 虚拟网卡</string>
 </resources>

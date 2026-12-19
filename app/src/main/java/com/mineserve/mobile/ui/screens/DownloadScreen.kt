@@ -2,7 +2,7 @@ package com.mineserve.mobile.ui.screens
 
 import android.content.res.Configuration
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -199,16 +199,16 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
     // 待删除的已安装核心（二次确认；删除会连同该目录下的世界、插件与配置一起移除）
     var pendingDeleteCore by remember { mutableStateOf<InstalledCore?>(null) }
 
-    val folderImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    val folderImportLauncher = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { pendingImport = DownloadImport("folder", it); showImportDialog = true }
     }
-    val archiveImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val archiveImportLauncher = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { pendingImport = DownloadImport("archive", it); showImportDialog = true }
     }
-    val jarImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val jarImportLauncher = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { pendingImport = DownloadImport("jar", it); showImportDialog = true }
     }
-    val modpackImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val modpackImportLauncher = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { pendingImport = DownloadImport("modpack", it); showImportDialog = true }
     }
     LaunchedEffect(pendingImport) {

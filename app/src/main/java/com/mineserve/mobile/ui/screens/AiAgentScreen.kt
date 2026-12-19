@@ -5,7 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
+import com.mineserve.mobile.ui.components.startActivitySafely
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -338,7 +339,7 @@ fun AiAgentScreen(
         }
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
+    val exportLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri ->
         if (uri != null) {
@@ -352,7 +353,7 @@ fun AiAgentScreen(
         }
     }
 
-    val attachLauncher = rememberLauncherForActivityResult(
+    val attachLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         uris.take(5).forEach { uri ->
@@ -366,7 +367,7 @@ fun AiAgentScreen(
         }
     }
 
-    val exportDiagLauncher = rememberLauncherForActivityResult(
+    val exportDiagLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         val report = pendingExportReport
@@ -575,14 +576,19 @@ fun AiAgentScreen(
                             onShareReport = { report ->
                                 val intent = AiDiagnosticReporter.buildShareIntent(context, report)
                                 if (intent != null) {
-                                    context.startActivity(Intent.createChooser(intent, "发送问题反馈报告给作者"))
+                                    context.startActivitySafely(
+                                        Intent.createChooser(intent, "发送问题反馈报告给作者"),
+                                        unavailableMessageRes = R.string.err_activity_not_found_generic
+                                    )
                                 } else {
                                     Toast.makeText(context, "诊断文件已不存在", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             onExportReport = { report ->
                                 pendingExportReport = report
-                                exportDiagLauncher.launch(report.fileName)
+                                if (!exportDiagLauncher.launch(report.fileName)) {
+                                    pendingExportReport = null
+                                }
                             }
                         )
                     }

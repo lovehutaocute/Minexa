@@ -135,4 +135,39 @@ class BoreAndPlayitProtocolTest {
         assertNotNull(unreadyParsed)
         assertTrue(unreadyParsed!!.tunnels.isEmpty())
     }
+
+    @Test
+    fun `PlayitParser 清洗 Docker Compose 片段并拒绝非法多行 Header 密钥`() {
+        val dockerCompose = """
+            version: '3'
+
+            services:
+              playit:
+                image: ghcr.io/playit-cloud/playit-agent:2.1
+                network_mode: host
+                environment:
+                - SECRET_KEY=5dfec4c319043b962962afac720005678c9705a09986579865166f4d7faff275
+        """.trimIndent()
+        assertEquals(
+            "5dfec4c319043b962962afac720005678c9705a09986579865166f4d7faff275",
+            PlayitParser.normalizeSecretKey(dockerCompose)
+        )
+        assertEquals(
+            "5dfec4c319043b962962afac720005678c9705a09986579865166f4d7faff275",
+            PlayitParser.normalizeSecretKey("playit --secret 5dfec4c319043b962962afac720005678c9705a09986579865166f4d7faff275")
+        )
+        assertEquals(
+            "5dfec4c319043b962962afac720005678c9705a09986579865166f4d7faff275",
+            PlayitParser.normalizeSecretKey("Agent-Key 5dfec4c319043b962962afac720005678c9705a09986579865166f4d7faff275")
+        )
+        assertEquals(
+            "sk_test_9988776655443322",
+            PlayitParser.normalizeSecretKey("  \"sk_test_9988776655443322\"  ")
+        )
+        // 无密钥字段的多行 YAML、换行符、空格、非 ASCII 必须返回 null，防止 OkHttp 抛 IllegalArgumentException
+        assertNull(PlayitParser.normalizeSecretKey("version: '3'\nservices:\n  playit:"))
+        assertNull(PlayitParser.normalizeSecretKey("abc\ndef"))
+        assertNull(PlayitParser.normalizeSecretKey("包含中文密钥"))
+        assertNull(PlayitParser.normalizeSecretKey("   "))
+    }
 }

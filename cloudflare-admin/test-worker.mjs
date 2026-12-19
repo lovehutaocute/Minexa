@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import worker from './worker.js';
 import { validateDonatePayload } from './lib/donate.js';
 
@@ -378,6 +379,14 @@ async function runTests() {
     assert.equal(/onclick=/i.test(html), false);
     const csrf = extractCsrfFromHtml(html);
     assert.ok(csrf && csrf.length >= 32);
+
+    // 7b. Verify every <script> block in login & dashboard HTML parses cleanly as valid JS
+    const loginHtml = await (await req(env, 'admin.xn--fjqu03a.top', '/')).text();
+    for (const [label, doc] of [['login', loginHtml], ['dashboard', html]]) {
+      const m = doc.match(/<script[^>]*>([\s\S]*?)<\/script>/);
+      assert.ok(m, `expected <script> in ${label} HTML`);
+      new vm.Script(m[1], { filename: `${label}-inline.js` });
+    }
 
     // 8. Overview + crash list + donate update + public config check
     const rOver = await req(env, 'admin.xn--fjqu03a.top', '/api/overview', {

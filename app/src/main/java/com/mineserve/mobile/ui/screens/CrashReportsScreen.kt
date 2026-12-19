@@ -3,6 +3,11 @@ package com.mineserve.mobile.ui.screens
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +50,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
@@ -92,6 +98,9 @@ import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.server.CrashInsight
 import com.mineserve.mobile.server.CrashLogView
 import com.mineserve.mobile.server.CrashReportAnalyzer
+import com.mineserve.mobile.server.CrashShareFormatter
+import com.mineserve.mobile.server.EnvInfo
+import com.mineserve.mobile.server.ExtractionInfo
 import com.mineserve.mobile.server.KeyLogExtractor
 import com.mineserve.mobile.ui.EmptyHint
 import com.mineserve.mobile.ui.IconBadge
@@ -241,6 +250,8 @@ fun CrashReportDialog(
     insight: CrashInsight?,
     logView: CrashLogView?,
     onDismiss: () -> Unit,
+    isAnalyzing: Boolean = false,
+    onReanalyze: (() -> Unit)? = null,
     onGoToJavaInstall: (() -> Unit)? = null,
     onFixAction: (String) -> Unit = {},
     onFeedback: ((Boolean) -> Unit)? = null,
@@ -249,14 +260,19 @@ fun CrashReportDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf(CrashViewMode.Analysis) }
+    // mode 以报告正文哈希为 key：异步分析完成导致 insight 从 null 变为非空时不会把用户踢回「分析」页。
+    val contentKey = remember(content) { content.hashCode() }
+    val feedbackKey = insight?.crashId ?: contentKey.toString()
+    var mode by remember(contentKey) { mutableStateOf(CrashViewMode.Analysis) }
     var scrollTarget by remember { mutableStateOf<Int?>(null) }
     var logSearchQuery by rememberSaveable { mutableStateOf("") }
-    var feedbackSent by remember { mutableStateOf<Boolean?>(null) }
+    var feedbackSent by remember(feedbackKey) { mutableStateOf<Boolean?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
+    var isSharing by remember { mutableStateOf(false) }
 
-    val javaIssue = analysis.findings.any { it.label.startsWith("Java") }
-    val exitCode = analysis.exitCode ?: insight?.trigger?.exitCode
+    val cacertsIssue = isCacertsIssue(insight, analysis)
+    val javaIssue = !cacertsIssue && isJavaVersionOrVendorIssue(insight, analysis)
+    val exitCode = insight?.trigger?.exitCode?.takeIf { it >= 0 } ?: analysis.exitCode
     val shareTitle = stringResource(R.string.crash_share)
 
     val summary = buildString {
@@ -266,18 +282,6 @@ fun CrashReportDialog(
         analysis.findings.forEach {
             appendLine(stringResource(R.string.crash_finding, it.label, it.detail))
             appendLine(stringResource(R.string.crash_suggestion, it.suggestion))
-        }
-    }
-
-    /** 分享的永远是完整包：结构化分析 + 本次启动全量日志（不含任何历史启动内容）。 */
-    val shareText = buildString {
-        appendLine(insight?.toMarkdown() ?: summary)
-        appendLine()
-        appendLine("--- ${stringResource(R.string.crash_tab_full_log)} ---")
-        if (logView != null && logView.lines.isNotEmpty()) {
-            logView.lines.forEach { appendLine(it) }
-        } else {
-            appendLine(content)
         }
     }
 
@@ -369,17 +373,7 @@ fun CrashReportDialog(
                                 }
                             }
                             insight?.env?.let { env ->
-                                val pills = buildList {
-                                    val coreText = listOf(env.core, env.coreVersion)
-                                        .filter { it.isNotBlank() && it != "unknown" }
-                                        .joinToString(" ")
-                                    if (coreText.isNotBlank()) add(coreText)
-                                    if (env.mcVersion.isNotBlank() && !coreText.contains(env.mcVersion)) {
-                                        add("MC ${env.mcVersion}")
-                                    }
-                                    if (env.javaVersion.isNotBlank()) add("Java ${env.javaVersion}")
-                                    if (env.heapMb > 0) add("${env.heapMb}MB")
-                                }
+                                val pills = remember(env) { CrashShareFormatter.buildEnvTags(env) }
                                 if (pills.isNotEmpty()) {
                                     Spacer(Modifier.height(4.dp))
                                     FlowRow(
@@ -405,6 +399,33 @@ fun CrashReportDialog(
                                 }
                             }
                         }
+                        if (onReanalyze != null) {
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .pressScale(0.92f)
+                                    .clip(CircleShape)
+                                    .background(if (isAnalyzing) IndigoSoft else FieldGray)
+                                    .clickable(enabled = !isAnalyzing, onClick = onReanalyze),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isAnalyzing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Indigo
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.Refresh,
+                                        contentDescription = stringResource(R.string.crash_reanalyze),
+                                        tint = Indigo,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
@@ -422,35 +443,6 @@ fun CrashReportDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // 固定提示：柔和语义提示条，替代裸红字
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(McShape.Row)
-                            .background(CoralSoft.copy(alpha = 0.65f))
-                            .border(1.dp, Coral.copy(alpha = 0.25f), McShape.Row)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            Icons.Outlined.Info,
-                            contentDescription = null,
-                            tint = Coral,
-                            modifier = Modifier
-                                .padding(top = 1.dp)
-                                .size(14.dp)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            stringResource(R.string.crash_share_hint),
-                            color = Coral,
-                            fontSize = 11.sp,
-                            lineHeight = 15.5.sp
-                        )
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -487,6 +479,12 @@ fun CrashReportDialog(
                         CrashViewMode.Analysis -> AnalysisTab(
                             analysis = analysis,
                             insight = insight,
+                            isAnalyzing = isAnalyzing,
+                            onReanalyze = onReanalyze,
+                            onCopyText = {
+                                copy(context, it)
+                                copiedFeedback = true
+                            },
                             onJumpToLine = { line ->
                                 scrollTarget = line
                                 mode = CrashViewMode.FullLog
@@ -591,9 +589,32 @@ fun CrashReportDialog(
                             }
                         }
 
-                        // 推荐动作：分享完整日志
+                        // 推荐动作：分享完整日志（在 IO 线程按需构建，避免大日志阻塞打开弹窗）
                         Surface(
-                            onClick = { scope.launch { share(context, shareText, shareTitle) } },
+                            onClick = {
+                                if (isSharing) return@Surface
+                                isSharing = true
+                                scope.launch {
+                                    try {
+                                        val (fullPayload, previewText) = withContext(Dispatchers.IO) {
+                                            CrashShareFormatter.buildSharePayload(
+                                                content = content,
+                                                insight = insight,
+                                                logView = logView,
+                                                fallbackExitCode = exitCode
+                                            ) to CrashShareFormatter.buildSharePreview(
+                                                content = content,
+                                                insight = insight,
+                                                logView = logView,
+                                                fallbackExitCode = exitCode
+                                            )
+                                        }
+                                        share(context, fullPayload, shareTitle, previewText)
+                                    } finally {
+                                        isSharing = false
+                                    }
+                                }
+                            },
                             shape = McShape.ControlCompact,
                             color = IndigoSoft,
                             modifier = Modifier.pressScale(0.95f)
@@ -602,12 +623,20 @@ fun CrashReportDialog(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Outlined.IosShare,
-                                    contentDescription = stringResource(R.string.crash_share_full),
-                                    tint = Indigo,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                if (isSharing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Indigo
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.IosShare,
+                                        contentDescription = stringResource(R.string.crash_share_full),
+                                        tint = Indigo,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     stringResource(R.string.crash_share_full),
@@ -634,6 +663,28 @@ fun CrashReportDialog(
                             )
                         }
                     }
+
+                    // 轻量范围说明：明确分享按钮仅发送环境信息与全部日志
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = Muted,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            stringResource(R.string.crash_share_hint),
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -647,6 +698,9 @@ fun CrashReportDialog(
 private fun AnalysisTab(
     analysis: CrashReportAnalyzer.Analysis,
     insight: CrashInsight?,
+    isAnalyzing: Boolean,
+    onReanalyze: (() -> Unit)?,
+    onCopyText: (String) -> Unit,
     onJumpToLine: (Int) -> Unit,
     onFixAction: (String) -> Unit,
     repairState: TrustStoreRepairUi,
@@ -655,27 +709,78 @@ private fun AnalysisTab(
     onFeedback: (Boolean) -> Unit
 ) {
     // 证书库损坏是唯一定性明确、且能 App 内一键自愈的问题，单独给一张高亮卡。
-    val cacertsIssue = insight?.let {
-        it.primaryCause?.ruleId == "java-cacerts-broken" || it.fixes.any { fix -> fix.id == "repair-truststore" }
-    } ?: analysis.findings.any { it.label.contains("证书") }
+    val cacertsIssue = isCacertsIssue(insight, analysis)
+
+    val reportKey = insight?.crashId ?: "fallback"
+    var altExpanded by remember(reportKey, insight?.primaryCause?.confidence) {
+        mutableStateOf(insight?.primaryCause?.confidence != "high")
+    }
+    var similarExpanded by remember(reportKey) { mutableStateOf(false) }
+    var knowledgeExpanded by remember(reportKey) { mutableStateOf(false) }
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 6.dp)
+        contentPadding = PaddingValues(bottom = 8.dp)
     ) {
-        if (insight == null) {
+        if (isAnalyzing) {
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(McShape.Row)
-                        .background(FieldGray)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .background(IndigoSoft.copy(alpha = 0.65f))
+                        .border(1.dp, Indigo.copy(alpha = 0.2f), McShape.Row)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Outlined.Info, null, tint = Muted, modifier = Modifier.size(15.dp))
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Indigo)
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.crash_analysis_pending), fontSize = 11.5.sp, color = Muted)
+                    Text(
+                        stringResource(R.string.crash_analyzing),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Indigo
+                    )
+                }
+            }
+        }
+
+        if (insight == null) {
+            item {
+                CrashSectionCard(
+                    containerColor = FieldGray.copy(alpha = 0.7f),
+                    accentBorder = Line
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Info, null, tint = Muted, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(R.string.crash_analysis_pending),
+                            fontSize = 12.sp,
+                            color = Muted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onReanalyze != null && !isAnalyzing) {
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                onClick = onReanalyze,
+                                shape = McShape.Chip,
+                                color = IndigoSoft,
+                                modifier = Modifier.pressScale(0.95f)
+                            ) {
+                                Text(
+                                    stringResource(R.string.crash_reanalyze),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Indigo,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (cacertsIssue) {
@@ -690,11 +795,11 @@ private fun AnalysisTab(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     if (finding.detail.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(5.dp))
                         Text(
                             finding.detail,
                             fontSize = 12.sp,
-                            lineHeight = 17.5.sp,
+                            lineHeight = 18.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -718,29 +823,40 @@ private fun AnalysisTab(
                     }
                 }
             }
+            val fallbackExtraction = ExtractionInfo(
+                firstException = analysis.firstException,
+                causedBy = analysis.causedBy,
+                components = analysis.components
+            )
+            if (hasExtractionData(fallbackExtraction)) {
+                item { SectionTitle(stringResource(R.string.crash_extraction_title)) }
+                item { CrashExtractionCard(fallbackExtraction, onCopyText) }
+            }
             return@LazyColumn
         }
 
-        // 结论主卡
+        // 1. 结论主卡（标题 + 置信度等级条 + 来源与范围标签 + 根因说明）
         item {
             val cause = insight.primaryCause
             val hasCause = cause != null
+            val scopeText = formatSessionScope(insight.session.startedAt, insight.session.totalLines)
             CrashSectionCard(
-                containerColor = if (hasCause) CoralSoft.copy(alpha = 0.30f) else FieldGray.copy(alpha = 0.65f),
+                containerColor = if (hasCause) CoralSoft.copy(alpha = 0.28f) else FieldGray.copy(alpha = 0.65f),
                 accentBorder = if (hasCause) Coral.copy(alpha = 0.30f) else Line
             ) {
                 Row(
                     verticalAlignment = Alignment.Top,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        cause?.label ?: stringResource(R.string.crash_unknown_cause),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        lineHeight = 21.sp,
-                        color = if (hasCause) MaterialTheme.colorScheme.onSurface else Muted,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            cause?.label ?: stringResource(R.string.crash_unknown_cause),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
+                            lineHeight = 22.sp,
+                            color = if (hasCause) MaterialTheme.colorScheme.onSurface else Muted
+                        )
+                    }
                     cause?.let {
                         Spacer(Modifier.width(8.dp))
                         ConfidenceBadge(it.confidence)
@@ -760,28 +876,48 @@ private fun AnalysisTab(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    cause?.let {
+                        Surface(
+                            color = IndigoSoft.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(7.dp)
+                        ) {
+                            Text(
+                                knowledgeSourceText(it.source),
+                                fontSize = 10.sp,
+                                color = Indigo,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(7.dp)
                     ) {
                         Text(
-                            stringResource(
-                                R.string.crash_scope_current,
-                                formatTime(insight.session.startedAt),
-                                insight.session.totalLines
-                            ),
+                            scopeText,
                             fontSize = 10.sp,
                             color = Muted,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
                     if (insight.onlineEnriched) {
-                        Surface(color = IndigoSoft, shape = RoundedCornerShape(7.dp)) {
+                        Surface(color = MintSoft, shape = RoundedCornerShape(7.dp)) {
                             Text(
                                 stringResource(R.string.crash_online_enriched),
                                 fontSize = 10.sp,
-                                color = Indigo,
+                                color = Mint,
                                 fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (insight.session.truncated) {
+                        Surface(color = FieldGray, shape = RoundedCornerShape(7.dp)) {
+                            Text(
+                                stringResource(R.string.crash_scope_truncated),
+                                fontSize = 10.sp,
+                                color = Muted,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                             )
                         }
@@ -801,73 +937,20 @@ private fun AnalysisTab(
             }
         }
 
-        // 一键修复：证书库损坏时最显眼的位置
+        // 2. 一键修复：证书库损坏时最显眼的位置（下面修复列表会去重跳过同名卡片）
         if (cacertsIssue) {
             item { TrustStoreRepairCard(repairState, onRepairTrustStore) }
         }
 
-        // 证据（可点击回链到全部日志对应行）
-        val evidence = insight.primaryCause?.evidence.orEmpty()
-        if (evidence.isNotEmpty()) {
-            item { SectionTitle(stringResource(R.string.crash_evidence_title)) }
-            items(evidence, key = { "ev-${it.line}-${it.text.take(12)}" }) { ev ->
-                MonospaceCodeWell(
-                    modifier = Modifier
-                        .pressScale(0.985f)
-                        .clickable { onJumpToLine((ev.line - 1).coerceAtLeast(0)) }
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = DarkTerminalPalette.accent.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                "L${ev.line}",
-                                fontSize = 10.sp,
-                                color = DarkTerminalPalette.accent,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                stringResource(R.string.crash_keylog_locate),
-                                fontSize = 10.5.sp,
-                                color = DarkTerminalPalette.accent,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowForward,
-                                contentDescription = null,
-                                tint = DarkTerminalPalette.accent,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        ev.text,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = DarkTerminalPalette.ink,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 16.sp
-                    )
-                }
-            }
+        // 3. 修复建议（去除与 TrustStoreRepairCard 重复的条目）
+        val displayedFixes = if (cacertsIssue) {
+            insight.fixes.filterNot { it.id == "repair-truststore" }
+        } else {
+            insight.fixes
         }
-
-        // 修复步骤
-        if (insight.fixes.isNotEmpty()) {
+        if (displayedFixes.isNotEmpty()) {
             item { SectionTitle(stringResource(R.string.crash_fixes_title)) }
-            items(insight.fixes, key = { "fix-${it.id}" }) { fix ->
+            items(displayedFixes, key = { "fix-${it.id}" }) { fix ->
                 CrashSectionCard {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -887,7 +970,7 @@ private fun AnalysisTab(
                                 shape = McShape.Circle
                             ) {
                                 Text(
-                                    stringResource(R.string.crash_fix_risk, fix.risk),
+                                    stringResource(R.string.crash_fix_risk, riskText(fix.risk)),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isHigh) Coral else Muted,
@@ -930,12 +1013,21 @@ private fun AnalysisTab(
                     }
                     fix.expectedEffect?.takeIf { it.isNotBlank() }?.let {
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            stringResource(R.string.crash_fix_effect, it),
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            color = Muted
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(McShape.Small)
+                                .background(MintSoft.copy(alpha = 0.45f))
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.crash_fix_effect, it),
+                                fontSize = 11.sp,
+                                lineHeight = 15.5.sp,
+                                color = Mint,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                     fix.appAction?.let { action ->
                         Spacer(Modifier.height(10.dp))
@@ -969,11 +1061,91 @@ private fun AnalysisTab(
             }
         }
 
-        // 其他可能（归组展示）
+        // 4. 结构化异常与线索（首个异常 / Caused by / Java 要求 / 涉及组件）
+        if (hasExtractionData(insight.extraction)) {
+            item { SectionTitle(stringResource(R.string.crash_extraction_title)) }
+            item { CrashExtractionCard(insight.extraction, onCopyText) }
+        }
+
+        // 5. 证据（会话内证据可点击精准跳转；诊断附录证据标注来源避免误跳）
+        val evidence = insight.primaryCause?.evidence.orEmpty()
+        if (evidence.isNotEmpty()) {
+            item { SectionTitle(stringResource(R.string.crash_evidence_title)) }
+            items(evidence, key = { "ev-${it.line}-${it.text.take(12)}" }) { ev ->
+                val canLocate = ev.line > 0
+                MonospaceCodeWell(
+                    modifier = if (canLocate) {
+                        Modifier
+                            .pressScale(0.985f)
+                            .clickable { onJumpToLine((ev.line - 1).coerceAtLeast(0)) }
+                    } else {
+                        Modifier
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = if (canLocate) DarkTerminalPalette.accent.copy(alpha = 0.18f)
+                            else DarkTerminalPalette.logWarning.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                if (canLocate) "L${ev.line}" else stringResource(R.string.crash_evidence_appendix),
+                                fontSize = 10.sp,
+                                color = if (canLocate) DarkTerminalPalette.accent else DarkTerminalPalette.logWarning,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (canLocate) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    stringResource(R.string.crash_keylog_locate),
+                                    fontSize = 10.5.sp,
+                                    color = DarkTerminalPalette.accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = null,
+                                    tint = DarkTerminalPalette.accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        ev.text,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = DarkTerminalPalette.ink,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+
+        // 6. 运行环境快照
+        item { SectionTitle(stringResource(R.string.crash_env_title)) }
+        item { CrashEnvCard(insight.env) }
+
+        // 7. 其他可能（高置信度主因时默认折叠，保持版面清爽）
         if (insight.cause.alternatives.isNotEmpty()) {
-            item { SectionTitle(stringResource(R.string.crash_alternatives_title)) }
             item {
-                CrashSectionCard {
+                CollapsibleCrashSection(
+                    title = stringResource(R.string.crash_alternatives_title),
+                    count = insight.cause.alternatives.size,
+                    expanded = altExpanded,
+                    onToggle = { altExpanded = !altExpanded }
+                ) {
                     insight.cause.alternatives.forEachIndexed { idx, alt ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -995,48 +1167,98 @@ private fun AnalysisTab(
                                 color = Muted
                             )
                         }
+                        alt.explain.takeIf { it.isNotBlank() }?.let {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                it,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         alt.rejectedReason?.takeIf { it.isNotBlank() }?.let {
                             Spacer(Modifier.height(3.dp))
-                            Text(it, fontSize = 11.sp, lineHeight = 16.sp, color = Muted)
+                            Text(it, fontSize = 11.sp, lineHeight = 15.5.sp, color = Muted)
                         }
                     }
                 }
             }
         }
 
-        // 相似历史
+        // 8. 相似历史（默认折叠，带相似度进度条）
         if (insight.similar.isNotEmpty()) {
-            item { SectionTitle(stringResource(R.string.crash_similar_title)) }
             item {
-                CrashSectionCard {
+                CollapsibleCrashSection(
+                    title = stringResource(R.string.crash_similar_title),
+                    count = insight.similar.size,
+                    expanded = similarExpanded,
+                    onToggle = { similarExpanded = !similarExpanded }
+                ) {
                     insight.similar.forEachIndexed { idx, sim ->
                         if (idx > 0) {
                             HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 6.dp),
+                                modifier = Modifier.padding(vertical = 8.dp),
                                 color = Line.copy(alpha = 0.5f)
                             )
                         }
-                        Text(
-                            stringResource(
-                                R.string.crash_similar_item,
+                        val pct = (sim.similarity * 100).toInt().coerceIn(0, 100)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
                                 sim.causeLabel,
-                                (sim.similarity * 100).toInt(),
-                                resolutionText(sim.resolution)
-                            ),
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "$pct%",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Indigo
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(McShape.Circle)
+                                .background(FieldGray)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction = pct / 100f)
+                                    .height(4.dp)
+                                    .clip(McShape.Circle)
+                                    .background(Indigo)
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${sim.crashId} · ${resolutionText(sim.resolution)}",
+                            fontSize = 10.5.sp,
+                            color = Muted
                         )
                     }
                 }
             }
         }
 
-        // 知识来源
-        if (insight.knowledge.isNotEmpty()) {
-            item { SectionTitle(stringResource(R.string.crash_knowledge_title)) }
+        // 9. 知识来源与分析统计（默认折叠）
+        if (insight.knowledge.isNotEmpty() || insight.stats.rulesEvaluated > 0) {
             item {
-                CrashSectionCard {
+                CollapsibleCrashSection(
+                    title = stringResource(R.string.crash_knowledge_title),
+                    count = insight.knowledge.size.takeIf { it > 0 },
+                    expanded = knowledgeExpanded,
+                    onToggle = { knowledgeExpanded = !knowledgeExpanded }
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         insight.knowledge.forEach { ref ->
                             Row(
@@ -1064,12 +1286,27 @@ private fun AnalysisTab(
                                 )
                             }
                         }
+                        if (insight.stats.rulesEvaluated > 0) {
+                            if (insight.knowledge.isNotEmpty()) {
+                                HorizontalDivider(color = Line.copy(alpha = 0.45f), modifier = Modifier.padding(vertical = 2.dp))
+                            }
+                            Text(
+                                stringResource(
+                                    R.string.crash_stats_summary,
+                                    insight.stats.rulesEvaluated,
+                                    insight.stats.rulesMatched,
+                                    insight.stats.casesCompared
+                                ),
+                                fontSize = 10.5.sp,
+                                color = Muted
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 反馈闭环卡片
+        // 10. 反馈闭环卡片
         item {
             CrashSectionCard(
                 containerColor = if (feedbackSent != null) MintSoft.copy(alpha = 0.45f) else FieldGray.copy(alpha = 0.55f),
@@ -1137,6 +1374,271 @@ private fun AnalysisTab(
                             fontWeight = FontWeight.Medium
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private fun hasExtractionData(ext: ExtractionInfo): Boolean =
+    !ext.firstException.isNullOrBlank() ||
+        ext.causedBy.isNotEmpty() ||
+        ext.classVersion != null ||
+        ext.components.isNotEmpty()
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CrashExtractionCard(
+    extraction: ExtractionInfo,
+    onCopyText: (String) -> Unit
+) {
+    CrashSectionCard {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            extraction.firstException?.takeIf { it.isNotBlank() }?.let { first ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            stringResource(R.string.crash_extraction_first),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Muted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            Icons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.crash_copy),
+                            tint = Muted,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clickable { onCopyText(first) }
+                        )
+                    }
+                    MonospaceCodeWell(
+                        modifier = Modifier.clickable { onCopyText(first) }
+                    ) {
+                        Text(
+                            first,
+                            fontSize = 11.sp,
+                            lineHeight = 15.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = DarkTerminalPalette.logError,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (extraction.causedBy.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        stringResource(R.string.crash_extraction_caused_by),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Muted
+                    )
+                    extraction.causedBy.forEachIndexed { idx, causeLine ->
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(FieldGray.copy(alpha = 0.75f))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                "${idx + 1}.",
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = Coral,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
+                            Text(
+                                causeLine,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+            extraction.classVersion?.let { javaVer ->
+                Surface(
+                    color = IndigoSoft,
+                    shape = RoundedCornerShape(7.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.crash_extraction_java_req, javaVer),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Indigo,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if (extraction.components.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        stringResource(R.string.crash_extraction_components),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Muted
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        extraction.components.forEach { comp ->
+                            Surface(
+                                color = FieldGray,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(0.5.dp, Line.copy(alpha = 0.8f))
+                            ) {
+                                Text(
+                                    comp,
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashEnvCard(env: EnvInfo) {
+    val coreText = CrashShareFormatter.formatCoreSummary(env)
+    val mcText = env.mcVersion.trim()
+    val coreRowValue = if (mcText.isNotEmpty() && !coreText.contains(mcText, ignoreCase = true)) {
+        "$coreText (MC $mcText)"
+    } else {
+        coreText
+    }
+    val javaRowValue = buildString {
+        if (env.javaVersion.isNotBlank()) append("Java ${env.javaVersion.trim()}")
+        if (env.javaVendor.isNotBlank()) {
+            if (isNotEmpty()) append(" · ")
+            append(env.javaVendor.trim())
+        }
+    }.ifBlank { "-" }
+    val deviceRowValue = listOfNotNull(
+        env.device.trim().takeIf { it.isNotEmpty() },
+        env.android.trim().takeIf { it.isNotEmpty() }?.let { "Android $it" },
+        env.abi.trim().takeIf { it.isNotEmpty() }
+    ).joinToString(" · ").ifBlank { "-" }
+
+    CrashSectionCard {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EnvInfoRow(stringResource(R.string.crash_env_core), coreRowValue)
+            EnvInfoRow(stringResource(R.string.crash_env_java), javaRowValue)
+            if (env.heapMb > 0) {
+                EnvInfoRow(stringResource(R.string.crash_env_heap), "-Xmx ${env.heapMb} MB")
+            }
+            EnvInfoRow(stringResource(R.string.crash_env_device), deviceRowValue)
+        }
+    }
+}
+
+@Composable
+private fun EnvInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            color = Muted,
+            modifier = Modifier.width(74.dp)
+        )
+        Text(
+            value,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun CollapsibleCrashSection(
+    title: String,
+    count: Int?,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = McShape.Row,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, Line.copy(alpha = 0.65f))
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (count != null && count > 0) {
+                    Surface(
+                        color = FieldGray,
+                        shape = McShape.Circle
+                    ) {
+                        Text(
+                            "$count",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Muted,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Icon(
+                    if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Muted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                ) {
+                    HorizontalDivider(color = Line.copy(alpha = 0.45f), modifier = Modifier.padding(bottom = 8.dp))
+                    content()
                 }
             }
         }
@@ -1414,6 +1916,7 @@ private fun FullLogTab(
     Column(Modifier.fillMaxSize()) {
         // 范围状态条
         val scopeIsWarn = logView == null || logView.fallbackToLatestLog
+        val scopeHeader = logView?.let { formatSessionScope(it.startedAt, lines.size) }
         Surface(
             color = if (scopeIsWarn) CoralSoft.copy(alpha = 0.6f) else FieldGray,
             shape = RoundedCornerShape(8.dp),
@@ -1424,13 +1927,7 @@ private fun FullLogTab(
                     if (logView == null) {
                         append(stringResource(R.string.crash_scope_legacy))
                     } else {
-                        append(
-                            stringResource(
-                                R.string.crash_scope_current,
-                                formatTime(logView.startedAt),
-                                lines.size
-                            )
-                        )
+                        append(scopeHeader)
                         if (logView.truncated) append(" · ").append(stringResource(R.string.crash_scope_truncated))
                         if (logView.fallbackToLatestLog) append(" · ").append(stringResource(R.string.crash_scope_fallback))
                     }
@@ -1604,23 +2101,27 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun ConfidenceBadge(confidence: String) {
-    val (color, bg) = when (confidence) {
-        "high" -> Indigo to IndigoSoft
-        "medium" -> Muted to FieldGray
-        else -> Coral to CoralSoft
+    val (color, bg, filledBars) = when (confidence) {
+        "high" -> Triple(Indigo, IndigoSoft, 3)
+        "medium" -> Triple(Muted, FieldGray, 2)
+        else -> Triple(Coral, CoralSoft, 1)
     }
     Surface(color = bg, shape = McShape.Circle) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(color)
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                repeat(3) { idx ->
+                    Box(
+                        modifier = Modifier
+                            .size(width = 4.dp, height = (6 + idx * 2).dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(if (idx < filledBars) color else color.copy(alpha = 0.22f))
+                    )
+                }
+            }
             Text(
                 stringResource(R.string.crash_confidence_label, confidenceText(confidence)),
                 fontSize = 10.sp,
@@ -1630,6 +2131,23 @@ private fun ConfidenceBadge(confidence: String) {
         }
     }
 }
+
+@Composable
+private fun riskText(risk: String): String = stringResource(
+    when (risk) {
+        "high" -> R.string.crash_risk_high
+        "medium" -> R.string.crash_risk_medium
+        else -> R.string.crash_risk_low
+    }
+)
+
+@Composable
+private fun formatSessionScope(startedAt: Long, totalLines: Int): String =
+    if (startedAt > 0L) {
+        stringResource(R.string.crash_scope_current, formatTime(startedAt), totalLines)
+    } else {
+        stringResource(R.string.crash_scope_lines, totalLines)
+    }
 
 @Composable
 private fun confidenceText(confidence: String): String = stringResource(
@@ -1716,13 +2234,36 @@ private fun copy(context: Context, text: String) {
  * `TransactionTooLargeException: Failure from system`（已在 v1.5.3 线上复现）。
  * 所以正文只放截断后的摘要，全量写进 cache 下的 txt，用 FileProvider 以附件形式分享。
  */
-private suspend fun share(context: Context, text: String, title: String) {
+private fun isCacertsIssue(insight: CrashInsight?, analysis: CrashReportAnalyzer.Analysis): Boolean =
+    insight?.let {
+        it.primaryCause?.ruleId == "java-cacerts-broken" || it.fixes.any { fix -> fix.id == "repair-truststore" }
+    } ?: analysis.findings.any { it.label.contains("证书") }
+
+private val JAVA_ACTION_RULE_IDS = setOf(
+    "java-class-version",
+    "java-version-required",
+    "java-version-too-high",
+    "fcl-libinstrument-crash",
+    "heap-tag-truncated"
+)
+
+private fun isJavaVersionOrVendorIssue(insight: CrashInsight?, analysis: CrashReportAnalyzer.Analysis): Boolean {
+    val primaryRule = insight?.primaryCause?.ruleId
+    if (primaryRule != null) {
+        return primaryRule in JAVA_ACTION_RULE_IDS
+    }
+    return analysis.findings.any {
+        it.label.startsWith("Java") && !it.label.contains("证书") && !it.label.contains("JNA")
+    }
+}
+
+private suspend fun share(context: Context, text: String, title: String, previewText: String? = null) {
     val uri = withContext(Dispatchers.IO) {
         runCatching {
             val dir = java.io.File(context.cacheDir, "crash-share").apply { mkdirs() }
             // 只留本次分享的产物，避免 cache 里堆历史日志。
             dir.listFiles()?.forEach { it.delete() }
-            val file = java.io.File(dir, "minexa-crash-report.txt")
+            val file = java.io.File(dir, "minexa-crash-log.txt")
             file.writeText(text)
             androidx.core.content.FileProvider.getUriForFile(
                 context, context.packageName + ".fileprovider", file
@@ -1732,7 +2273,11 @@ private suspend fun share(context: Context, text: String, title: String) {
 
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, clampForBinder(text))
+        // 有文件附件时 EXTRA_TEXT 只放精简摘要，避免社交软件同时发出超长文本墙与附件。
+        putExtra(
+            Intent.EXTRA_TEXT,
+            if (uri != null && !previewText.isNullOrBlank()) previewText else clampForBinder(text)
+        )
         if (uri != null) {
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

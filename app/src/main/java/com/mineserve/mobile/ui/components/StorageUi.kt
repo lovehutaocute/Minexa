@@ -1,7 +1,6 @@
 package com.mineserve.mobile.ui.components
 
 import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,8 +50,9 @@ import com.mineserve.mobile.ui.theme.Muted
 @Composable
 fun rememberStoragePermissionRequest(onResult: (Boolean) -> Unit = {}): () -> Unit {
     val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    val launcher = rememberSafeLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        unavailableMessageRes = R.string.err_activity_not_found_generic
     ) { granted ->
         val effective = StorageAccess.refresh(context) && granted
         onResult(effective)

@@ -2,7 +2,7 @@ package com.mineserve.mobile.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -719,7 +719,7 @@ private fun EasyTierEngineSection(vm: McViewModel) {
 
     LaunchedEffect(Unit) { vm.refreshEasyTierEngine() }
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val importLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(vm::importEasyTierEngine) }
 
@@ -875,7 +875,7 @@ private fun FrpcEngineSection(vm: McViewModel) {
 
     LaunchedEffect(Unit) { vm.refreshFrpcEngine() }
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val importLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(vm::importFrpcEngine) }
 

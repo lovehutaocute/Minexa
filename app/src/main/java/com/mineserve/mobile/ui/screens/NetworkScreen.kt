@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -1586,6 +1586,7 @@ private fun PlayitPanel(
             DebouncedTextField(
                 value = config.playitSecret,
                 onValueChange = { v -> vm.updateConfig { it.copy(playitSecret = v.trim()) } },
+                sanitize = PlayitBackend::sanitizeSecretInput,
                 enabled = !isRunningOrStarting,
                 placeholder = { Text("Agent Secret Key") },
                 singleLine = true,
@@ -2100,8 +2101,10 @@ private fun EasyTierPanel(
     val available = vm.easyTierAvailable
     val haptic = rememberTickHaptic()
 
-    val vpnLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
+    val vpnLauncher = rememberSafeLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        unavailableMessageRes = R.string.easytier_vpn_unavailable,
+        onUnavailable = { vm.notifyEasyTierVpnUnavailable() }
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) onStart() else vm.notifyEasyTierVpnDenied()
     }

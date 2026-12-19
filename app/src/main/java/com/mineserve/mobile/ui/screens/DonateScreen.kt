@@ -140,8 +140,9 @@ fun DonateScreen(onBack: () -> Unit) {
     // Android 9 (API 28) 写入 Pictures/Minexa 需 WRITE_EXTERNAL_STORAGE 运行时权限；
     // Android 10–17 走 MediaStore 无需存储权限。
     var pendingSaveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val legacyWritePermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    val legacyWritePermLauncher = com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        unavailableMessageRes = R.string.err_activity_not_found_generic
     ) { granted ->
         val action = pendingSaveAction
         pendingSaveAction = null
@@ -163,7 +164,9 @@ fun DonateScreen(onBack: () -> Unit) {
             block()
         } else {
             pendingSaveAction = block
-            legacyWritePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (!legacyWritePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                pendingSaveAction = null
+            }
         }
     }
 

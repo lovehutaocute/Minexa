@@ -69,9 +69,10 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
         val tokens = buildTokens(fullText, structure, markers)
         val similar = caseStore?.similar(input.env, structure.firstException.orEmpty(), tokens).orEmpty()
 
-        val causes = buildCauses(hits, similar, fullText, structure)
+        val sessionLineCount = lines.size
+        val causes = buildCauses(hits, similar, fullText, sessionLineCount, structure)
         val primary = causes.firstOrNull()
-        val fixes = buildFixes(primary, causes.drop(1), structure)
+        val fixes = buildFixes(primary, causes.drop(1), hits, structure)
 
         val insight = CrashInsight(
             crashId = input.crashId,
@@ -125,12 +126,14 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
         hits: List<CrashReportAnalyzer.RuleHit>,
         similar: List<SimilarMatch>,
         fullText: String,
+        sessionLineCount: Int,
         structure: CrashReportAnalyzer.Analysis
     ): List<InsightCause> {
         val resolvedRuleHints = similar
             .filter { it.case.resolution == "resolved" && it.case.ruleId != null }
             .associate { it.case.ruleId!! to it.similarity }
 
+        val fullLines = fullText.lines()
         val causes = hits.take(4).map { hit ->
             val base = when (hit.level) {
                 CrashReportAnalyzer.Level.Identified -> 0.90
@@ -139,15 +142,16 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
             }
             val boost = resolvedRuleHints[hit.ruleId]?.let { it * 0.08 } ?: 0.0
             val score = (base + boost).coerceAtMost(0.98)
+            // explain 聚焦原因说明；修复步骤放到 fixes 卡片，避免上下重复堆同一段文字
+            val explainText = hit.detail.ifBlank { hit.suggestion }
             InsightCause(
                 source = if (hit.ruleId.startsWith(KB_RULE_PREFIX)) "L3" else "L1",
                 ruleId = hit.ruleId,
                 label = hit.label,
                 confidence = confidenceOf(score),
                 score = score,
-                explain = listOfNotNull(hit.detail.takeIf { it.isNotBlank() }, hit.suggestion.takeIf { it.isNotBlank() })
-                    .joinToString(" "),
-                evidence = evidenceFor(hit, fullText.lines()),
+                explain = explainText,
+                evidence = evidenceFor(hit, fullLines, sessionLineCount),
                 rejectedReason = if (hit.level == CrashReportAnalyzer.Level.Possible &&
                     hits.any { it.level == CrashReportAnalyzer.Level.Identified }
                 ) "启发式命中，无法解释首个异常，优先级低于确定性结论" else null
@@ -180,22 +184,59 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
 
     /**
      * 证据行：优先用规则专属关键词定位原文，其次回退到首个异常行。
-     * 行号是「相对本次会话切片」的 1 基行号，UI 据此跳转高亮。
+     * - 会话日志切片内（`index < sessionLineCount`）使用 1 基行号，UI 据此跳转高亮；
+     * - 位于追加的诊断附录（native abort / MC 原生崩溃报告）中时行号记为 `0`，
+     *   避免 UI 显示一个会跳到错误位置的假行号；
+     * - 自动跳过 HotSpot hs_err 的背景噪声段（Internal exceptions / Dynamic libraries 等）。
      */
-    private fun evidenceFor(hit: CrashReportAnalyzer.RuleHit, lines: List<String>): List<EvidenceLine> {
+    private fun evidenceFor(
+        hit: CrashReportAnalyzer.RuleHit,
+        lines: List<String>,
+        sessionLineCount: Int
+    ): List<EvidenceLine> {
         val hints = EVIDENCE_HINTS[hit.ruleId].orEmpty()
+        val hasHsErr = lines.any { it.contains(HS_ERR_MARKER) }
         val found = mutableListOf<EvidenceLine>()
-        for ((index, line) in lines.withIndex()) {
-            if (found.size >= 3) break
-            if (hints.any { line.contains(it, ignoreCase = true) }) {
-                found += EvidenceLine(index + 1, line.trim().take(300))
+        val seenTexts = mutableSetOf<String>()
+
+        fun addMatch(index: Int, rawLine: String) {
+            val trimmed = rawLine.trim().take(300)
+            if (trimmed.isEmpty() || !seenTexts.add(trimmed)) return
+            val lineNo = if (index < sessionLineCount) index + 1 else 0
+            found += EvidenceLine(lineNo, trimmed)
+        }
+
+        fun scanLines(predicate: (String) -> Boolean) {
+            var skippingNoise = false
+            for ((index, line) in lines.withIndex()) {
+                if (found.size >= 3) break
+                val trimmed = line.trim()
+                if (hasHsErr) {
+                    if (skippingNoise) {
+                        if (trimmed.isEmpty() || trimmed.startsWith("---")) {
+                            skippingNoise = false
+                        } else {
+                            continue
+                        }
+                    }
+                    if (HS_ERR_NOISE_SECTIONS.any { trimmed.startsWith(it) }) {
+                        skippingNoise = true
+                        continue
+                    }
+                }
+                if (trimmed.startsWith("--- ")) continue
+                if (predicate(line)) {
+                    addMatch(index, line)
+                }
             }
         }
+
+        if (hints.isNotEmpty()) {
+            scanLines { line -> hints.any { line.contains(it, ignoreCase = true) } }
+        }
         if (found.isEmpty()) {
-            val first = lines.indexOfFirst { line ->
-                listOf("Exception", "Error", "FATAL", "Failed").any { line.contains(it) }
-            }
-            if (first >= 0) found += EvidenceLine(first + 1, lines[first].trim().take(300))
+            val fallbackTokens = listOf("Exception", "Error", "FATAL", "Failed")
+            scanLines { line -> fallbackTokens.any { line.contains(it) } }
         }
         return found
     }
@@ -205,6 +246,7 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
     private fun buildFixes(
         primary: InsightCause?,
         alternatives: List<InsightCause>,
+        hits: List<CrashReportAnalyzer.RuleHit>,
         structure: CrashReportAnalyzer.Analysis
     ): List<InsightFix> {
         val fixes = mutableListOf<InsightFix>()
@@ -213,9 +255,10 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
             FIX_CATALOG[ruleId]?.let { fixes += it }
             if (fixes.size >= MAX_FIXES) break
         }
-        // 没有专属修复动作时，用规则建议文本兜底拆成步骤，保证「永远有可执行建议」
+        // 没有专属修复动作时，优先只用主命中规则的 suggestion 拆成步骤，不与根因 explain 重复
         if (fixes.isEmpty()) {
-            val suggestion = primary?.explain.orEmpty()
+            val primaryHit = primary?.ruleId?.let { id -> hits.firstOrNull { it.ruleId == id } }
+            val suggestion = primaryHit?.suggestion?.takeIf { it.isNotBlank() } ?: primary?.explain.orEmpty()
             if (suggestion.isNotBlank()) {
                 fixes += InsightFix(
                     id = "generic",
@@ -231,7 +274,7 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
                 title = "补充上下文后再排查",
                 steps = listOf(
                     "在崩溃弹窗切换到「全部日志」，确认首个异常前后的完整调用链",
-                    "把本次启动的完整日志分享给开发者或核心官方 issue 区"
+                    "点底部「分享日志」把环境信息与完整日志发给开发者或核心官方 issue 区"
                 ),
                 risk = "low"
             )
@@ -341,6 +384,15 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
         /** 在线规则包内的规则 id 约定前缀（见 `docs/crash-rules-pack.example.json`）。 */
         const val KB_RULE_PREFIX = "kb-"
         private const val MAX_FIXES = 4
+        private const val HS_ERR_MARKER = "A fatal error has been detected by the Java Runtime Environment"
+        private val HS_ERR_NOISE_SECTIONS = listOf(
+            "Internal exceptions (",
+            "Dynamic libraries:",
+            "Compilation events (",
+            "Deoptimization events (",
+            "Dll operation events (",
+            "Events ("
+        )
 
         /** 规则 -> 证据定位关键词（用于从原文里挑出可回链的行）。 */
         private val EVIDENCE_HINTS: Map<String, List<String>> = mapOf(
@@ -359,13 +411,13 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
             ),
             "java-cacerts-broken" to listOf("trustAnchors", "PKIX", "InvalidAlgorithmParameterException"),
             "java-class-version" to listOf("UnsupportedClassVersionError", "class file version"),
-            "java-version-required" to listOf("requires Java", "or higher"),
+            "java-version-required" to listOf("requires Java", "or higher", "Unsupported major.minor version"),
             "java-version-too-high" to listOf("Unsupported Java detected", "Only up to Java", "Java version is too high"),
             "launch-file-missing" to listOf("Could not find or load main class", "Unable to access jarfile", "unix_args.txt"),
-            "classpath-mismatch" to listOf("NoSuchMethodError", "NoClassDefFoundError", "ClassNotFoundException"),
-            "mod-mismatch" to listOf("mixin", "mod loading has failed"),
-            "plugin-mismatch" to listOf("Could not load plugin", "Unsupported API version", "plugin.yml"),
-            "port-bind" to listOf("Address already in use", "Failed to bind", "FAILED TO BIND TO PORT"),
+            "classpath-mismatch" to listOf("NoSuchMethodError", "NoClassDefFoundError", "ClassNotFoundException", "NoSuchFieldError", "IncompatibleClassChangeError"),
+            "mod-mismatch" to listOf("mixin", "mod loading has failed", "loading errors encountered", "failed to load mod"),
+            "plugin-mismatch" to listOf("Could not load plugin", "failed to load plugin", "Unsupported API version", "plugin.yml"),
+            "port-bind" to listOf("Address already in use", "Failed to bind", "FAILED TO BIND TO PORT", "BindException", "Cannot assign requested address"),
             "eula-not-accepted" to listOf("agree to the EULA", "eula=false"),
             "runtime-permission" to listOf("Permission denied", "Operation not permitted"),
             "network-download" to listOf("Could not resolve host", "Connection timed out", "download failed"),
@@ -375,9 +427,9 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
             "process-killed" to listOf("SIGKILL", "Killed"),
             "fontconfig-missing" to listOf("fontconfig", "fc-cache"),
             "jvm-create-failed" to listOf("Could not create the Java Virtual Machine", "Unrecognized option"),
-            "corrupt-core" to listOf("Invalid or corrupt jarfile", "zip END header not found"),
-            "world-corrupt" to listOf("Failed to load level", "level.dat"),
-            "missing-native-library" to listOf("error while loading shared libraries", "cannot open shared object file")
+            "corrupt-core" to listOf("Invalid or corrupt jarfile", "zip END header not found", "invalid LOC header", "Unexpected end of ZLIB"),
+            "world-corrupt" to listOf("Failed to load level", "Chunk file at", "level.dat"),
+            "missing-native-library" to listOf("error while loading shared libraries", "cannot open shared object file", "UnsatisfiedLinkError")
         )
 
         /** 日志里出现即视为环境线索的标记（进入指纹与 token，便于案例聚类）。 */
@@ -537,6 +589,93 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
                 steps = listOf("在「运行环境」把来源切到 PRoot Linux 容器", "在容器内补齐缺失的 .so 后重试"),
                 appAction = "goto:env/proot",
                 risk = "medium"
+            ),
+            "launch-file-missing" to InsightFix(
+                id = "reinstall-core",
+                title = "补全或重新安装核心",
+                steps = listOf(
+                    "确认核心安装包已完整下载并完成初始化",
+                    "Forge / NeoForge / Quilt 等需先成功运行 installer 生成启动参数文件",
+                    "必要时在下载页重新安装同一版本核心"
+                ),
+                appAction = "goto:core",
+                risk = "low",
+                expectedEffect = "补齐缺失的启动 jar 或参数文件"
+            ),
+            "classpath-mismatch" to InsightFix(
+                id = "check-classpath",
+                title = "排查不兼容的插件 / 模组",
+                steps = listOf(
+                    "查看下方「异常与线索」中涉及的 jar 文件名",
+                    "先停用最近新增或更新的插件 / 模组",
+                    "核对插件 / 模组是否支持当前 Minecraft 与核心版本"
+                ),
+                appAction = "goto:plugins",
+                risk = "low",
+                expectedEffect = "定位并隔离版本冲突组件"
+            ),
+            "mod-mismatch" to InsightFix(
+                id = "check-mods",
+                title = "排查模组或 Mixin 冲突",
+                steps = listOf(
+                    "核对 Minecraft 版本、加载器（Fabric/Forge/NeoForge）与所有模组版本是否一致",
+                    "逐个禁用最近新增或更新的模组后重试启动",
+                    "若提示缺少前置模组，先补齐对应依赖"
+                ),
+                appAction = "goto:addons",
+                risk = "low",
+                expectedEffect = "消除模组加载与 Mixin 注入冲突"
+            ),
+            "plugin-mismatch" to InsightFix(
+                id = "check-plugins",
+                title = "排查不兼容的插件",
+                steps = listOf(
+                    "根据日志报错定位具体加载失败的插件名",
+                    "下载与当前核心及 Minecraft 版本匹配的插件版本",
+                    "必要时先禁用该插件确认服务端能否正常启动"
+                ),
+                appAction = "goto:plugins",
+                risk = "low",
+                expectedEffect = "恢复服务端正常加载其余插件"
+            ),
+            "runtime-permission" to InsightFix(
+                id = "check-permissions",
+                title = "检查权限与临时目录状态",
+                steps = listOf(
+                    "打开「运行诊断」检查存储权限、可执行权限与临时目录状态",
+                    "不要随意删除服务器数据目录，按诊断提示修复后再启动"
+                ),
+                appAction = "goto:diagnostics",
+                risk = "low"
+            ),
+            "network-download" to InsightFix(
+                id = "check-network",
+                title = "检查网络与下载镜像源",
+                steps = listOf(
+                    "确认设备网络畅通，尝试临时关闭 VPN / 代理或切换网络",
+                    "在「运行诊断」检查下载源连通性后重试"
+                ),
+                appAction = "goto:diagnostics",
+                risk = "low"
+            ),
+            "jna-native" to InsightFix(
+                id = "ignore-jna-hint",
+                title = "确认真正的主线程异常",
+                steps = listOf(
+                    "JNA/OSHI 的 glibc 提示在 Android 上较常见，通常不是唯一致命原因",
+                    "切到「关键日志」或「全部日志」继续查看首个真正的异常栈"
+                ),
+                risk = "low"
+            ),
+            "jvm-create-failed" to InsightFix(
+                id = "fix-jvm-args",
+                title = "检查自定义 JVM 启动参数",
+                steps = listOf(
+                    "打开「设置」检查自定义启动命令与 JVM 参数",
+                    "移除当前 Java 版本不支持或拼写错误的选项后重启"
+                ),
+                appAction = "goto:settings",
+                risk = "low"
             ),
             "process-killed" to InsightFix(
                 id = "keep-alive",

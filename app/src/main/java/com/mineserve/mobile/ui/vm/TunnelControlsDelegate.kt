@@ -377,6 +377,14 @@ internal class TunnelControlsDelegate(
         reportError(str(R.string.easytier_vpn_denied))
     }
 
+    /**
+     * 系统缺少 VPN 授权组件（如 `com.android.vpndialogs/.ConfirmDialog` 被精简/停用），
+     * 无法弹出系统 VPN 确认框。
+     */
+    fun notifyEasyTierVpnUnavailable() {
+        reportError(str(R.string.easytier_vpn_unavailable))
+    }
+
     /** 复制给玩家的整段说明（组网卡片与引导页共用）。 */
     fun copyEasyTierGuide(context: android.content.Context) {
         val text = easyTierShareText()

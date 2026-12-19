@@ -5,7 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -267,10 +267,10 @@ fun McpScreen(
         }
     }
 
-    val skillExportLauncher = rememberLauncherForActivityResult(
+    val skillExportLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberSafeLauncherForActivityResult
         scope.launch {
             val failure = withContext(Dispatchers.IO) {
                 runCatching {

@@ -1,6 +1,6 @@
 package com.mineserve.mobile.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -142,8 +142,8 @@ fun AppearanceScreen(
     var busyBackdrop by remember { mutableStateOf(false) }
     var busyExtract by remember { mutableStateOf(false) }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val imagePicker = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberSafeLauncherForActivityResult
         scope.launch {
             busyBackdrop = true
             repo.setCustomBackdrop(uri)

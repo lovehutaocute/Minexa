@@ -71,6 +71,18 @@ internal object PlayitParser {
     )
     private val IP_PORT_ARROW_REGEX = Regex("""\b((?:\d{1,3}\.){3}\d{1,3}):([0-9]+)\s*=>""")
     private val SECRET_TOML_REGEX = Regex("""secret(?:_key)?\s*=\s*["']([^"']+)["']""")
+    private val ENV_SECRET_REGEX = Regex(
+        """(?:SECRET_KEY|PLAYIT_SECRET)\s*[:=]\s*["']?([A-Za-z0-9_-]{16,})["']?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CLI_SECRET_REGEX = Regex(
+        """(?:--secret|-s)(?:=|\s+)["']?([A-Za-z0-9_-]{16,})["']?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AGENT_KEY_HEADER_REGEX = Regex(
+        """Agent-Key\s+([A-Za-z0-9_-]{16,})""",
+        RegexOption.IGNORE_CASE
+    )
     private val NON_TUNNEL_HOST_PREFIXES = listOf("api.", "agents.", "control.", "www.", "ping.", "ping-")
 
     fun stripAnsi(text: String): String = ANSI_REGEX.replace(text, "")
@@ -103,7 +115,52 @@ internal object PlayitParser {
     }
 
     fun extractSecretFromToml(content: String): String? =
-        SECRET_TOML_REGEX.find(content)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+        SECRET_TOML_REGEX.find(content)?.groupValues?.get(1)?.trim()?.takeIf { isHeaderSafeSecret(it) }
+
+    /**
+     * 校验密钥是否可安全写入 HTTP Authorization Header（禁止换行/空格/控制字符/非 ASCII，
+     * 避免 OkHttp Headers.checkNameAndValue 抛出 IllegalArgumentException）。
+     */
+    fun isHeaderSafeSecret(secret: String): Boolean =
+        secret.isNotEmpty() && secret.all { ch -> ch.code in 0x21..0x7E }
+
+    /**
+     * 从用户输入中提取合法的单行 Playit Agent Secret Key。
+     * 兼容直接粘贴纯密钥、Docker Compose 片段（含 `SECRET_KEY=...`）、`playit.toml`、
+     * CLI `--secret ...` 参数或 `Agent-Key ...` 请求头。
+     */
+    fun normalizeSecretKey(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = ENV_SECRET_REGEX.find(trimmed)?.groupValues?.get(1)
+            ?: SECRET_TOML_REGEX.find(trimmed)?.groupValues?.get(1)
+            ?: CLI_SECRET_REGEX.find(trimmed)?.groupValues?.get(1)
+            ?: AGENT_KEY_HEADER_REGEX.find(trimmed)?.groupValues?.get(1)
+            ?: trimmed.removeSurrounding("\"").removeSurrounding("'")
+        val cleaned = candidate.trim()
+        return cleaned.takeIf { isHeaderSafeSecret(it) }
+    }
+
+    /**
+     * 给输入框的实时清洗器：
+     * - 粘贴含 `SECRET_KEY=...` / `secret_key = "..."` / `--secret ...` / `Agent-Key ...` 时立刻提取纯密钥；
+     * - 含换行符但未命中已知字段时取首个非空行，避免多行内容残留；
+     * - 正常手工输入时原样返回，不干扰编辑。
+     */
+    fun sanitizeSecretInput(raw: String): String {
+        val extracted = ENV_SECRET_REGEX.find(raw)?.groupValues?.get(1)
+            ?: SECRET_TOML_REGEX.find(raw)?.groupValues?.get(1)
+            ?: CLI_SECRET_REGEX.find(raw)?.groupValues?.get(1)
+            ?: AGENT_KEY_HEADER_REGEX.find(raw)?.groupValues?.get(1)
+        if (extracted != null) {
+            val cleaned = extracted.trim()
+            if (isHeaderSafeSecret(cleaned)) return cleaned
+        }
+        if (raw.any { it == '\n' || it == '\r' }) {
+            return raw.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        }
+        return raw
+    }
 
     private val jsonCodec = Json { ignoreUnknownKeys = true }
 
@@ -167,6 +224,10 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
         private const val RUNDATA_URL = "https://api.playit.gg/agents/rundata"
         private const val API_POLL_INTERVAL_MS = 2500L
         private const val RETRY_DELAY_MS = 5000L
+
+        fun normalizeSecretKey(raw: String): String? = PlayitParser.normalizeSecretKey(raw)
+
+        fun sanitizeSecretInput(raw: String): String = PlayitParser.sanitizeSecretInput(raw)
     }
 
     override val type: TunnelType = TunnelType.Playit
@@ -251,7 +312,21 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
         }
 
         val localPort = config.localPort.takeIf { it in 1..65535 } ?: 25565
-        val secret = config.playitSecret.trim()
+        val rawSecret = config.playitSecret.trim()
+        val secret = if (rawSecret.isBlank()) {
+            ""
+        } else {
+            PlayitParser.normalizeSecretKey(rawSecret) ?: run {
+                val err = "Playit Agent Secret Key 格式无效：请填写单行密钥（或含 SECRET_KEY=... 的配置）"
+                _state.value = TunnelState(
+                    status = TunnelStatus.Failed,
+                    errorMessage = err,
+                    activeType = TunnelType.Playit
+                )
+                log("[playit] $err")
+                return Result.failure(IllegalArgumentException(err))
+            }
+        }
 
         isExplicitlyStopped.set(false)
         startedAtMs = 0L
@@ -348,63 +423,69 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
 
                 apiPollJob = launch(Dispatchers.IO) {
                     while (isActive && !isExplicitlyStopped.get()) {
-                        val currentSecret = findSecretKey(configuredSecret)
-                        if (currentSecret != null) {
-                            val runData = fetchPlayitTunnels(currentSecret)
-                            if (runData != null) {
-                                hasClaimed = true
-                                val dataPlaneReady = isDataPlaneRunning.get()
-                                if (runData.tunnels.isNotEmpty()) {
-                                    if (!dataPlaneReady) {
-                                        // 必须等待 libplayit.so 数据通道真正打通（输出 "tunnel running"）再显示公网地址，
-                                        // 避免代理 UDP 5525 不可达或尚未配置完时误报"运行中"
-                                        if (assignedAddress == null) {
+                        try {
+                            val currentSecret = findSecretKey(configuredSecret)
+                            if (currentSecret != null) {
+                                val runData = fetchPlayitTunnels(currentSecret)
+                                if (runData != null) {
+                                    hasClaimed = true
+                                    val dataPlaneReady = isDataPlaneRunning.get()
+                                    if (runData.tunnels.isNotEmpty()) {
+                                        if (!dataPlaneReady) {
+                                            // 必须等待 libplayit.so 数据通道真正打通（输出 "tunnel running"）再显示公网地址，
+                                            // 避免代理 UDP 5525 不可达或尚未配置完时误报"运行中"
+                                            if (assignedAddress == null) {
+                                                _state.value = TunnelState(
+                                                    status = TunnelStatus.Starting,
+                                                    statusMessage = diagnosticReason.get() ?: "Agent 已验证，正在打通 Playit 数据通道（UDP 5525）...",
+                                                    activeType = TunnelType.Playit
+                                                )
+                                            }
+                                        } else {
+                                            val primary = runData.tunnels.firstOrNull { it.localPort == localPort }
+                                                ?: runData.tunnels.first()
+                                            val primaryAddr = primary.formatPublicAddress()
+                                            val allAddrs = runData.tunnels.map { t ->
+                                                val protoTag = t.proto.uppercase().takeIf { it.isNotBlank() }
+                                                val addr = t.formatPublicAddress()
+                                                if (protoTag != null) "$addr ($protoTag → :${t.localPort})" else addr
+                                            }.distinct()
+
+                                            if (assignedAddress != primaryAddr ||
+                                                _state.value.extraAddresses != allAddrs ||
+                                                _state.value.status != TunnelStatus.Running
+                                            ) {
+                                                if (startedAtMs == 0L) startedAtMs = System.currentTimeMillis()
+                                                assignedAddress = primaryAddr
+                                                log("[playit] 隧道已就绪: $primaryAddr")
+                                                _state.value = TunnelState(
+                                                    isRunning = true,
+                                                    publicUrl = primaryAddr,
+                                                    status = TunnelStatus.Running,
+                                                    statusMessage = "Playit.gg 在线（${runData.tunnels.size} 条映射）",
+                                                    activeType = TunnelType.Playit,
+                                                    startedAtMs = startedAtMs,
+                                                    extraAddresses = allAddrs
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        // 账号下暂无有效隧道：如果此前曾展示过地址，立即撤回并提示前往网页端创建隧道
+                                        if (assignedAddress != null || _state.value.status != TunnelStatus.Starting) {
+                                            assignedAddress = null
                                             _state.value = TunnelState(
                                                 status = TunnelStatus.Starting,
-                                                statusMessage = diagnosticReason.get() ?: "Agent 已验证，正在打通 Playit 数据通道（UDP 5525）...",
+                                                statusMessage = "Agent 已在线：请前往 playit.gg 添加并启用本地端口 $localPort 的隧道",
                                                 activeType = TunnelType.Playit
                                             )
                                         }
-                                    } else {
-                                        val primary = runData.tunnels.firstOrNull { it.localPort == localPort }
-                                            ?: runData.tunnels.first()
-                                        val primaryAddr = primary.formatPublicAddress()
-                                        val allAddrs = runData.tunnels.map { t ->
-                                            val protoTag = t.proto.uppercase().takeIf { it.isNotBlank() }
-                                            val addr = t.formatPublicAddress()
-                                            if (protoTag != null) "$addr ($protoTag → :${t.localPort})" else addr
-                                        }.distinct()
-
-                                        if (assignedAddress != primaryAddr ||
-                                            _state.value.extraAddresses != allAddrs ||
-                                            _state.value.status != TunnelStatus.Running
-                                        ) {
-                                            if (startedAtMs == 0L) startedAtMs = System.currentTimeMillis()
-                                            assignedAddress = primaryAddr
-                                            log("[playit] 隧道已就绪: $primaryAddr")
-                                            _state.value = TunnelState(
-                                                isRunning = true,
-                                                publicUrl = primaryAddr,
-                                                status = TunnelStatus.Running,
-                                                statusMessage = "Playit.gg 在线（${runData.tunnels.size} 条映射）",
-                                                activeType = TunnelType.Playit,
-                                                startedAtMs = startedAtMs,
-                                                extraAddresses = allAddrs
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    // 账号下暂无有效隧道：如果此前曾展示过地址，立即撤回并提示前往网页端创建隧道
-                                    if (assignedAddress != null || _state.value.status != TunnelStatus.Starting) {
-                                        assignedAddress = null
-                                        _state.value = TunnelState(
-                                            status = TunnelStatus.Starting,
-                                            statusMessage = "Agent 已在线：请前往 playit.gg 添加并启用本地端口 $localPort 的隧道",
-                                            activeType = TunnelType.Playit
-                                        )
                                     }
                                 }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // 轮询通道仅做状态补充，单次异常吞掉待下一轮重试，防止未捕获异常崩溃进程
                         }
                         delay(API_POLL_INTERVAL_MS)
                     }
@@ -561,25 +642,27 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
             line.contains("setup, secret written", ignoreCase = true)
 
     private fun findSecretKey(configuredSecret: String): String? {
-        if (configuredSecret.isNotBlank()) return configuredSecret.trim()
+        if (configuredSecret.isNotBlank()) return PlayitParser.normalizeSecretKey(configuredSecret)
         val file = secretConfigFile()
         if (!file.isFile) return null
         return runCatching {
-            PlayitParser.extractSecretFromToml(file.readText())
+            PlayitParser.extractSecretFromToml(file.readText())?.let(PlayitParser::normalizeSecretKey)
         }.getOrNull()
     }
 
-    private fun fetchPlayitTunnels(secretKey: String): PlayitRunData? {
-        val conn = (URL(RUNDATA_URL).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 8_000
-            readTimeout = 8_000
-            doOutput = true
-            setRequestProperty("Authorization", "Agent-Key $secretKey")
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("User-Agent", "Minexa")
-        }
+    internal fun fetchPlayitTunnels(secretKey: String): PlayitRunData? {
+        val safeKey = PlayitParser.normalizeSecretKey(secretKey) ?: return null
+        var conn: HttpURLConnection? = null
         return try {
+            conn = (URL(RUNDATA_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Authorization", "Agent-Key $safeKey")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "Minexa")
+            }
             conn.outputStream.use { it.write("{}".toByteArray(StandardCharsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
@@ -587,7 +670,7 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
         } catch (_: Exception) {
             null
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 

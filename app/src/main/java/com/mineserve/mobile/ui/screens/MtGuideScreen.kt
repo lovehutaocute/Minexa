@@ -2,6 +2,7 @@ package com.mineserve.mobile.ui.screens
 
 import androidx.compose.ui.res.stringResource
 import com.mineserve.mobile.R
+import com.mineserve.mobile.ui.components.startActivitySafely
 
 import android.content.Intent
 import android.net.Uri
@@ -66,7 +67,10 @@ fun MtGuideScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://mt2.cn/download/")))
+                    context.startActivitySafely(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://mt2.cn/download/")),
+                        unavailableMessageRes = R.string.err_activity_not_found_generic
+                    )
                 },
                 colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
                 shape = McShape.Control,

@@ -34,17 +34,24 @@ data class CrashInsight(
         appendLine("# Minexa 崩溃分析报告")
         appendLine()
         appendLine("- 崩溃 ID：`$crashId`")
-        val coreSummary = buildString {
-            append(env.core)
-            val cv = env.coreVersion.trim()
-            if (cv.isNotEmpty() &&
-                !cv.equals(env.core.trim(), ignoreCase = true) &&
-                !cv.equals(env.mcVersion.trim(), ignoreCase = true)
-            ) {
-                append(' ').append(cv)
-            }
+        val coreSummary = CrashShareFormatter.formatCoreSummary(env)
+        val mcPart = env.mcVersion.trim()
+            .takeIf { it.isNotEmpty() && !coreSummary.contains(it, ignoreCase = true) }
+            ?.let { " / MC $it" }
+            .orEmpty()
+        val javaPart = if (env.javaVersion.isNotBlank()) {
+            " / Java ${env.javaVersion}${env.javaVendor.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()}"
+        } else ""
+        val heapPart = if (env.heapMb > 0) " / -Xmx ${env.heapMb}MB" else ""
+        val devicePart = listOfNotNull(
+            env.device.trim().takeIf { it.isNotEmpty() },
+            env.android.trim().takeIf { it.isNotEmpty() }?.let { "Android $it" },
+            env.abi.trim().takeIf { it.isNotEmpty() }
+        ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
+        appendLine("- 环境：$coreSummary$mcPart$javaPart$heapPart")
+        if (!devicePart.isNullOrBlank()) {
+            appendLine("- 设备：$devicePart")
         }
-        appendLine("- 环境：$coreSummary / MC ${env.mcVersion} / Java ${env.javaVersion}（${env.javaVendor}）")
         appendLine("- 退出码：${trigger.exitCode}${if (trigger.userStop) "（用户主动停止）" else ""}")
         appendLine("- 分析置信度：${primaryCause?.confidence ?: "low"}")
         appendLine()
@@ -56,7 +63,10 @@ data class CrashInsight(
             appendLine()
             if (c.evidence.isNotEmpty()) {
                 appendLine("### 证据")
-                c.evidence.forEach { appendLine("- 第 ${it.line} 行：`${it.text}`") }
+                c.evidence.forEach { ev ->
+                    val prefix = if (ev.line > 0) "第 ${ev.line} 行" else "诊断附录"
+                    appendLine("- $prefix：`${ev.text}`")
+                }
                 appendLine()
             }
         }

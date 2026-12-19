@@ -6,7 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -189,7 +189,7 @@ fun AiAgentSettingsSheet(
         }
     }
 
-    val dexPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val dexPicker = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
             if (stream != null) {
@@ -203,7 +203,7 @@ fun AiAgentSettingsSheet(
         }
     }
 
-    val packPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val packPicker = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
             if (stream != null) {

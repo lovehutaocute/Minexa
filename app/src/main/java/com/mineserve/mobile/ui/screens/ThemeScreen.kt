@@ -1,7 +1,7 @@
 package com.mineserve.mobile.ui.screens
 
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -105,8 +105,8 @@ fun ThemeScreen(onBack: () -> Unit) {
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val picker = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberSafeLauncherForActivityResult
         scope.launch {
             importing = true
             repo.install(uri)
@@ -116,12 +116,12 @@ fun ThemeScreen(onBack: () -> Unit) {
         }
     }
 
-    val exporter = rememberLauncherForActivityResult(
+    val exporter = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val id = pendingExportId
         pendingExportId = null
-        if (uri == null || id == null) return@rememberLauncherForActivityResult
+        if (uri == null || id == null) return@rememberSafeLauncherForActivityResult
         scope.launch {
             runCatching {
                 context.contentResolver.openOutputStream(uri, "wt")?.use { repo.export(id, it) }
@@ -192,7 +192,9 @@ fun ThemeScreen(onBack: () -> Unit) {
                 onDelete = if (entry.isBuiltin) null else { { pendingDelete = entry } },
                 onExport = {
                     pendingExportId = entry.id
-                    exporter.launch("${entry.id}-${entry.version.ifBlank { "1" }}.mctheme")
+                    if (!exporter.launch("${entry.id}-${entry.version.ifBlank { "1" }}.mctheme")) {
+                        pendingExportId = null
+                    }
                 }
             )
         }

@@ -572,8 +572,8 @@ export function renderDashboardHtml(nonce, csrfToken) {
           (r.thread ? ' ｜ 线程：' + r.thread : '') +
           (r.last_at && r.occurrences > 1 ? ' ｜ 最近复现：' + fmtTime(r.last_at) : '');
 
-        const lines = String(r.stack || '').split('\n');
-        const shortText = lines.slice(0, 28).join('\n') + (lines.length > 28 ? '\n……（共 ' + lines.length + ' 行，可点击展开）' : '');
+        const lines = String(r.stack || '').split('\\n');
+        const shortText = lines.slice(0, 28).join('\\n') + (lines.length > 28 ? '\\n……（共 ' + lines.length + ' 行，可点击展开）' : '');
         let expanded = false;
         const pre = document.createElement('pre');
         pre.className = 'mono';

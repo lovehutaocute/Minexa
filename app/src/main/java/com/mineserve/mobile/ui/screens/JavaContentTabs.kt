@@ -2,7 +2,7 @@ package com.mineserve.mobile.ui.screens
 
 import android.content.Context
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -85,7 +85,7 @@ fun JavaDataPackTab(vm: McViewModel) {
     val isBootstrapped by vm.isBootstrapped.collectAsState()
     val context = LocalContext.current
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val importLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importJavaDataPackFromUri(uri, pickDisplayName(context, uri))
@@ -233,7 +233,7 @@ fun JavaResourcePackTab(vm: McViewModel) {
     var prompt by remember(cfg?.prompt) { mutableStateOf(cfg?.prompt.orEmpty()) }
     var required by remember(cfg?.required) { mutableStateOf(cfg?.required ?: false) }
 
-    val sha1Launcher = rememberLauncherForActivityResult(
+    val sha1Launcher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.fillResourcePackSha1(uri) }
 

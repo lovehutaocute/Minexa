@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -149,7 +149,7 @@ fun FileManagerScreen(vm: McViewModel) {
     }
 
     // SAF 文件选择器
-    val filePickerLauncher = rememberLauncherForActivityResult(
+    val filePickerLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) vm.uploadFile(uri, File(currentPath))
@@ -157,7 +157,7 @@ fun FileManagerScreen(vm: McViewModel) {
 
     // 导出目标（用户点击的文件/文件夹），CreateDocument 回调用
     var exportTarget by remember { mutableStateOf<File?>(null) }
-    val exportLauncher = rememberLauncherForActivityResult(
+    val exportLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
         uri?.let { target -> exportTarget?.let { vm.exportPathToUri(it, target) } }
@@ -429,7 +429,9 @@ fun FileManagerScreen(vm: McViewModel) {
                             },
                             onExport = {
                                 exportTarget = File(entry.path)
-                                exportLauncher.launch(if (entry.isDirectory) "${entry.name}.zip" else entry.name)
+                                if (!exportLauncher.launch(if (entry.isDirectory) "${entry.name}.zip" else entry.name)) {
+                                    exportTarget = null
+                                }
                             },
                             onEdit = { vm.openTextFile(File(entry.path)) },
                             onRename = {

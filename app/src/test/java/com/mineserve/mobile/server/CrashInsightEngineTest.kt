@@ -314,4 +314,37 @@ class CrashInsightEngineTest {
         assertFalse("不得把 SimilarCase.toString() 拼进报告：\n$md", md.contains("SimilarCase("))
         assertFalse("环境行不得重复显示 1.14.4 1.14.4：\n$md", md.contains("1.14.4 1.14.4"))
     }
+
+    @Test
+    fun `来自诊断附录的证据行号标记为 0 且不重复拼接修复文案`() {
+        val insight = CrashInsightEngine().analyze(
+            CrashInsightEngine.Input(
+                crashId = "crash_appendix_test",
+                env = env,
+                trigger = TriggerInfo(exitCode = 134),
+                logText = "Starting server...\nLoading world...",
+                abortText = "--- native abort 诊断 ---\nFatal signal 6 (SIGABRT)\nAbort message: 'tagged pointer check failed'"
+            )
+        )
+        val primary = insight.primaryCause
+        assertNotNull(primary)
+        assertEquals("native-signal-exit", primary!!.ruleId)
+        assertTrue(
+            "来自 abortText 附录的证据行号应为 0 以免误跳：${primary.evidence}",
+            primary.evidence.isNotEmpty() && primary.evidence.all { it.line == 0 }
+        )
+        assertTrue("explain 应聚焦原因说明，不拼入 suggestion", primary.explain.contains("退出码 128+N"))
+        assertFalse("explain 不应重复拼入修复建议文案", primary.explain.contains("按「native abort 诊断」"))
+    }
+
+    @Test
+    fun `模组与插件不匹配规则返回专属修复动作`() {
+        val modInsight = CrashInsightEngine().analyze(input("Mixin apply failed for example.mixins.json"))
+        assertEquals("check-mods", modInsight.fixes.firstOrNull()?.id)
+        assertEquals("goto:addons", modInsight.fixes.firstOrNull()?.appAction)
+
+        val pluginInsight = CrashInsightEngine().analyze(input("Could not load plugin FooPlugin.jar: Unsupported API version"))
+        assertEquals("check-plugins", pluginInsight.fixes.firstOrNull()?.id)
+        assertEquals("goto:plugins", pluginInsight.fixes.firstOrNull()?.appAction)
+    }
 }

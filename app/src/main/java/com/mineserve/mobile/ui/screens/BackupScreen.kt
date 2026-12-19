@@ -2,7 +2,7 @@ package com.mineserve.mobile.ui.screens
 
 import android.content.res.Configuration
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -148,7 +148,7 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
     }
     LaunchedEffect(Unit) { refreshExtBackups() }
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val importLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let { vm.importBackupToExternal(it) }
@@ -178,7 +178,7 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
     LaunchedEffect(Unit) { vm.messageFlow.collectLatest { snackbarHostState.showSnackbar(it) } }
 
     var exportTarget by remember { mutableStateOf<String?>(null) }
-    val exportLauncher = rememberLauncherForActivityResult(
+    val exportLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
         uri?.let { target -> exportTarget?.let { vm.exportSnapshotToUri(it, target) } }
@@ -771,7 +771,9 @@ fun BackupScreen(vm: McViewModel, onBack: () -> Unit = {}) {
                             IconButton(
                                 onClick = {
                                     exportTarget = snap.name
-                                    exportLauncher.launch(snap.name)
+                                    if (!exportLauncher.launch(snap.name)) {
+                                        exportTarget = null
+                                    }
                                 },
                                 modifier = Modifier.size(McIcon.TouchCompact)
                             ) {

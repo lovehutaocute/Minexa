@@ -116,6 +116,7 @@ fun McApp() {
     val currentCrashAnalysis by vm.currentCrashAnalysis.collectAsState()
     val currentCrashInsight by vm.currentCrashInsight.collectAsState()
     val currentCrashLog by vm.currentCrashLog.collectAsState()
+    val isAnalyzingCrash by vm.isAnalyzingCrash.collectAsState()
     val trustStoreRepair by vm.trustStoreRepair.collectAsState()
 
     // ── 导航状态 ────────────────────────────────────────────────
@@ -473,6 +474,8 @@ fun McApp() {
                 analysis = crashAnalysis!!,
                 insight = currentCrashInsight,
                 logView = currentCrashLog,
+                isAnalyzing = isAnalyzingCrash,
+                onReanalyze = { vm.reanalyzeCurrentCrash() },
                 onDismiss = { vm.clearCrashContent() },
                 onGoToJavaInstall = {
                     vm.clearCrashContent()
@@ -493,6 +496,8 @@ fun McApp() {
                             action.startsWith("goto:settings/keepalive") -> navigate(SubPage.KeepAlive, "")
                             action.startsWith("goto:settings") -> tab = McTab.Settings
                             action.startsWith("goto:server") -> navigate(SubPage.Properties, "")
+                            action.startsWith("goto:plugins") -> navigate(SubPage.Plugins, "")
+                            action.startsWith("goto:addons") -> navigate(SubPage.Addons, "")
                             action.startsWith("goto:core") -> tab = McTab.Download
                             else -> Unit
                         }

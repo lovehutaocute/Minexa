@@ -3043,4 +3043,7 @@
     <string name="more_group_ops">Netzwerk &amp; Betrieb</string>
     <string name="more_group_diag">Diagnose &amp; Ökosystem</string>
     <string name="more_group_personalize">Personalisierung</string>
+    <string name="err_activity_not_found_file_picker">Auf diesem Gerät ist keine System-Dateiauswahl verfügbar</string>
+    <string name="err_activity_not_found_generic">Die erforderliche Systemkomponente ist auf diesem Gerät nicht verfügbar</string>
+    <string name="easytier_vpn_unavailable">Die System-VPN-Berechtigungskomponente ist auf diesem Gerät nicht verfügbar; EasyTier kann nicht gestartet werden</string>
 </resources>

@@ -94,7 +94,7 @@ private data class PressScaleElement(
     }
 }
 
-private class PressScaleNode(
+internal class PressScaleNode(
     var pressedScale: Float
 ) : DelegatingNode(), LayoutModifierNode, PointerInputModifierNode {
     private val scale = Animatable(1f)
@@ -110,24 +110,50 @@ private class PressScaleNode(
             // 延后一小段再开始缩放：手指落在列表项上直接上下滑动时，越过滑动阈值就会被
             // waitForUpOrCancellation() 取消，避免起手瞬间先缩一下再弹回的微小抖动感。
             animJob?.cancel()
-            val pending = coroutineScope.launch {
-                delay(48)
-                scale.animateTo(pressedScale, springSpec)
+            val pending = if (isAttached) {
+                coroutineScope.launch {
+                    delay(48)
+                    scale.animateTo(pressedScale, springSpec)
+                }
+            } else {
+                null
             }
             animJob = pending
             waitForUpOrCancellation()
-            pending.cancel()
+            pending?.cancel()
             if (scale.value != 1f || scale.targetValue != 1f) {
                 animateTo(1f)
             }
         }
     })
 
-    private fun animateTo(target: Float) {
+    internal fun animateTo(target: Float) {
         animJob?.cancel()
+        animJob = null
+        // 节点因点击退场（页面切换、弹窗关闭、列表移除）后，Compose 的 HitPathTracker 会在下一次
+        // 触摸事件中执行 removeDetachedPointerInputNodes -> dispatchCancel -> onCancelPointerInput。
+        // 此时节点已解绑（isAttached == false，owner 为 null），读取 coroutineScope 会触发
+        // IllegalStateException("This node does not have an owner.")。
+        if (!isAttached) return
         animJob = coroutineScope.launch {
             scale.animateTo(target, springSpec)
         }
+    }
+
+    override fun onAttach() {
+        super.onAttach()
+        if (scale.value != 1f || scale.targetValue != 1f) {
+            animJob?.cancel()
+            animJob = coroutineScope.launch {
+                scale.snapTo(1f)
+            }
+        }
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+        super.onDetach()
     }
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
@@ -151,7 +177,12 @@ private class PressScaleNode(
 
     override fun onCancelPointerInput() {
         pointerInputNode.onCancelPointerInput()
-        if (scale.targetValue != 1f) animateTo(1f)
+        if (!isAttached) {
+            animJob?.cancel()
+            animJob = null
+            return
+        }
+        if (scale.targetValue != 1f || scale.value != 1f) animateTo(1f)
     }
 }
 

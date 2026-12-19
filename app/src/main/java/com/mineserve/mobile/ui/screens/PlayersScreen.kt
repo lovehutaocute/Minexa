@@ -5,7 +5,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.ServerCore
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
 import androidx.compose.foundation.background
@@ -167,7 +167,7 @@ fun PlayersScreen(
     // 等待二次确认的封禁目标玩家名：null = 没有待确认的封禁
     var pendingBanPlayer by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
-    val historyExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> uri?.let(vm::exportPlayerHistory) }
+    val historyExportLauncher = rememberSafeLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> uri?.let(vm::exportPlayerHistory) }
 
     // 进入页面/切换核心/服务器启动状态变化时刷新 OP/白名单/封禁列表
     // （服务器启动完成后 ops.json 等才会生成，故监听 isRunning）

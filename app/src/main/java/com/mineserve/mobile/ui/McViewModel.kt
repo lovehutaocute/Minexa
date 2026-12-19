@@ -1314,6 +1314,7 @@ class McViewModel(
 
     /** 用户在系统 VPN 授权框上点了「拒绝」/直接返回。 */
     fun notifyEasyTierVpnDenied() = tunnelControlsDelegate.notifyEasyTierVpnDenied()
+    fun notifyEasyTierVpnUnavailable() = tunnelControlsDelegate.notifyEasyTierVpnUnavailable()
 
     /** 复制给玩家的整段说明（组网卡片与引导页共用）。 */
     fun copyEasyTierGuide(context: android.content.Context) = tunnelControlsDelegate.copyEasyTierGuide(context)
@@ -2182,6 +2183,12 @@ class McViewModel(
 
     /** 本次启动的日志视图（关键日志 / 全部日志）；与报告 sidecar 一一对应 */
     val currentCrashLog: StateFlow<CrashLogView?> get() = crashReportingDelegates.details.currentCrashLog
+
+    /** 是否正在重新分析当前崩溃报告 */
+    val isAnalyzingCrash: StateFlow<Boolean> get() = crashReportingDelegates.details.isAnalyzingCrash
+
+    /** 使用最新规则表与在线知识库重新分析当前崩溃报告 */
+    fun reanalyzeCurrentCrash() = crashReportingDelegates.details.reanalyzeCurrentCrash()
 
     /** Shows a structured report when validation fails before a process can create its own crash file. */
     private fun showStartupFailureReport(error: Throwable) = crashReportingDelegates.details.showStartupFailureReport(error)

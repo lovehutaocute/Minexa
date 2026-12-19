@@ -704,7 +704,7 @@
     <string name="s1001">بعضی ویژگی‌ها پس از اجرای دوباره سرور اعمال می‌شوند. ادامه می‌دهید؟</string>
     <string name="s1002">ادامه</string>
     <string name="s1003">سقف حافظه JVM</string>
-    <string name="s1004">مقدار -Xmx برای فرایند MC؛ پیشنهاد می‌شود از ۶۰%% حافظه در دسترس دستگاه بیشتر نباشد.</string>
+    <string name="s1004" formatted="false">مقدار -Xmx برای فرایند MC؛ پیشنهاد می‌شود از ۶۰% حافظه در دسترس دستگاه بیشتر نباشد.</string>
     <string name="s1005">پس از تغییر، اجرای دوباره سرور لازم است (-Xmx پارامتر شروع JVM است)</string>
     <string name="s1006">حداکثر هرم (مگابایت)</string>
     <string name="s1007">تنظیمات منبع دانلود</string>
@@ -3126,4 +3126,7 @@
     <string name="more_group_ops">شبکه و مدیریت</string>
     <string name="more_group_diag">عیب‌یابی و اکوسیستم</string>
     <string name="more_group_personalize">شخصی‌سازی</string>
+    <string name="err_activity_not_found_file_picker">انتخابگر فایل سیستم روی این دستگاه در دسترس نیست</string>
+    <string name="err_activity_not_found_generic">بخش سیستمی موردنیاز روی این دستگاه در دسترس نیست</string>
+    <string name="easytier_vpn_unavailable">بخش مجوز VPN سیستم روی این دستگاه در دسترس نیست؛ EasyTier قابل راه‌اندازی نیست</string>
 </resources>

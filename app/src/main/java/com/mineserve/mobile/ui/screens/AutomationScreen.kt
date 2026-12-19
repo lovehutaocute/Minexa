@@ -9,7 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -171,8 +171,9 @@ fun AutomationScreen(
         serviceRunning = McForegroundService.isRunning
     }
 
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    val notifPermissionLauncher = rememberSafeLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        unavailableMessageRes = R.string.err_activity_not_found_generic
     ) { granted ->
         notifGranted = granted || isNotificationGranted(context)
     }

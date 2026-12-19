@@ -2,7 +2,7 @@ package com.mineserve.mobile.ui.screens
 
 import android.content.Context
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -117,7 +117,7 @@ private fun BdsAddonsContent(vm: McViewModel) {
 
     val context = LocalContext.current
     // .mcpack / .mcaddon 都是 zip，MIME 各家实现不一样，直接放开选（安装时会校验）
-    val importLauncher = rememberLauncherForActivityResult(
+    val importLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importAddonFromUri(uri, displayName(context, uri))

@@ -1768,7 +1768,25 @@
     <string name="crash_log_search_hint">Search log</string>
     <string name="crash_log_no_match">No match</string>
     <string name="crash_log_matches">%1$d matches</string>
-    <string name="crash_share_hint">If you need help from others, please do not send them this report\'s summary. Send the full log instead so the problem can be diagnosed accurately.</string>
+    <string name="crash_share_hint">When asking for help, tap Share Full Log — it sends only environment info and all logs, without the analysis summary.</string>
+    <string name="crash_reanalyze">Re-analyze</string>
+    <string name="crash_analyzing">Analyzing…</string>
+    <string name="crash_scope_lines">This run · %1$d lines</string>
+    <string name="crash_risk_low">Low</string>
+    <string name="crash_risk_medium">Medium</string>
+    <string name="crash_risk_high">High</string>
+    <string name="crash_evidence_appendix">Diagnostic appendix</string>
+    <string name="crash_extraction_title">Exception &amp; clues</string>
+    <string name="crash_extraction_first">First exception</string>
+    <string name="crash_extraction_caused_by">Caused by chain</string>
+    <string name="crash_extraction_java_req">Minimum Java: Java %1$d</string>
+    <string name="crash_extraction_components">Components</string>
+    <string name="crash_env_title">Environment</string>
+    <string name="crash_env_core">Core / MC</string>
+    <string name="crash_env_java">Java</string>
+    <string name="crash_env_heap">Heap</string>
+    <string name="crash_env_device">Device / OS</string>
+    <string name="crash_stats_summary">%1$d rules checked · %2$d matched · %3$d cases compared</string>
     <string name="player_history_summary">%1$d player(s), %2$s total online time</string>
     <string name="player_search">Search players</string>
     <string name="player_export_csv">Export CSV</string>
@@ -3207,4 +3225,7 @@
     <string name="more_group_ops">Network &amp; Ops</string>
     <string name="more_group_diag">Diagnostics &amp; AI</string>
     <string name="more_group_personalize">Personalization</string>
+    <string name="err_activity_not_found_file_picker">No system file picker is available on this device</string>
+    <string name="err_activity_not_found_generic">Required system component is unavailable on this device</string>
+    <string name="easytier_vpn_unavailable">System VPN consent component is unavailable on this device; EasyTier cannot start</string>
 </resources>

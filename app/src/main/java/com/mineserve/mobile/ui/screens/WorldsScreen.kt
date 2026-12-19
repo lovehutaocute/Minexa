@@ -3,7 +3,7 @@ package com.mineserve.mobile.ui.screens
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -130,7 +130,7 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { vm.messageFlow.collectLatest { snackbarHostState.showSnackbar(it) } }
 
     // 导出：先让用户挑一个保存位置，再打包写过去
-    val exportLauncher = rememberLauncherForActivityResult(
+    val exportLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
         val name = pendingExport
@@ -139,7 +139,7 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
     }
 
     // 导入：选一个 zip，用文件名（去掉扩展名）作为期望的世界名，重名会自动加后缀
-    val importLauncher = rememberLauncherForActivityResult(
+    val importLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
@@ -229,7 +229,9 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
                                     // 0 字节 zip，导出却已经被拒绝（真机实测）。
                                     if (!vm.canExportWorldNow()) return@WorldRow
                                     pendingExport = world.name
-                                    exportLauncher.launch("${context.getString(R.string.wl_export_prefix)}_${world.name}.zip")
+                                    if (!exportLauncher.launch("${context.getString(R.string.wl_export_prefix)}_${world.name}.zip")) {
+                                        pendingExport = null
+                                    }
                                 },
                                 onReset = { pendingReset = world },
                                 onRename = { pendingRename = world },

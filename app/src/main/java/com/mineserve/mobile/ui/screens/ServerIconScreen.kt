@@ -5,7 +5,7 @@ import com.mineserve.mobile.R
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -55,7 +55,7 @@ fun ServerIconScreen(vm: McViewModel, onBack: () -> Unit) {
             }
         }
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(vm::setServerIcon) }
+    val launcher = rememberSafeLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(vm::setServerIcon) }
     Column(Modifier.fillMaxSize()) {
         BackBar(stringResource(R.string.ui_server_icon), onBack)
         Column(

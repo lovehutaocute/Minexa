@@ -6,7 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mineserve.mobile.ui.components.rememberSafeLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -1133,7 +1133,7 @@ private fun UploadTab(
     onInstallFromUrl: (String, String) -> Unit,
     onGotoInstalled: () -> Unit
 ) {
-    val filePickerLauncher = rememberLauncherForActivityResult(
+    val filePickerLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) onPickFile(uri)
@@ -1610,7 +1610,7 @@ private fun ModsTab(
     isLoadingMore: Boolean
 ) {
     var modSearch by remember { mutableStateOf("") }
-    val filePickerLauncher = rememberLauncherForActivityResult(
+    val filePickerLauncher = rememberSafeLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(onUpload) }
 
