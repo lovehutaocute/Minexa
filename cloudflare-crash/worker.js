@@ -16,11 +16,11 @@
  *
  *   1. **没有删除接口**。整个 Worker 不提供任何 DELETE，要删数据只能你自己用
  *      `wrangler d1 execute` 从本机操作。这是最硬的防护——接口不存在就无从攻击。
- *   2. **上报限流**：同一 IP 每分钟有上限，另有全天总量上限，防止被刷爆存储。
+ *   2. **上报限流**：通过 Workers 原生 `RL_REPORT` 限流（每 IP 每分钟 20 次），不消耗 KV/D1 写入。
  *   3. **查询也要登录**：密码不放在网址里（那样的密码会进浏览器历史、Referer、
  *      服务器日志），改为验证成功后写一个 HttpOnly Cookie，30 天内免登录。
  *      这样即使有人拿到了页面链接，没有 Cookie 也看不到任何数据。
- *   4. **登录限流**：按 IP 计失败次数，错了就计数，防止脚本无限尝试。
+ *   4. **登录限流**：通过 Workers 原生 `RL_LOGIN` 限流（每 IP 每分钟 10 次），防止脚本无限尝试。
  *   5. 所有输出到页面的内容都做 HTML 转义；响应带 noindex，不进搜索引擎。
  *
  * Secrets（用 npx wrangler secret put 设置）：
@@ -34,8 +34,8 @@
  *     "别人能往你库里灌垃圾"，配合限流后这个上限也很小。真被灌了就换密钥重发版。
  *   - 去重是"先查再插"，并发时可能漏判一次。这个量级（一天几十条）完全够用；
  *     要做到严格去重得上 Durable Object，不值当。
- *   - 限流计数存在 KV 里，KV 是最终一致的，所以限流是"软限制"：能挡住脚本狂刷，
- *     挡不住精心构造的分布式攻击。按当前的暴露面，这个取舍是合适的。
+ *   - 限流使用 Workers 原生 Rate Limiting binding（边缘计数、最终一致），
+ *     不占用 KV 每日 1,000 次写入配额。
  */
 
 /** 上报用的密钥头 */
@@ -56,13 +56,7 @@ const DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_STACK_LEN = 16 * 1024;
 const MAX_SHORT_LEN = 200;
 
-/** 上报限流：同一 IP 每分钟 / 每天 */
-const MAX_REPORT_PER_MINUTE = 20;
-const MAX_REPORT_PER_DAY = 200;
-
-/** 登录失败限流：同一 IP 每 10 分钟最多试几次 */
-const MAX_LOGIN_FAIL_PER_WINDOW = 10;
-const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+/** 限流阈值配置在 wrangler.toml [[ratelimits]]（RL_REPORT: 20/60s，RL_LOGIN: 10/60s） */
 
 export default {
   async fetch(request, env, ctx) {
@@ -101,7 +95,7 @@ export default {
       return new Response('Not Found', { status: 404, headers: corsHeaders() });
     } catch (err) {
       // 宁可返回 500 也不要把异常细节吐给公网
-      console.error('worker error:', err && err.stack ? err.stack : err);
+      console.error(JSON.stringify({ event: 'crash_worker_error', path, error: err && err.stack ? err.stack : String(err) }));
       return json({ ok: false, error: 'internal error' }, 500);
     }
   },
@@ -131,14 +125,10 @@ async function handleReport(request, env) {
     return json({ ok: false, error: 'database not bound' }, 503);
   }
 
-  // 两层限流：分钟级挡"脚本狂刷"，天级挡"慢慢灌满存储"。
-  // 没绑定 RATE 时跳过（本地测试 / 还没建 KV），不影响正常上报。
+  // 边缘限流：挡住脚本狂刷上报；没绑定 RL_REPORT 时跳过（本地测试）
   const ip = clientIp(request);
-  if (env.RATE) {
-    const perMinute = await consumeQuota(env.RATE, 'rl:report:m:' + ip, MAX_REPORT_PER_MINUTE, 60_000);
-    if (!perMinute) return json({ ok: false, error: 'too many requests' }, 429);
-    const perDay = await consumeQuota(env.RATE, 'rl:report:d:' + ip, MAX_REPORT_PER_DAY, 24 * 3600_000);
-    if (!perDay) return json({ ok: false, error: 'daily quota exceeded' }, 429);
+  if (!(await checkRateLimit(env.RL_REPORT, 'report:' + ip))) {
+    return json({ ok: false, error: 'too many requests' }, 429);
   }
 
   let body;
@@ -237,20 +227,10 @@ async function handleLogin(request, url, env) {
     return json({ ok: false, error: 'method not allowed' }, 405);
   }
 
-  // 登录限流：失败次数计数。先扣配额再校验，失败也要计数，
-  // 否则可以无限次试错直到蒙对。
+  // 登录限流：每次提交都计数，防止脚本无限试错。
   const ip = clientIp(request);
-  if (env.RATE) {
-    const allowed = await consumeQuota(
-      env.RATE,
-      'rl:login:' + ip,
-      MAX_LOGIN_FAIL_PER_WINDOW,
-      LOGIN_WINDOW_MS,
-      { countOnSuccess: false }
-    );
-    if (!allowed) {
-      return html(loginPage('/list', '尝试太频繁，请等 10 分钟后再试'), 429);
-    }
+  if (!(await checkRateLimit(env.RL_LOGIN, 'login:' + ip))) {
+    return html(loginPage('/list', '尝试太频繁，请稍后再试'), 429);
   }
 
   // 密码可以来自表单，也可以来自查询参数（方便命令行 curl 调用）
@@ -791,33 +771,16 @@ function timingSafeEqual(a, b) {
 }
 
 /**
- * 简易限流：KV 计数 + TTL 窗口。
- *
- * KV 是最终一致的，并发时可能同时通过，上界不是硬保证——
- * 但足以把"脚本狂刷"从无限次压到每分钟固定次数。没有 KV 绑定时直接放行。
- *
- * opts.countOnSuccess=false 时用于"失败才计数"的场景……实际上这里仍是每次调用都计数，
- * 因为提前计数能防住"无限试错"，代价是正常用户也会消耗配额。对登录来说这个取舍是对的。
+ * Workers 原生 Rate Limiting binding 检查。未绑定或异常时 fail-open，避免误拦正常用户。
  */
-async function consumeQuota(kv, key, limit, windowMs) {
-  const now = Date.now();
-  let raw = null;
+async function checkRateLimit(limiter, key) {
+  if (!limiter || typeof limiter.limit !== 'function') return true;
   try {
-    raw = await kv.get(key, 'json');
+    const res = await limiter.limit({ key });
+    return !!(res && res.success);
   } catch (e) {
-    return true; // KV 出错时宁可放行，也不要让正常人被误拦
+    return true;
   }
-  let count = 0;
-  if (raw && typeof raw.count === 'number' && raw.resetAt > now) count = raw.count;
-  if (count >= limit) return false;
-  try {
-    await kv.put(key, JSON.stringify({ count: count + 1, resetAt: now + windowMs }), {
-      expirationTtl: Math.ceil(windowMs / 1000),
-    });
-  } catch (e) {
-    // 写失败就算了，不影响这次请求
-  }
-  return true;
 }
 
 /** HTML 转义：崩溃堆栈里可能有 < > & 和引号，不转义会把页面搞乱 */

@@ -1,13 +1,43 @@
 name = "mineserve-usage"
 main = "worker.js"
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-12-17"
 
-# 需要先创建 KV namespace，把生成的 id 填到这里：
-#   npx wrangler kv namespace create COUNTS
-#   （或 Cloudflare 仪表盘 → Workers & Pages → KV → 创建命名空间）
-[[kv_namespaces]]
-binding = "COUNTS"
-id = "626e69d94e9b41e88cc671386af0e71d"
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+# D1 数据库绑定：替代原 KV（写入额度从 1,000/天 提升到 100,000 行/天，读取 5,000,000 行/天）
+[[d1_databases]]
+binding = "DB"
+database_name = "mineserve-usage"
+database_id = "3c7b8e27-a147-482b-bff9-d9c18e7e7af6"
+
+# 原生限流绑定（Workers Free 可用，不消耗 KV 或 D1 写入额度）
+[[ratelimits]]
+name = "RL_PULSE"
+namespace_id = "1001"
+
+[ratelimits.simple]
+limit = 20
+period = 60
+
+[[ratelimits]]
+name = "RL_NEW"
+namespace_id = "1002"
+
+[ratelimits.simple]
+limit = 5
+period = 60
+
+[[ratelimits]]
+name = "RL_RESET"
+namespace_id = "1003"
+
+[ratelimits.simple]
+limit = 5
+period = 60
 
 # 运行时 secret（都不进版本库）：
 #   npx wrangler secret put RESET_CODE              # 清空确认码；不配置时 /reset 返回 503
@@ -16,4 +46,4 @@ id = "626e69d94e9b41e88cc671386af0e71d"
 #
 # 部署：
 #   npx wrangler deploy
-# 部署后 workers.dev 域名形如：https://mineserve-usage.<你的子域>.workers.dev
+# 自定义域名（在 Cloudflare 控制台绑定）：https://mcc.xn--fjqu03a.top

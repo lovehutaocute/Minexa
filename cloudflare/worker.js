@@ -1,4 +1,4 @@
-// Minexa 累计独立用户统计 Worker
+// Minexa 累计独立用户统计 Worker（D1 + 原生 Rate Limiting）
 // 接口：
 //   GET  /            返回完整前端统计页（服务端内联最新数据）
 //   GET  /stats       -> { total: N }   累计独立用户数
@@ -6,13 +6,16 @@
 //   POST /reset       { code }          清空统计；确认码读自 secret env.RESET_CODE（未配置则拒绝）
 // 只读接口带 CORS 头（*）；/reset 仅同源（或 RESET_ALLOWED_ORIGINS 里列出的来源），并按 IP 限流。
 //
+// Bindings：
+//   DB        -> Cloudflare D1 (mineserve-usage)
+//   RL_PULSE  -> 原生限流（每 IP 每分钟 20 次）
+//   RL_NEW    -> 原生限流（每 IP 每分钟 5 台新设备）
+//   RL_RESET  -> 原生限流（每 IP 每分钟 5 次）
+//
 // Secrets：
-//   COUNT/绑定 KV -> env.COUNTS
 //   RESET_CODE            清空确认码（不配则 /reset 直接 503）
 //   RESET_ALLOWED_ORIGINS 允许跨域调用 /reset 的来源，逗号分隔
 //   PULSE_TOKEN           可选；配了之后 /pulse 必须带同名 header，第三方无法伪造上报
-const PULSE_MAX_PER_MINUTE = 20;
-const PULSE_MAX_NEW_PER_DAY = 5;
 
 const PAGE_TEMPLATE = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -114,7 +117,7 @@ export default {
     };
     const base = {
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers': 'Content-Type, x-pulse-token',
       'Cache-Control': 'no-store',
     };
     const readHeaders = { ...base, ...corsFor(true) };
@@ -125,128 +128,166 @@ export default {
         headers: { ...(reset ? resetHeaders : readHeaders), 'Content-Type': 'application/json' },
       });
 
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: isReset ? resetHeaders : readHeaders });
-    }
-
-    // 完整前端统计页（服务端内联最新数据，打开即有数字）
-    if (path === '/') {
-      const total = parseInt((await env.COUNTS.get('total')) || '0', 10);
-      const updated = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-      const html = PAGE_TEMPLATE
-        .replace('__TOTAL__', total.toLocaleString('zh-CN'))
-        .replace('__UPDATED__', updated);
-      return new Response(html, {
-        status: 200,
-        headers: { ...readHeaders, 'Content-Type': 'text/html; charset=utf-8' },
-      });
-    }
-
-    // 累计独立用户数
-    if (path === '/stats') {
-      const total = parseInt((await env.COUNTS.get('total')) || '0', 10);
-      return json({ total });
-    }
-
-    // 清空统计数据：确认码来自 Cloudflare Worker secret（env.RESET_CODE），不再硬编码，
-    // 且 fail-closed —— 未配置 secret 时直接拒绝，绝不执行任何删除。
-    if (isReset) {
-      if (request.method !== 'POST') {
-        return json({ ok: false, error: 'Method Not Allowed' }, 405, true);
+    try {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: isReset ? resetHeaders : readHeaders });
       }
-      const resetCode = env.RESET_CODE;
-      if (!resetCode) {
-        return json({ ok: false, error: 'reset disabled' }, 503, true);
+
+      // 完整前端统计页（服务端内联最新数据，打开即有数字）
+      if (path === '/') {
+        if (!env.DB) return new Response('Database not bound', { status: 503, headers: base });
+        const total = await getTotal(env.DB);
+        const updated = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+        const html = PAGE_TEMPLATE
+          .replace('__TOTAL__', total.toLocaleString('zh-CN'))
+          .replace('__UPDATED__', updated);
+        return new Response(html, {
+          status: 200,
+          headers: { ...readHeaders, 'Content-Type': 'text/html; charset=utf-8' },
+        });
       }
-      // 按来源做配额：确认码是短字符串，枚举成本不高，所以**失败也要消耗配额**——
-      // 否则一次 429 都拿不到，可以无限次试。
-      const ip = clientIp(request);
-      const rl = await consumeQuota(env.COUNTS, 'reset:' + ip, 5, 5 * 60_000);
-      if (!rl.ok) return json({ ok: false, error: 'too many requests' }, 429, true);
-      let body = {};
-      try { body = await request.json(); } catch (e) {}
-      const given = (body && typeof body.code === 'string') ? body.code : '';
-      if (!timingSafeEqual(given, resetCode)) {
-        return json({ ok: false, error: 'invalid code' }, 403, true);
+
+      // 累计独立用户数
+      if (path === '/stats') {
+        if (!env.DB) return json({ ok: false, error: 'database not bound' }, 503);
+        const total = await getTotal(env.DB);
+        return json({ total });
       }
-      let deleted = 0;
-      let cursor;
-      do {
-        const page = await env.COUNTS.list({ prefix: 'seen:', cursor });
-        for (const k of page.keys) {
-          await env.COUNTS.delete(k.name);
-          deleted++;
+
+      // 清空统计数据：确认码来自 Cloudflare Worker secret（env.RESET_CODE），不再硬编码，
+      // 且 fail-closed —— 未配置 secret 时直接拒绝，绝不执行任何删除。
+      if (isReset) {
+        if (request.method !== 'POST') {
+          return json({ ok: false, error: 'Method Not Allowed' }, 405, true);
         }
-        cursor = page.cursor;
-      } while (cursor);
-      await env.COUNTS.delete('total');
-      return json({ ok: true, cleared: deleted, total: 0 }, 200, true);
-    }
-
-    // 设备上报（幂等：同一设备只计一次）
-    //
-    // 这个端点对公网开放，且**每一次新 deviceId 都会写 KV 并给 total +1**，
-    // 所以它同时是「核心指标可信度」和「KV 写入配额」两件事的攻击面。
-    // 防线：
-    //  1. 配了 env.PULSE_TOKEN 时，App 必须带同名 header —— 第三方伪造不了；
-    //  2. 按 IP 限制速率（每 IP 每分钟的写入次数有上限）；
-    //  3. 每个 IP 每天能产生的「新设备」有上限，把 KV 键的增长钳在某个量级。
-    // 想要严格精确（ CAS 去重 + 原子自增）得上 Durable Object，那超出免费档的复杂度，
-    // 这里接受极小的计数误差，换取「刷不动」。
-    if (path === '/pulse') {
-      if (request.method !== 'POST') {
-        return json({ ok: false, error: 'Method Not Allowed' }, 405);
-      }
-      const pulseToken = env.PULSE_TOKEN;
-      if (pulseToken) {
-        const given = request.headers.get('x-pulse-token') || '';
-        // 与 RESET 一样也计入限流：口令在泄漏前应尽快暴露暴力尝试。
-        if (!timingSafeEqual(given, pulseToken)) {
-          return json({ ok: false, error: 'forbidden' }, 403);
+        const resetCode = env.RESET_CODE;
+        if (!resetCode) {
+          return json({ ok: false, error: 'reset disabled' }, 503, true);
         }
+        // 按来源做配额：确认码是短字符串，枚举成本不高，所以**失败也要消耗配额**——
+        // 否则一次 429 都拿不到，可以无限次试。
+        const ip = clientIp(request);
+        if (!(await checkRateLimit(env.RL_RESET, 'reset:' + ip))) {
+          return json({ ok: false, error: 'too many requests' }, 429, true);
+        }
+        let body = {};
+        try { body = await request.json(); } catch (e) {}
+        const given = (body && typeof body.code === 'string') ? body.code : '';
+        if (!timingSafeEqual(given, resetCode)) {
+          return json({ ok: false, error: 'invalid code' }, 403, true);
+        }
+        if (!env.DB) {
+          return json({ ok: false, error: 'database not bound' }, 503, true);
+        }
+        const results = await env.DB.batch([
+          env.DB.prepare('DELETE FROM devices WHERE 1=1'),
+          env.DB.prepare(
+            "INSERT INTO counters (key, value) VALUES ('total', 0) ON CONFLICT(key) DO UPDATE SET value = 0"
+          ),
+        ]);
+        const deleted = (results[0] && results[0].meta && results[0].meta.changes) || 0;
+        return json({ ok: true, cleared: deleted, total: 0 }, 200, true);
       }
 
-      const ip = clientIp(request);
-      const minute = await consumeQuota(env.COUNTS, 'rl:pulse:' + ip, PULSE_MAX_PER_MINUTE, 60_000);
-      if (!minute.ok) return json({ ok: false, error: 'too many requests' }, 429);
+      // 设备上报（幂等：同一设备只计一次）
+      //
+      // 防线：
+      //  1. 配了 env.PULSE_TOKEN 时，App 必须带同名 header —— 第三方无法伪造；
+      //  2. 原生限流 RL_PULSE：按 IP 每分钟限制总请求次数（不消耗 D1/KV 写入）；
+      //  3. 原生限流 RL_NEW：按 IP 每分钟限制新设备写入次数；
+      //  4. D1 主键 INSERT OR IGNORE + 原子 counters 自增，并发下绝不重复计数。
+      if (path === '/pulse') {
+        if (request.method !== 'POST') {
+          return json({ ok: false, error: 'Method Not Allowed' }, 405);
+        }
+        const ip = clientIp(request);
+        if (!(await checkRateLimit(env.RL_PULSE, 'pulse:' + ip))) {
+          return json({ ok: false, error: 'too many requests' }, 429);
+        }
 
-      let raw = '';
-      try {
-        const body = await request.json();
-        raw = (body && body.deviceId ? body.deviceId : '').toString().trim();
-      } catch (e) {
-        raw = '';
+        const pulseToken = env.PULSE_TOKEN;
+        if (pulseToken) {
+          const given = request.headers.get('x-pulse-token') || '';
+          if (!timingSafeEqual(given, pulseToken)) {
+            return json({ ok: false, error: 'forbidden' }, 403);
+          }
+        }
+
+        let raw = '';
+        try {
+          const body = await request.json();
+          raw = (body && typeof body.deviceId === 'string') ? body.deviceId.trim() : '';
+        } catch (e) {
+          raw = '';
+        }
+        if (!raw || raw.length > 128) {
+          return json({ ok: false, error: 'missing or invalid deviceId' }, 400);
+        }
+        if (!env.DB) {
+          return json({ ok: false, error: 'database not bound' }, 503);
+        }
+
+        const hash = await sha256(raw);
+
+        // 已见过该设备：仅 1 次主键读 + 1 次总计读，0 次写入
+        const hit = await env.DB
+          .prepare('SELECT 1 AS hit FROM devices WHERE hash = ? LIMIT 1')
+          .bind(hash)
+          .first();
+        if (hit) {
+          const total = await getTotal(env.DB);
+          return json({ ok: true, newUser: false, total });
+        }
+
+        // 新设备：扣减新设备边缘限流配额后入库
+        if (!(await checkRateLimit(env.RL_NEW, 'new:' + ip))) {
+          return json({ ok: false, error: 'too many requests' }, 429);
+        }
+
+        const inserted = await env.DB
+          .prepare('INSERT OR IGNORE INTO devices (hash, created_at) VALUES (?, ?)')
+          .bind(hash, Date.now())
+          .run();
+        const isNew = ((inserted && inserted.meta && inserted.meta.changes) || 0) > 0;
+        if (isNew) {
+          const row = await env.DB
+            .prepare(
+              "INSERT INTO counters (key, value) VALUES ('total', 1) ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value"
+            )
+            .first();
+          const total = row && typeof row.value === 'number' ? row.value : await getTotal(env.DB);
+          return json({ ok: true, newUser: true, total });
+        }
+
+        // 极端并发下另一个请求刚插入了同一 hash
+        const total = await getTotal(env.DB);
+        return json({ ok: true, newUser: false, total });
       }
-      if (!raw || raw.length > 128) {
-        return json({ ok: false, error: 'missing or invalid deviceId' }, 400);
-      }
 
-      const hash = await sha256(raw);
-      const seenKey = 'seen:' + hash;
-
-      // 已见过该设备：直接返回当前总数，不重复累加
-      const total0 = parseInt((await env.COUNTS.get('total')) || '0', 10);
-      if (await env.COUNTS.get(seenKey)) {
-        return json({ ok: true, newUser: false, total: total0 });
-      }
-
-      // 新设备：先占配额再累加。同一 IP 每天能贡献的新设备有限，
-      // 于是「循环随机 deviceId」最多每天推高这个上限，而不是 unbounded。
-      const day = await consumeQuota(env.COUNTS, 'rl:new:' + ip, PULSE_MAX_NEW_PER_DAY, 24 * 3600_000);
-      if (!day.ok) {
-        return json({ ok: false, error: 'too many requests' }, 429);
-      }
-
-      // 先落 seen 再自增：即便自增丢了，也只是少算一个用户，不会重复计数。
-      await env.COUNTS.put(seenKey, '1');
-      const total = total0 + 1;
-      await env.COUNTS.put('total', total.toString());
-      return json({ ok: true, newUser: true, total });
+      return new Response('Not Found', { status: 404, headers: base });
+    } catch (err) {
+      console.error(JSON.stringify({ event: 'usage_worker_error', path, error: String(err) }));
+      return json({ ok: false, error: 'internal error' }, 500, isReset);
     }
-
-    return new Response('Not Found', { status: 404, headers: base });
   },
 };
+
+async function getTotal(db) {
+  const row = await db
+    .prepare("SELECT value FROM counters WHERE key = 'total' LIMIT 1")
+    .first();
+  return row && typeof row.value === 'number' ? row.value : 0;
+}
+
+async function checkRateLimit(limiter, key) {
+  if (!limiter || typeof limiter.limit !== 'function') return true;
+  try {
+    const res = await limiter.limit({ key });
+    return !!(res && res.success);
+  } catch (e) {
+    return true;
+  }
+}
 
 async function sha256(text) {
   const data = new TextEncoder().encode(text);
@@ -275,23 +316,4 @@ function timingSafeEqual(a, b) {
     diff |= (x[i] || 0) ^ (y[i] || 0);
   }
   return diff === 0 && x.length > 0;
-}
-
-/**
- * 简易配额：KV 计数 + TTL 滑动窗口。
- *
- * 明确承认它的局限——KV 是最终一致的，并发请求读到同一个旧值时可能同时通过，
- * 上界不是硬保证（要硬保证得上 Durable Object 或 Rate Limiting binding）。
- * 但比「完全不限」好得多：把刷量从 unbounded 压到 每窗口 × limit + 一点并发溢出。
- */
-async function consumeQuota(kv, key, limit, windowMs) {
-  const now = Date.now();
-  const raw = await kv.get(key, 'json');
-  let count = 0;
-  if (raw && typeof raw.count === 'number' && raw.resetAt > now) count = raw.count;
-  if (count >= limit) return { ok: false };
-  await kv.put(key, JSON.stringify({ count: count + 1, resetAt: now + windowMs }), {
-    expirationTtl: Math.ceil(windowMs / 1000),
-  });
-  return { ok: true };
 }

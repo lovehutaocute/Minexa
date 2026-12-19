@@ -1,4 +1,4 @@
-// worker.js 离线自测：用假的 env.DB / env.RATE 跑一遍所有接口。
+// worker.js 离线自测：用假的 env.DB / 原生限流 binding 跑一遍所有接口。
 // 不需要联网、不需要 Cloudflare 账号。
 //
 // 运行：node test-worker.mjs
@@ -133,17 +133,13 @@ function parseWhere(sql, params) {
     });
 }
 
-function makeFakeKV() {
-  const map = new Map();
+function makeFakeLimiter(limit) {
+  const counts = new Map();
   return {
-    map,
-    async get(k, type) {
-      const v = map.get(k);
-      if (!v) return null;
-      return type === 'json' ? JSON.parse(v) : v;
-    },
-    async put(k, v) {
-      map.set(k, v);
+    async limit({ key }) {
+      const cur = (counts.get(key) || 0) + 1;
+      counts.set(key, cur);
+      return { success: cur <= limit };
     },
   };
 }
@@ -153,7 +149,8 @@ function makeEnv({ reportKey = true, viewPass = true, withDB = true, withRate = 
     REPORT_KEY: reportKey ? REPORT_KEY : undefined,
     VIEW_PASSWORD: viewPass ? VIEW_PASSWORD : undefined,
     DB: withDB ? makeFakeDB() : undefined,
-    RATE: withRate ? makeFakeKV() : undefined,
+    RL_REPORT: withRate ? makeFakeLimiter(20) : undefined,
+    RL_LOGIN: withRate ? makeFakeLimiter(10) : undefined,
   };
 }
 
@@ -499,7 +496,7 @@ console.log('\n[10] 限流');
 {
   const env = makeEnv({ withRate: false });
   const r = await call(env, '/report', { method: 'POST', headers: reportHeaders, body: reportBody() });
-  check('没绑定 KV 时限流跳过、上报照常', r.status === 200, r.status);
+  check('没绑定限流器时限流跳过、上报照常', r.status === 200, r.status);
 }
 
 // ===========================================================================

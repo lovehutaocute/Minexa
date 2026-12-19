@@ -1,0 +1,88 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "minexa-admin",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "routes": [
+    {
+      "pattern": "admin.xn--fjqu03a.top",
+      "custom_domain": true
+    },
+    {
+      "pattern": "mcc.xn--fjqu03a.top",
+      "custom_domain": true
+    },
+    {
+      "pattern": "crash.xn--fjqu03a.top",
+      "custom_domain": true
+    },
+    {
+      "pattern": "donate.xn--fjqu03a.top",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "PORTAL_ORIGIN": "https://admin.xn--fjqu03a.top",
+    "GITHUB_OWNER": "lovehutaocute",
+    "GITHUB_REPO": "Minexa",
+    "GITHUB_BRANCH": "master",
+    "GITHUB_PATH": "docs/donate-config.json"
+  },
+  "d1_databases": [
+    {
+      "binding": "USAGE_DB",
+      "database_name": "mineserve-usage",
+      "database_id": "3c7b8e27-a147-482b-bff9-d9c18e7e7af6"
+    },
+    {
+      "binding": "CRASH_DB",
+      "database_name": "minexa-crash",
+      "database_id": "72517b7b-04ca-462d-a2e8-bc777f1896f8"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "DONATE_KV",
+      "id": "6ea4fbf51b73492783d9ae53b467b2fa"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RL_PULSE",
+      "namespace_id": "1001",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "RL_NEW",
+      "namespace_id": "1002",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "RL_RESET",
+      "namespace_id": "1003",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "RL_REPORT",
+      "namespace_id": "2001",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "RL_LOGIN",
+      "namespace_id": "2002",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ]
+}

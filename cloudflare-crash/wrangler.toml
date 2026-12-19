@@ -5,7 +5,13 @@
 
 name = "minexa-crash"
 main = "worker.js"
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-12-17"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 # D1 数据库绑定：代码里通过 env.DB 访问
 [[d1_databases]]
@@ -13,11 +19,22 @@ binding = "DB"
 database_name = "minexa-crash"
 database_id = "72517b7b-04ca-462d-a2e8-bc777f1896f8"
 
-# KV 绑定：只用来做限流计数（防脚本狂刷上报、防暴力猜密码）。
-# 和 D1 里的崩溃记录完全分开，出问题也不影响数据。
-[[kv_namespaces]]
-binding = "RATE"
-id = "c099e0b05124483e93c7b6729344e273"
+# 原生限流绑定（Workers Free 可用，不消耗 KV 每日 1,000 次写入额度）
+[[ratelimits]]
+name = "RL_REPORT"
+namespace_id = "2001"
+
+[ratelimits.simple]
+limit = 20
+period = 60
+
+[[ratelimits]]
+name = "RL_LOGIN"
+namespace_id = "2002"
+
+[ratelimits.simple]
+limit = 10
+period = 60
 
 # 运行时密钥（用 npx wrangler secret put 设置，不写在这里）：
 #   REPORT_KEY     上报密钥。会随 APK 分发，只能写、不能读。
@@ -25,7 +42,7 @@ id = "c099e0b05124483e93c7b6729344e273"
 #   VIEW_PASSWORD  查看密码。只有你知道，不随 APK 分发。
 #                  不设置时会回退用 REPORT_KEY（兼容旧部署，但不推荐）。
 #
-# 注意：本文件会被提交进仓库（database_id 和 KV id 都不是秘密），
+# 注意：本文件会被提交进仓库（database_id 不是秘密），
 #       但 REPORT_KEY / VIEW_PASSWORD 千万不要写在这里——它们存在 Cloudflare 那边。
 
 # 部署：
