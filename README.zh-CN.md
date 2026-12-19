@@ -287,7 +287,7 @@ Java 11/17/21/25（及 Pojav/FCL JRE）通过 `nativeLibraryDir` 内的 `liblaun
 | **主官网（中文 / English）** | [minexa.xn--fjqu03a.top](https://minexa.xn--fjqu03a.top) · [/en/](https://minexa.xn--fjqu03a.top/en/) | 项目展示、v1.6.1 新截图与下载入口 |
 | **官方中文说明书** | [manual.xn--fjqu03a.top](https://manual.xn--fjqu03a.top) | 69 篇完整使用与排障文档 |
 | **双语专题百科 / 博客** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/minexa-articles/) | 120 篇 SEO 百科与教程 |
-| **统一管理后台 Worker** | `admin.xn--fjqu03a.top`（`cloudflare-admin/`） | 按域名整合 `mcc`、`crash`、`donate` 三个 App 接口 |
+
 
 ## 📄 许可证
 
