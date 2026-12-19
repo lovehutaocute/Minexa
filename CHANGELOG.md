@@ -64,6 +64,11 @@
 
 ⑩ **测试覆盖**
 - 新增/扩展 JVM 与 Worker 测试：`CrashFixRegressionTest`、`CrashShareFormatterTest`、`CrashInsightEngineTest`、`CrashReportAnalyzerTest`、`BoreAndPlayitProtocolTest`、`AiOverlayAndUiPrefsTest`、`AiRuntimeEngineTest`、`WebSearchArchitectureTest`、`MirrorUrlResolverTest`、`BundledLibrariesTest`、`StartupOptimizationTest`、`BdsVersionsTest`、`JvmArgfileExpanderTest`、`RuntimePathsAndSessionLoggerTest`、`TermuxBootstrapInstallerTest`、`LaunchArtifactsTest`、`LaunchPlanResolverTest`、`McpFileUtilsTest`、`McpProtocolTest`、`PluginDiscoveryAndValidationTest`、`cloudflare/test-worker.mjs`、`cloudflare-crash/test-worker.mjs`、`cloudflare-admin/test-worker.mjs`。
+- 修复 `AiHostInstallerAndVaultTest` 与 `FrpcEngineConfigTest` 未隔离系统 `Locale` 导致的英文环境（CI Ubuntu）单测失败。
+
+⑪ **AI 运行时 R8 裁剪崩溃修复与应用内更新下载提速**
+- **修复 `Failed resolution of: Lkotlin/comparisons/ComparisonsKt;`**：基于 `ai-registry/releases/v1.4.9/ai-agent-runtime.dex` 二进制 type 表全量核对，在 `app/proguard-rules.pro` 补齐全部缺失的宿主 Kotlin/Coroutines 保留规则（`kotlin.Metadata`、`kotlin.comparisons.**`、`kotlin.enums.**`、`kotlinx.coroutines.AwaitKt`、`CoroutineScopeKt`、`CoroutineStart`、`Deferred`）；并在 `AiHostInstallerAndVaultTest` 新增静态守卫单测 `proguardRulesCoverAllRuntimeDexHostTypes`，防止后续动态运行时升级再次漏配 R8 规则。
+- **应用内更新下载提速（`AppUpdateService.download`）**：接入 `DownloadSourceHealth` 健康度排序与对前 4 个候选源的并发 64KB Range 测速竞速（`rankUpdateUrls` / `raceMirrorProbes`，按吞吐优选并在 `450ms` 窗口收口、主动取消落后连接，同时拦截 `text/html` 与非 `PK` 魔数的伪 200 错误页）；由单线程串行下载升级为内置 `MultiThreadDownloader` 多线程分片下载（启用时至少 4 线程，遵循 `MAX_THREADS`，切换源前自动清理 `.part` 续传态并联动协程取消）；进度回调按 `1%` / `100ms` 节流推送；新增 `raceMirrorProbesRanksByThroughputAndCancelsSlowMirror` 单测。
 
 ### 兼容性
 

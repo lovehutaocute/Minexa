@@ -31,6 +31,7 @@
 -keepclassmembers class com.mineserve.ai.api.** { *; }
 # 2) 动态下载的 ai-agent-runtime.dex 以 parent-first 委托宿主 APK 加载 Kotlin 标准库、协程与 JSON 解析类，
 #    必须保留对应公开签名，防止 R8 裁剪或混淆导致真机 ART 报 NoClassDefFoundError / Failed resolution。
+-keep class kotlin.Metadata { *; }
 -keep class kotlin.Pair { *; }
 -keep class kotlin.Triple { *; }
 -keep class kotlin.TuplesKt { *; }
@@ -40,16 +41,22 @@
 -keep class kotlin.ResultKt { *; }
 -keep class kotlin.NoWhenBranchMatchedException { *; }
 -keep class kotlin.collections.** { *; }
+-keep class kotlin.comparisons.** { *; }
 -keep class kotlin.coroutines.** { *; }
+-keep class kotlin.enums.** { *; }
 -keep class kotlin.io.** { *; }
 -keep class kotlin.jvm.** { *; }
 -keep class kotlin.ranges.** { *; }
 -keep class kotlin.sequences.** { *; }
 -keep class kotlin.text.** { *; }
+-keep class kotlinx.coroutines.AwaitKt { *; }
 -keep class kotlinx.coroutines.BuildersKt { *; }
 -keep class kotlinx.coroutines.BuildersKt__* { *; }
 -keep class kotlinx.coroutines.CoroutineDispatcher { *; }
 -keep class kotlinx.coroutines.CoroutineScope { *; }
+-keep class kotlinx.coroutines.CoroutineScopeKt { *; }
+-keep class kotlinx.coroutines.CoroutineStart { *; }
+-keep class kotlinx.coroutines.Deferred { *; }
 -keep class kotlinx.coroutines.DelayKt { *; }
 -keep class kotlinx.coroutines.Dispatchers { *; }
 -keep class kotlinx.coroutines.DisposableHandle { *; }

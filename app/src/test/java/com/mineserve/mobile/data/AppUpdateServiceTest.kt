@@ -365,4 +365,50 @@ class AppUpdateServiceTest {
             )
         )
     }
+
+    @Test
+    fun raceMirrorProbesRanksByThroughputAndCancelsSlowMirror() = runBlocking {
+        DownloadSourceHealth.resetForTest()
+        val hungCancelled = AtomicBoolean(false)
+        val urls = listOf(
+            "https://dead.example/app.apk",
+            "https://slow.example/app.apk",
+            "https://fast.example/app.apk",
+            "https://hung.example/app.apk"
+        )
+        val startMs = System.currentTimeMillis()
+        val winners = AppUpdateService.raceMirrorProbes(urls) { url, call ->
+            when {
+                url.contains("dead.") -> null
+                url.contains("slow.") -> {
+                    Thread.sleep(100)
+                    AppUpdateService.MirrorProbeResult(url, bytesRead = 16 * 1024, elapsedMs = 200)
+                }
+                url.contains("fast.") -> {
+                    Thread.sleep(60)
+                    AppUpdateService.MirrorProbeResult(url, bytesRead = 64 * 1024, elapsedMs = 60)
+                }
+                else -> {
+                    val deadline = System.currentTimeMillis() + 5_000
+                    try {
+                        while (System.currentTimeMillis() < deadline && !call.isCancelled) {
+                            Thread.sleep(20)
+                        }
+                    } finally {
+                        if (call.isCancelled) hungCancelled.set(true)
+                    }
+                    null
+                }
+            }
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Expected fast winner first, got: $winners", winners.firstOrNull()?.url?.contains("fast.") == true)
+        assertTrue("Expected slow mirror as runner-up", winners.getOrNull(1)?.url?.contains("slow.") == true)
+        assertTrue("Race should finish promptly without waiting for hung mirror (took ${elapsedMs}ms)", elapsedMs < 2_500L)
+        Thread.sleep(60)
+        assertTrue("Hung mirror probe must be cancelled", hungCancelled.get())
+        val rankedAfterFailure = DownloadSourceHealth.rank(listOf("https://dead.example/app.apk", "https://fast.example/app.apk"))
+        assertEquals("https://fast.example/app.apk", rankedAfterFailure.first())
+    }
 }

@@ -101,6 +101,72 @@ class AiHostInstallerAndVaultTest {
     }
 
     @Test
+    fun proguardRulesCoverAllRuntimeDexHostTypes() {
+        val releasesDir = listOf(
+            File("../ai-registry/releases"),
+            File("ai-registry/releases")
+        ).firstOrNull { it.isDirectory }
+            ?: error("Cannot locate ai-registry/releases directory")
+        val latestDex = releasesDir.listFiles()
+            .orEmpty()
+            .filter { it.isDirectory }
+            .sortedByDescending { it.name.removePrefix("v").split('.').map { p -> p.toIntOrNull() ?: 0 }.let { v ->
+                (v.getOrElse(0) { 0 } * 1_000_000) + (v.getOrElse(1) { 0 } * 1_000) + v.getOrElse(2) { 0 }
+            } }
+            .map { File(it, "ai-agent-runtime.dex") }
+            .firstOrNull { it.isFile }
+            ?: error("Cannot locate any ai-agent-runtime.dex under ${releasesDir.path}")
+
+        val proguardFile = listOf(
+            File("proguard-rules.pro"),
+            File("app/proguard-rules.pro")
+        ).firstOrNull { it.isFile }
+            ?: error("Cannot locate app/proguard-rules.pro")
+        val keepPatterns = Regex("""^\s*-keep(?:\s+class|classmembers\s+class)\s+([A-Za-z0-9_.$*]+)""", RegexOption.MULTILINE)
+            .findAll(proguardFile.readText(Charsets.UTF_8))
+            .map { it.groupValues[1] }
+            .toList()
+        fun isKept(className: String): Boolean = keepPatterns.any { pat ->
+            when {
+                pat.endsWith(".**") -> className.startsWith(pat.removeSuffix("**"))
+                pat.endsWith("*") -> className.startsWith(pat.removeSuffix("*"))
+                else -> className == pat
+            }
+        }
+
+        val dexBytes = latestDex.readBytes()
+        val buf = java.nio.ByteBuffer.wrap(dexBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val stringIdsSize = buf.getInt(56)
+        val stringIdsOff = buf.getInt(60)
+        val typeIdsSize = buf.getInt(64)
+        val typeIdsOff = buf.getInt(68)
+        fun readUleb128End(pos: Int): Int {
+            var p = pos
+            while ((dexBytes[p].toInt() and 0x80) != 0) p++
+            return p + 1
+        }
+        val strings = Array(stringIdsSize) { i ->
+            val off = buf.getInt(stringIdsOff + i * 4)
+            val start = readUleb128End(off)
+            var end = start
+            while (dexBytes[end] != 0.toByte()) end++
+            String(dexBytes, start, end - start, Charsets.UTF_8)
+        }
+        val missing = sortedSetOf<String>()
+        for (i in 0 until typeIdsSize) {
+            val desc = strings[buf.getInt(typeIdsOff + i * 4)]
+            if (desc.startsWith("Lkotlin/") || desc.startsWith("Lkotlinx/") || desc.startsWith("Lcom/mineserve/ai/api/")) {
+                val cls = desc.removePrefix("L").removeSuffix(";").replace('/', '.')
+                if (!isKept(cls)) missing += cls
+            }
+        }
+        assertTrue(
+            "Missing R8 -keep rules for host types referenced by ${latestDex.path}: $missing",
+            missing.isEmpty()
+        )
+    }
+
+    @Test
     fun installerValidatesDexMagicSha256AndEnforcesReadOnly() = runBlocking {
         val dir = Files.createTempDirectory("ai-inst-test").toFile()
         try {

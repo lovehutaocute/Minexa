@@ -363,48 +363,215 @@ object AppUpdateService {
         }
     }
 
+    private const val UPDATE_MIN_THREADS = 4
+    private const val PROBE_SAMPLE_BYTES = 64 * 1024
+    private const val PROBE_BATCH_SIZE = 4
+    private const val PROBE_CONNECT_TIMEOUT_MS = 5_000
+    private const val PROBE_READ_TIMEOUT_MS = 6_000
+    private const val PROBE_GRACE_MS = 450L
+    private const val PROBE_OVERALL_TIMEOUT_MS = 8_000L
+    private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+    private const val PROGRESS_EMIT_STEP = 0.01f
+
+    internal data class MirrorProbeResult(
+        val url: String,
+        val bytesRead: Int,
+        val elapsedMs: Long
+    )
+
     suspend fun download(urls: List<String>, target: File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
+        val unique = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (unique.isEmpty()) {
+            throw IllegalStateException("update download failed: no download urls")
+        }
         target.parentFile?.mkdirs()
         val temp = File(target.parentFile, "${target.name}.part")
+        val ranked = rankUpdateUrls(unique)
         var lastError: Exception? = null
-        for (url in urls.distinct()) {
-            temp.delete()
-            val connection = URL(url).openConnection() as HttpURLConnection
-            Tls13Compat.configure(connection)
-            try {
-                connection.instanceFollowRedirects = true
-                connection.useCaches = false
-                connection.connectTimeout = 15_000
-                connection.readTimeout = 30_000
-                connection.setRequestProperty("User-Agent", USER_AGENT)
-                if (connection.responseCode !in 200..299) throw IllegalStateException("HTTP ${connection.responseCode}")
-                val total = connection.contentLengthLong
-                connection.inputStream.use { input ->
-                    temp.outputStream().use { output ->
-                        val buffer = ByteArray(32 * 1024)
-                        var downloaded = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                            downloaded += count
-                            if (total > 0) onProgress(downloaded.toFloat() / total)
-                        }
-                    }
-                }
-                if (!isApk(temp)) throw IllegalStateException("downloaded content is not a valid APK")
-                target.delete()
-                if (!temp.renameTo(target)) throw IllegalStateException("cannot save update APK")
-                onProgress(1f)
-                return@withContext
-            } catch (e: Exception) {
-                lastError = e
-            } finally {
-                connection.disconnect()
+        val threads = if (DownloadPrefs.isEnabled()) {
+            maxOf(DownloadPrefs.threadCount(), UPDATE_MIN_THREADS).coerceAtMost(DownloadPrefs.MAX_THREADS)
+        } else {
+            1
+        }
+        val multiEnabled = threads > 1
+
+        var lastEmitMs = 0L
+        var lastEmitProgress = -1f
+        fun emitProgress(raw: Float, force: Boolean = false) {
+            val clamped = raw.coerceIn(0f, 1f)
+            val now = System.currentTimeMillis()
+            if (force ||
+                lastEmitProgress < 0f ||
+                clamped >= 1f ||
+                clamped - lastEmitProgress >= PROGRESS_EMIT_STEP ||
+                now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS
+            ) {
+                lastEmitMs = now
+                lastEmitProgress = clamped
+                onProgress(clamped)
             }
         }
+
+        for (url in ranked) {
+            MultiThreadDownloader.clearResumeState(temp)
+            temp.delete()
+            val session = MultiThreadDownloader.DownloadSession()
+            try {
+                lastEmitProgress = -1f
+                lastEmitMs = 0L
+                emitProgress(0f, force = true)
+                kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) session.cancel()
+                }
+                MultiThreadDownloader.download(
+                    url = url,
+                    target = temp,
+                    threads = threads,
+                    enabled = multiEnabled,
+                    onProgress = { done, total, _ ->
+                        if (total > 0L) {
+                            // 预留最后 2% 给 APK 校验与落盘
+                            emitProgress((done.toFloat() / total.toFloat()).coerceIn(0f, 0.98f))
+                        }
+                    },
+                    session = session
+                )
+                if (!isApk(temp)) {
+                    throw IllegalStateException("downloaded content is not a valid APK")
+                }
+                target.delete()
+                if (!temp.renameTo(target)) {
+                    throw IllegalStateException("cannot save update APK")
+                }
+                DownloadSourceHealth.recordSuccess(url)
+                emitProgress(1f, force = true)
+                return@withContext
+            } catch (e: CancellationException) {
+                session.cancel()
+                MultiThreadDownloader.clearResumeState(temp)
+                temp.delete()
+                throw e
+            } catch (e: Exception) {
+                session.cancel()
+                DownloadSourceHealth.recordFailure(url)
+                MultiThreadDownloader.clearResumeState(temp)
+                temp.delete()
+                lastError = e
+            }
+        }
+        MultiThreadDownloader.clearResumeState(temp)
         temp.delete()
         throw IllegalStateException("update download failed: ${lastError?.message ?: "all sources unavailable"}")
+    }
+
+    /**
+     * 先按 [DownloadSourceHealth] 排序，再对前一批候选源并发做 64KB Range 测速竞速：
+     * 谁最快完成首包 + 64KB 样本读取就排最前面，同时立即取消落后的阻塞连接，
+     * 避免第一个镜像挂死或被限速时傻等满超时。
+     */
+    internal suspend fun rankUpdateUrls(urls: List<String>): List<String> {
+        val healthRanked = DownloadSourceHealth.rank(urls.distinct())
+        if (healthRanked.size <= 1) return healthRanked
+        val firstWave = healthRanked.take(PROBE_BATCH_SIZE)
+        val rest = healthRanked.drop(PROBE_BATCH_SIZE)
+        val winners = raceMirrorProbes(firstWave) { url, call -> probeMirrorSample(url, call) }
+        val orderedWinners = winners.map { it.url }
+        return (orderedWinners + firstWave.filterNot { it in orderedWinners } + rest).distinct()
+    }
+
+    internal suspend fun raceMirrorProbes(
+        urls: List<String>,
+        probeFn: (String, ActiveHttpCall) -> MirrorProbeResult?
+    ): List<MirrorProbeResult> = withContext(Dispatchers.IO) {
+        if (urls.isEmpty()) return@withContext emptyList()
+        val calls = urls.map { ActiveHttpCall() }
+        val results = Channel<Pair<Int, MirrorProbeResult?>>(capacity = Channel.UNLIMITED)
+        val workers = urls.mapIndexed { idx, url ->
+            val thread = Thread {
+                val res = try {
+                    probeFn(url, calls[idx])
+                } catch (_: Exception) {
+                    null
+                }
+                results.trySend(idx to res)
+            }
+            thread.isDaemon = true
+            thread.name = "update-mirror-probe-$idx"
+            thread.start()
+            thread
+        }
+        val succeeded = mutableListOf<MirrorProbeResult>()
+        val failed = mutableSetOf<Int>()
+        var remaining = urls.size
+        var graceDeadlineNs: Long? = null
+        val overallDeadlineNs = System.nanoTime() + PROBE_OVERALL_TIMEOUT_MS * 1_000_000L
+        try {
+            while (remaining > 0) {
+                val now = System.nanoTime()
+                val deadline = graceDeadlineNs?.let { minOf(it, overallDeadlineNs) } ?: overallDeadlineNs
+                val waitMs = ((deadline - now) / 1_000_000L).coerceAtLeast(0L)
+                if (waitMs == 0L) break
+                val item = withTimeoutOrNull(waitMs) { results.receive() } ?: break
+                remaining--
+                val (idx, res) = item
+                if (res != null) {
+                    succeeded += res
+                    if (graceDeadlineNs == null) {
+                        // 收到首个可用源后再等极短窗口收集同批最快源，按吞吐排序
+                        graceDeadlineNs = System.nanoTime() + PROBE_GRACE_MS * 1_000_000L
+                    }
+                } else {
+                    failed += idx
+                }
+            }
+        } finally {
+            calls.forEach { it.cancel() }
+            workers.forEach { it.interrupt() }
+        }
+        failed.forEach { idx -> DownloadSourceHealth.recordFailure(urls[idx]) }
+        succeeded.sortedWith(
+            compareByDescending<MirrorProbeResult> { it.bytesRead.toDouble() / it.elapsedMs.coerceAtLeast(1L) }
+                .thenBy { it.elapsedMs }
+        )
+    }
+
+    private fun probeMirrorSample(url: String, call: ActiveHttpCall): MirrorProbeResult? {
+        if (call.isCancelled) return null
+        val connection = URL(url).openConnection() as HttpURLConnection
+        Tls13Compat.configure(connection)
+        call.attach(connection)
+        val startNs = System.nanoTime()
+        return try {
+            connection.instanceFollowRedirects = true
+            connection.useCaches = false
+            connection.connectTimeout = PROBE_CONNECT_TIMEOUT_MS
+            connection.readTimeout = PROBE_READ_TIMEOUT_MS
+            connection.setRequestProperty("User-Agent", USER_AGENT)
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            connection.setRequestProperty("Range", "bytes=0-${PROBE_SAMPLE_BYTES - 1}")
+            val code = connection.responseCode
+            if (code !in 200..299 && code != 206) return null
+            if (connection.contentType?.contains("text/html", ignoreCase = true) == true) return null
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            connection.inputStream.use { input ->
+                while (total < PROBE_SAMPLE_BYTES && !call.isCancelled) {
+                    val n = input.read(buf, 0, minOf(buf.size, PROBE_SAMPLE_BYTES - total))
+                    if (n < 0) break
+                    // 拒绝反代返回的伪 200 错误页（APK/ZIP 首两字节固定为 PK）
+                    if (total == 0 && n >= 1 && buf[0] != 0x50.toByte()) return null
+                    if (total == 0 && n >= 2 && buf[1] != 0x4B.toByte()) return null
+                    if (total == 1 && n >= 1 && buf[0] != 0x4B.toByte()) return null
+                    total += n
+                }
+            }
+            if (total <= 0) return null
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            MirrorProbeResult(url = url, bytesRead = total, elapsedMs = elapsedMs)
+        } finally {
+            call.detach(connection)
+            runCatching { connection.disconnect() }
+        }
     }
 
     /** 解析 GitHub Release 响应。独立出来便于单测覆盖 `null` 字段等边界。 */
