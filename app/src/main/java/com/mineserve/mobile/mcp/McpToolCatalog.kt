@@ -60,16 +60,21 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "start_server",
-            description = "启动一个 Minecraft 服务器。可先切换到指定服务器再启动。立即返回；用 wait_for_server 或 get_server_status 轮询启动进度。",
+            description = "启动一个 Minecraft 服务器。可先切换到指定服务器再启动。推荐传 wait=true 一步等到服务器 Ready 并返回启动日志要点（崩溃会自动快速失败并附带末尾日志），无需再额外调用 wait_for_server。",
             inputSchema = schema(
-                "server" to strProp("可选：要切换并启动的服务器名称/目录名；缺省为当前活动服务器")
+                "server" to strProp("可选：要切换并启动的服务器名称/目录名；缺省为当前活动服务器"),
+                "wait" to boolProp("可选：是否等待服务器进入 Ready 状态后返回（默认 false；推荐 true 省去额外的 wait_for_server 调用）"),
+                "timeout_sec" to intProp("可选：wait=true 时的超时秒数，10-600（默认 180）"),
+                "settle_ms" to intProp("可选：就绪后的静默缓冲毫秒数，0-15000（默认 2000）")
             ),
             category = McpToolCategory.Server
         ),
         McpToolDef(
             name = "stop_server",
-            description = "停止正在运行的 Minecraft 服务器。默认发送 stop 优雅停服并等待落盘；若服务端卡死，可传 force=true 且 confirm=true 立即强制终止进程。",
+            description = "停止正在运行的 Minecraft 服务器。默认发送 stop 优雅停服；推荐传 wait=true 等待进程完全退出后返回（省去额外 wait_for_server）。若服务端卡死，可传 force=true 且 confirm=true 立即强杀。",
             inputSchema = schema(
+                "wait" to boolProp("可选：是否等待服务器完全停止后返回（默认 false；推荐 true）"),
+                "timeout_sec" to intProp("可选：wait=true 时的超时秒数，5-300（默认 60）"),
                 "force" to boolProp("可选：是否强制结束进程（默认 false；为 true 时必须同时传 confirm=true）"),
                 "confirm" to boolProp("force=true 时必须为 true 才执行强杀")
             ),
@@ -77,9 +82,11 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "restart_server",
-            description = "重启 Minecraft 服务器：若正在运行则先优雅停服并等待退出，然后重新启动。走后台任务，可用 wait=true 等待新进程拉起。",
+            description = "重启 Minecraft 服务器：若正在运行则先优雅停服并等待退出，然后重新启动。传 wait=true 时默认一直等到新进程进入 Ready 并返回启动日志要点（崩溃会快速失败并附带末尾日志），无需再调 wait_for_server。",
             inputSchema = longTaskSchema(
-                "server" to strProp("可选：要重启/切换启动的服务器名称或目录名；缺省为当前活动服务器")
+                "server" to strProp("可选：要重启/切换启动的服务器名称或目录名；缺省为当前活动服务器"),
+                "wait_ready" to boolProp("可选：配合 wait=true 使用，是否等到服务器 Ready（默认 true；传 false 则仅等到进程拉起）"),
+                "settle_ms" to intProp("可选：就绪后的静默缓冲毫秒数，0-15000（默认 2000）")
             ),
             category = McpToolCategory.Server
         ),
@@ -97,7 +104,7 @@ object McpToolCatalog {
         // ── 控制台与命令 ────────────────────────────────────────
         McpToolDef(
             name = "send_command",
-            description = "向正在运行的服务器控制台发送一条或多条命令（不要带开头的斜杠）。支持单条 command 或数组 commands 顺序批量发送（最多 20 条），并默认等待一小段时间自动返回执行后的新增控制台输出，避免逐条发命令再反复查日志。",
+            description = "向正在运行的服务器控制台发送一条或多条命令（不要带开头的斜杠）。支持单条 command 或数组 commands 顺序批量发送（最多 20 条），并默认等待一小段时间自动返回执行后的新增控制台输出。批量发送时所有命令均已送达控制台，异步插件（如 LuckPerms）回显可能稍后刷出，勿重复补发；控制台无法执行仅限玩家命令（如 setspawn/setwarp）。",
             inputSchema = schema(
                 "command" to strProp("单条控制台命令，不带开头的 /（与 commands 二选一）"),
                 "commands" to strArrayProp("按顺序批量发送的多条控制台命令数组（最多 20 条，均不带开头的 /），例如 [\"forceload add 0 0\", \"setblock 0 70 0 minecraft:stone\"]"),
@@ -186,9 +193,11 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "read_file",
-            description = "读取服务器目录内的文本文件（配置、properties、日志等），二进制文件会被拒绝。",
+            description = "读取服务器目录内的文本文件（配置、properties、日志等），二进制文件会被拒绝。支持可选 start_line / end_line 按行分段读取大配置文件，避免重复整文件读取。",
             inputSchema = schema(
                 "path" to strProp("相对服务器根目录的文件路径"),
+                "start_line" to intProp("可选：起始行号（从 1 开始，含）"),
+                "end_line" to intProp("可选：结束行号（含；省略时读到文件末尾或达到 max_bytes）"),
                 "max_bytes" to intProp("最多返回的字节数，上限 524288（默认 131072）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path")
@@ -277,10 +286,10 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "search_files",
-            description = "在服务器目录内的文本文件中搜索关键词或正则表达式，返回匹配的文件路径、行号与行内容预览（自动跳过二进制、压缩包与超大文件）。",
+            description = "在服务器目录或指定文本文件中搜索关键词或正则表达式，返回匹配的文件路径、行号与行内容预览（自动跳过二进制、压缩包与超大文件）。",
             inputSchema = schema(
                 "query" to strProp("要搜索的文本或正则表达式"),
-                "path" to strProp("可选：限定搜索的子目录（默认：整个服务器目录）"),
+                "path" to strProp("可选：限定搜索的子目录或单个文件路径（默认：整个服务器目录）"),
                 "regex" to boolProp("可选：是否把 query 作为正则处理（默认 false）"),
                 "ignore_case" to boolProp("可选：是否忽略大小写（默认 true）"),
                 "max_results" to intProp("可选：最多返回命中条数，1-200（默认 50）"),
@@ -311,13 +320,32 @@ object McpToolCatalog {
             category = McpToolCategory.ModsPlugins
         ),
         McpToolDef(
+            name = "search_plugins",
+            description = "在 Modrinth 与 Hangar（PaperMC 官方插件库）并行搜索服务端插件（Paper/Purpur/Spigot/Velocity/BungeeCord），返回可直接交给 install_plugin 的 slug 或 hangar(owner/slug)。优先使用本工具查找插件，无需用 web_fetch 抓取 API JSON。",
+            inputSchema = schema(
+                "query" to strProp("搜索关键词，例如 'EssentialsX'、'LuckPerms'、'PvPManager'、'TAB'"),
+                "mc_version" to strProp("可选：MC 版本过滤，例如 '1.21.11'；缺省按目标服务器版本（若精确版本命中过少会自动放宽版本并保留平台兼容过滤）"),
+                "loader" to strProp("可选：插件平台过滤：paper / purpur / spigot / bukkit / velocity / bungeecord；缺省按目标服务器核心自动推断"),
+                "source" to strProp("可选：搜索来源：all(默认，同时查 Modrinth 与 Hangar) / modrinth / hangar"),
+                "limit" to intProp("可选：每个来源最多返回条数，1-12（默认 5，保持返回精简）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("query")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
+        McpToolDef(
             name = "install_plugin",
-            description = "从直链 URL 下载插件 jar 并放入 plugins/（支持 http/https，覆盖同名文件时失败会自动回滚）。服务器运行中会被拒绝。走后台任务。",
+            description = "下载并安装服务端插件 JAR 到 plugins/（自动校验 JAR 完整性并拦截非插件 ZIP 包，覆盖失败自动回滚）。支持四种来源（四选一）：Modrinth slug（推荐）、Hangar owner/slug（推荐）、GitHub owner/repo（自动解析最新 Release .jar），或直接传入 http/https 直链 url。服务器运行中会被拒绝。走后台任务。",
             inputSchema = longTaskSchema(
-                "url" to strProp("插件 jar 的 http/https 直链"),
-                "name" to strProp("可选：保存的文件名（缺省从 URL 推导）"),
-                "server" to strProp("可选：目标服务器；缺省为当前活动服务器"),
-                required = listOf("url")
+                "slug" to strProp("可选：Modrinth 插件 slug 或 ID（来自 search_plugins，如 'luckperms'、'viaversion'）"),
+                "hangar" to strProp("可选：Hangar 插件标识 owner/slug（来自 search_plugins，如 'SirBlobman/BlueSlimeCore'）"),
+                "github_repo" to strProp("可选：GitHub 仓库 owner/repo（如 'EssentialsX/Essentials'），自动解析最新 Release 的 .jar 附件"),
+                "asset_pattern" to strProp("可选：配合 github_repo 使用的 .jar 文件名关键字过滤（如 'EssentialsXChat'）"),
+                "url" to strProp("可选：插件 .jar 的 http/https 直链"),
+                "mc_version" to strProp("可选：MC 版本（用于 Modrinth/Hangar 选版，缺省取目标服务器版本）"),
+                "loader" to strProp("可选：插件平台（paper/purpur/spigot/velocity/bungeecord，缺省按目标服务器核心自动推断）"),
+                "name" to strProp("可选：保存的文件名（缺省从来源自动推导）"),
+                "server" to strProp("可选：目标服务器；缺省为当前活动服务器")
             ),
             category = McpToolCategory.ModsPlugins
         ),
@@ -681,7 +709,7 @@ object McpToolCatalog {
             name = "set_download_mirror",
             description = "切换 GitHub/核心/运行环境的下载源。切换后下一次下载生效。",
             inputSchema = schema(
-                "mirror" to strProp("镜像枚举名：Auto / GhProxy / GhproxyNet / Nxnow / GhProxyEu / Blfrp / Ghfast / GitHub"),
+                "mirror" to strProp("镜像枚举名：Auto / Gitee / GhProxy / GhproxyNet / Nxnow / GhProxyEu / Blfrp / Ghfast / GitHub"),
                 required = listOf("mirror")
             ),
             category = McpToolCategory.Runtime

@@ -1,5 +1,5 @@
 {
-  "version": "1.4.7",
+  "version": "1.4.9",
   "groups": [
     {
       "id": "server",
@@ -34,8 +34,8 @@
     {
       "id": "mods_plugins",
       "title": "模组与插件管理",
-      "description": "Modrinth 模组搜索安装、插件直链安装、启停与冲突检测",
-      "tools": ["list_plugins", "install_plugin", "toggle_plugin", "delete_plugin", "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod"]
+      "description": "Modrinth/Hangar 插件与模组搜索、一键安装、启停与冲突检测",
+      "tools": ["list_plugins", "search_plugins", "install_plugin", "toggle_plugin", "delete_plugin", "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod"]
     },
     {
       "id": "worlds_backups",
@@ -97,6 +97,7 @@
     "delete_file": "删除文件或目录",
     "search_files": "搜索文件内容",
     "list_plugins": "列出已装插件",
+    "search_plugins": "搜索服务端插件",
     "install_plugin": "安装插件",
     "toggle_plugin": "启停插件",
     "delete_plugin": "删除插件",
@@ -184,8 +185,8 @@
     {
       "id": "modpack_server_setup",
       "title": "服务端与整合包快速建服流程",
-      "triggers": ["整合包", "modpack", "mrpack", "pvp", "开服", "安装", "fabric", "forge", "neoforge", "服务端"],
-      "guidance": "1. 优先复用 App 原生能力：先查 get_runtime_info，缺 Java 直接 install_java（MC 1.20.5+ 用 Java 21；若已知 FCL 兼容问题优先选 Proot Jammy Java 21），再用 create_server 创建对应核心。\n2. 严禁在 run_shell_command 里循环 curl 下载几十个整合包 jar，也严禁在独立服务端安装纯客户端渲染/HUD 模组（如 sodium/iris/immediatelyfast/ebe/entityculling/moreculling/betterf3/armor_hud/zoomify/appleskin/dynamic-fps/modmenu）。模组一律用 install_mod 安装真正的服务端模组（如 fabric-api/lithium/ferrite-core/krypton/modernfix/c2me-fabric/clumps/spark），或直接用 Paper/Purpur 服务端；Modrinth 网页是 SPA，不要用 web_fetch 抓取，优先用 search_mods 或 Modrinth API v2。\n3. 若工具被用户中止（Cancelled），严禁原样重跑同一命令，应立即切换更快的原生工具。启动后一律用 wait_for_server（崩溃时自动快速失败并附带日志，禁止 shell sleep 干等），汇报时如实核对 mods/ 实际文件列表。"
+      "triggers": ["整合包", "modpack", "mrpack", "pvp", "开服", "安装", "fabric", "forge", "neoforge", "paper", "purpur", "服务端"],
+      "guidance": "1. 优先复用 App 原生能力并减少冗余查询：若环境快照已显示可用 Java 与服务器状态，直接复用（MC 1.20.5+ 用 Java 21/25；若已知 FCL 兼容问题优先选 Proot Jammy Java 21），用 create_server 创建对应核心（插件服/PVP 轻量整合包推荐插件生态成熟的 Paper 1.21.x 稳定版，如 1.21.11 / 1.21.8）。注意 Paper 1.21+ 已内置 spark，切勿再通过 Modrinth/GitHub 安装 spark。\n2. 无需先查空配置，更无需先空启再停服！create_server 后趁服务器停止状态，直接 set_server_properties 预写入基础参数（如 pvp=true、difficulty=normal、spawn-protection=0、view-distance=6、simulation-distance=4、max-tick-time=-1、motd=...；若设置 online-mode=false 请在最终汇报中明确提示风险与改回方式），首次启动会自动保留已写键值并补全默认项。\n3. 一次装齐全套插件/模组，避免反复启停：插件服先规划好完整清单（精选 4–6 个轻量核心插件，例如 PVP 服一次性并行装好 essentialsx、essentialsx-spawn、luckperms、vaultunlocked、viaversion、pvpmanager），已知成熟 slug 直接并行 install_plugin 无需先搜，其余用 search_plugins + install_plugin；严禁用 web_fetch 抓取 GitHub/Hangar API 反复搜索枚举版本号，遇仅发布 .zip 包或未适配插件立即换成熟替代品；模组服一律用 search_mods + install_mod 安装纯服务端模组（严禁安装客户端模组，严禁 Shell 循环 curl 下载）。\n4. 开关服一步到位与收尾纪律：全部装好后调用一次 start_server(wait=true) 验证就绪并直接读取返回里的启动加载与报错高亮摘要（无需再调 wait_for_server）。如需微调插件 config.yml，用 read_file（长文件可传 start_line/end_line）配合 edit_file 一次改完，优先用插件自带重载命令或合并后最多重启 1 次（restart_server(wait=true)）；批量 send_command 后所有命令均已送达控制台，切勿因异步插件（如 LuckPerms）日志延迟而重发。核心目标达成（开服就绪 + 插件正常启用 + 关键配置生效）后立即收尾向用户汇报，严禁自行加戏盲猜 gamerule（Paper 1.21.11+ 已改为蛇形命名如 keep_inventory/immediate_respawn）、从控制台尝试仅限玩家命令（setspawn/setwarp）或把出生点设到未核实的高空坐标。"
     },
     {
       "id": "crash_triage",

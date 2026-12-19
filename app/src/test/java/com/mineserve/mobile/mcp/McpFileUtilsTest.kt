@@ -1,6 +1,7 @@
 package com.mineserve.mobile.mcp
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -164,5 +165,72 @@ class McpFileUtilsTest {
         // 不存在时失败
         val missing = McpFileUtils.applyTextEdits("abc\n", listOf(McpFileUtils.TextEdit("xyz", "123")))
         assertTrue(missing.isFailure)
+    }
+
+    @Test
+    fun readFileLinesRangePaginatesWithoutLinePrefixes() {
+        val f = tmp.newFile("config.yml").apply {
+            writeText((1..10).joinToString("\n") { "key_$it: value_$it" })
+        }
+        val slice = McpServerManager.readFileLinesRange(f, startLine = 3, endLine = 5, maxBytes = 4096)
+        assertTrue(slice.startsWith("[lines 3-5 of 10"))
+        assertTrue(slice.contains("key_3: value_3\nkey_4: value_4\nkey_5: value_5"))
+        assertTrue(slice.contains("start_line=6"))
+        assertFalse(slice.contains("key_2:"))
+        assertFalse(slice.contains("key_6:"))
+
+        val outOfBounds = McpServerManager.readFileLinesRange(f, startLine = 20, endLine = 30, maxBytes = 4096)
+        assertTrue(outOfBounds.contains("exceeds total lines (10)"))
+
+        // 单行超长压缩 JSON 必须受 maxBytes 限制，不能撑爆上下文
+        val hugeSingleLine = tmp.newFile("minified.json").apply {
+            writeText("{\"k\":\"" + "x".repeat(5000) + "\"}")
+        }
+        val clipped = McpServerManager.readFileLinesRange(hugeSingleLine, startLine = 1, endLine = 10, maxBytes = 256)
+        assertTrue(clipped.contains("line 1 truncated to max_bytes=256"))
+        assertTrue(clipped.length < 512)
+    }
+
+    @Test
+    fun modrinthFallbackQueriesExtractsCorePluginKeywords() {
+        val fb = McpServerManager.modrinthFallbackQueries("PvPManager combat log")
+        assertEquals(listOf("PvPManager", "combat"), fb)
+        assertEquals(emptyList<String>(), McpServerManager.modrinthFallbackQueries("PvPManager"))
+        val filtered = McpServerManager.modrinthFallbackQueries("paper plugin PvPManager")
+        assertEquals(listOf("PvPManager"), filtered)
+    }
+
+    @Test
+    fun searchTextInPathSupportsBothSingleFileAndDirectory() {
+        val root = tmp.newFolder("srv-search")
+        val essDir = java.io.File(root, "plugins/Essentials").apply { mkdirs() }
+        val cfg = java.io.File(essDir, "config.yml").apply {
+            writeText("teleport-cooldown: 0\nteleport-invulnerability: 4\nspawn-on-join: false\n")
+        }
+        java.io.File(essDir, "other.yml").apply {
+            writeText("teleport-invulnerability: 9\n")
+        }
+
+        val singleHits = McpServerManager.searchTextInPath(
+            root = root,
+            target = cfg,
+            query = "^teleport-",
+            regex = Regex("^teleport-", RegexOption.IGNORE_CASE),
+            ignoreCase = true,
+            maxResults = 20
+        )
+        assertEquals(2, singleHits.size)
+        assertEquals("\"plugins/Essentials/config.yml\"", singleHits[0]["path"].toString())
+        assertEquals("1", singleHits[0]["line"].toString())
+
+        val dirHits = McpServerManager.searchTextInPath(
+            root = root,
+            target = essDir,
+            query = "teleport-invulnerability",
+            regex = null,
+            ignoreCase = true,
+            maxResults = 20
+        )
+        assertEquals(2, dirHits.size)
     }
 }

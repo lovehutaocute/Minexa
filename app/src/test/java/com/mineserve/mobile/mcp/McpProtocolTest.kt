@@ -81,7 +81,7 @@ class McpProtocolTest {
                 "list_files", "read_file", "write_file", "edit_file", "delete_file", "rename_file", "make_dir",
                 "upload_file", "extract_archive", "search_files", "file_hash",
                 // 模组与插件
-                "list_plugins", "install_plugin", "toggle_plugin", "delete_plugin",
+                "list_plugins", "search_plugins", "install_plugin", "toggle_plugin", "delete_plugin",
                 "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod",
                 // 世界与备份
                 "list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks",

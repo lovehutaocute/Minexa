@@ -27,7 +27,9 @@ import com.mineserve.mobile.ui.TerminalContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -418,6 +420,7 @@ class McpServerManager(
         "extract_archive" -> toolExtractArchive(args)
         "search_files" -> toolSearchFiles(args)
         "import_server" -> toolImportServer(args)
+        "search_plugins" -> toolSearchPlugins(args)
         "list_mods" -> toolListMods(args)
         "search_mods" -> toolSearchMods(args)
         "toggle_mod" -> toolToggleMod(args)
@@ -553,11 +556,29 @@ class McpServerManager(
                 repo.termuxRuntime.emitLog("[mcp] 启动失败: ${e.message}")
             }
         }
-        return McpToolResult("Start initiated for '${core.name}'. Use wait_for_server or get_server_status to poll startup progress.")
+        val wait = McpArgs.bool(args, "wait") == true
+        if (wait) {
+            val timeoutSec = (McpProtocol.intArg(args, "timeout_sec") ?: 180).coerceIn(10, 600)
+            val settleMs = (McpProtocol.intArg(args, "settle_ms") ?: 2000).coerceIn(0, 15_000)
+            val waitRes = tools.waitForCondition(
+                condition = "ready",
+                timeoutSec = timeoutSec,
+                pollMs = 1000,
+                settleMs = settleMs,
+                serverArgs = args,
+                includeReadyHighlights = true
+            )
+            return McpToolResult(
+                text = "Started '${core.name}': ${waitRes.text}",
+                isError = waitRes.isError
+            )
+        }
+        return McpToolResult("Start initiated for '${core.name}'. Tip: pass wait=true to start_server next time, or poll with wait_for_server.")
     }
 
     private suspend fun toolStopServer(args: JsonObject?): McpToolResult {
         val force = McpArgs.bool(args, "force") == true
+        val wait = McpArgs.bool(args, "wait") == true
         if (!repo.serverState.value.isRunning) {
             return McpToolResult("Server is not running.")
         }
@@ -572,6 +593,21 @@ class McpServerManager(
             return McpToolResult("Server force-stopped.")
         }
         controller.stop()
+        if (wait) {
+            val timeoutSec = (McpProtocol.intArg(args, "timeout_sec") ?: 60).coerceIn(5, 300)
+            val waitRes = tools.waitForCondition(
+                condition = "stopped",
+                timeoutSec = timeoutSec,
+                pollMs = 500,
+                settleMs = 0,
+                serverArgs = args,
+                includeReadyHighlights = false
+            )
+            return McpToolResult(
+                text = "Stop requested: ${waitRes.text}",
+                isError = waitRes.isError
+            )
+        }
         return McpToolResult("Server stop requested.")
     }
 
@@ -603,21 +639,26 @@ class McpServerManager(
             }
         }
 
-        val header = if (commands.size == 1) {
-            "Command sent to console: ${commands.first()}"
-        } else {
-            "Sent ${commands.size} commands to console:\n" +
+        val header = when {
+            commands.size == 1 -> "Command sent to console: ${commands.first()}"
+            commands.size <= 6 -> "Sent ${commands.size} commands to console:\n" +
                 commands.mapIndexed { idx, cmd -> "${idx + 1}. $cmd" }.joinToString("\n")
+            else -> "Sent ${commands.size} commands to console (1: ${commands.first()} ... ${commands.size}: ${commands.last()})."
+        }
+        val batchNote = if (commands.size > 1) {
+            "\n(All ${commands.size} commands were delivered to server stdin; async plugins like LuckPerms may finish logging remaining lines shortly — do NOT re-send the same batch.)"
+        } else {
+            ""
         }
         if (waitMs <= 0) {
-            return McpToolResult(header)
+            return McpToolResult(header + batchNote)
         }
 
         delay(waitMs.toLong())
         val logFileAfter = logFileBefore?.takeIf { it.isFile }
             ?: activeDirName?.let { app.termuxRuntime.mcLogFileFor(it) }
         val newLines = if (logFileAfter != null) {
-            McpFileUtils.readAppendedLines(logFileAfter, startOffset, maxLines = 60)
+            McpFileUtils.readAppendedLines(logFileAfter, startOffset, maxLines = 80)
         } else {
             emptyList()
         }
@@ -627,7 +668,7 @@ class McpServerManager(
         } else {
             "\n(no new console output captured within ${waitMs}ms)"
         }
-        return McpToolResult(header + outputSection)
+        return McpToolResult(header + outputSection + batchNote)
     }
 
     private suspend fun toolConsoleLogs(args: JsonObject?): McpToolResult {
@@ -797,10 +838,21 @@ class McpServerManager(
         if (McpFileUtils.looksBinary(file)) {
             return McpToolResult("Binary file (${file.length()} bytes); text reading is not available.", isError = true)
         }
+        val startLineArg = McpProtocol.intArg(args, "start_line")
+        val endLineArg = McpProtocol.intArg(args, "end_line")
+        if (startLineArg != null || endLineArg != null) {
+            val startLine = (startLineArg ?: 1).coerceAtLeast(1)
+            val endLine = endLineArg?.coerceAtLeast(startLine)
+            return McpToolResult(readFileLinesRange(file, startLine, endLine, maxBytes))
+        }
         val bytes = readAtMost(file, maxBytes + 1)
         val truncated = bytes.size > maxBytes
         val text = String(bytes, 0, if (truncated) maxBytes else bytes.size, Charsets.UTF_8)
-        val note = if (truncated) "\n[truncated at $maxBytes of ${file.length()} bytes]" else ""
+        val note = when {
+            truncated -> "\n[truncated at $maxBytes of ${file.length()} bytes; pass start_line/end_line to read specific sections]"
+            text.length > 10_000 -> "\n[file size=${file.length()} bytes; pass start_line/end_line if you need a specific section later]"
+            else -> ""
+        }
         return McpToolResult(text + note)
     }
 
@@ -992,56 +1044,31 @@ class McpServerManager(
         val subPath = stringArg(args, "path")?.trim().orEmpty()
         val (_, core) = requireServer(args)
         val root = app.termuxRuntime.serverDirFor(core.dirName).canonicalFile
-        val baseDir = McpFileUtils.sandboxedFile(root, subPath)
-        if (!baseDir.exists() || !baseDir.isDirectory) {
-            return McpToolResult("Directory not found: ${subPath.ifEmpty { "server root" }}", isError = true)
+        val target = McpFileUtils.sandboxedFile(root, subPath)
+        if (!target.exists()) {
+            return McpToolResult("Path not found: ${subPath.ifEmpty { "server root" }}", isError = true)
+        }
+        if (target.isFile) {
+            if (target.length() > MAX_SEARCH_FILE_BYTES) {
+                return McpToolResult(
+                    "File too large to search (${target.length()} bytes; limit $MAX_SEARCH_FILE_BYTES bytes).",
+                    isError = true
+                )
+            }
+            if (target.length() > 0L && runCatching { McpFileUtils.looksBinary(target) }.getOrDefault(true)) {
+                return McpToolResult("Binary file cannot be searched: $subPath", isError = true)
+            }
         }
 
         val matches = withContext(Dispatchers.IO) {
-            val hits = ArrayList<JsonObject>()
-            var scannedFiles = 0
-            fun walk(dir: File, depth: Int) {
-                if (depth > 8 || hits.size >= maxResults || scannedFiles >= 2000) return
-                val children = dir.listFiles()?.sortedBy { it.name.lowercase() } ?: return
-                for (f in children) {
-                    if (hits.size >= maxResults || scannedFiles >= 2000) break
-                    if (java.nio.file.Files.isSymbolicLink(f.toPath())) continue
-                    if (f.isDirectory) {
-                        val lname = f.name.lowercase()
-                        if (lname == ".git" || lname == "region" || lname == "db") continue
-                        walk(f, depth + 1)
-                    } else if (f.isFile && f.length() in 1L..MAX_SEARCH_FILE_BYTES) {
-                        val ext = f.extension.lowercase()
-                        if (ext in SKIP_SEARCH_EXTS) continue
-                        if (runCatching { McpFileUtils.looksBinary(f) }.getOrDefault(true)) continue
-                        scannedFiles++
-                        val rel = runCatching { f.relativeTo(root).path.replace('\\', '/') }.getOrDefault(f.name)
-                        runCatching {
-                            f.bufferedReader(Charsets.UTF_8).use { reader ->
-                                var lineNo = 0
-                                while (hits.size < maxResults) {
-                                    val line = reader.readLine() ?: break
-                                    lineNo++
-                                    val matched = if (regex != null) {
-                                        regex.containsMatchIn(line)
-                                    } else {
-                                        line.contains(query, ignoreCase = ignoreCase)
-                                    }
-                                    if (matched) {
-                                        hits += buildJsonObject {
-                                            put("path", rel)
-                                            put("line", lineNo)
-                                            put("text", line.trim().take(240))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            walk(baseDir, 0)
-            hits
+            searchTextInPath(
+                root = root,
+                target = target,
+                query = query,
+                regex = regex,
+                ignoreCase = ignoreCase,
+                maxResults = maxResults
+            )
         }
         if (matches.isEmpty()) return McpToolResult("(no matches for '$query')")
         val arr = buildJsonArray { matches.forEach { add(it) } }
@@ -1100,6 +1127,136 @@ class McpServerManager(
             "Imported '${registered.name}' (${registered.core.displayName} ${registered.version}, dirName=$dirName) — " +
                 stats.describe() + ".$jarNote Use select_server to switch to it."
         )
+    }
+
+    private suspend fun toolSearchPlugins(args: JsonObject?): McpToolResult {
+        val query = stringArg(args, "query")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return McpToolResult("Missing required argument: query", isError = true)
+        val core = runCatching { requireServer(args).second }.getOrNull()
+        val mcVersion = stringArg(args, "mc_version")?.trim().takeIf { !it.isNullOrEmpty() }
+            ?: core?.version.orEmpty()
+        val inferredLoader = core?.let { pluginLoaderFor(it.core) } ?: "paper"
+        val loader = stringArg(args, "loader")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: inferredLoader
+        val source = stringArg(args, "source")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "all"
+        if (source !in setOf("all", "modrinth", "hangar")) {
+            return McpToolResult("Invalid source '$source'. Use: all, modrinth, or hangar.", isError = true)
+        }
+        val limit = (McpProtocol.intArg(args, "limit") ?: 5).coerceIn(1, 12)
+        val hangarLimit = minOf(limit, 4)
+        val compatibleLoaders = PluginManager.compatibleModrinthLoaders(loader).ifEmpty { listOf("paper", "purpur", "spigot", "bukkit") }
+        val hangarPlatform = hangarPlatformFor(loader)
+
+        val (modrinthHits, hangarHits) = withTimeout(MODRINTH_TIMEOUT_MS) {
+            coroutineScope {
+                val modDeferred = if (source == "all" || source == "modrinth") {
+                    async(Dispatchers.IO) {
+                        val exact = pluginManager.searchModrinth(
+                            query = query,
+                            loaders = compatibleLoaders,
+                            sort = "relevance",
+                            projectType = "plugin",
+                            mcVersion = mcVersion
+                        )
+                        val merged = if (exact.size >= minOf(limit, 4) || mcVersion.isBlank()) {
+                            exact.take(limit)
+                        } else {
+                            // 补齐同平台通用插件（部分 1.21.x 插件尚未标记最新小版本号如 1.21.11，但通常可直接兼容）
+                            val broad = pluginManager.searchModrinth(
+                                query = query,
+                                loaders = compatibleLoaders,
+                                sort = "relevance",
+                                projectType = "plugin",
+                                mcVersion = ""
+                            )
+                            (exact + broad).distinctBy { it.slug.lowercase(Locale.ROOT) }.take(limit)
+                        }
+                        if (merged.isNotEmpty()) {
+                            merged
+                        } else {
+                            // Modrinth 对多词查询按严格 AND 匹配，搜 "PvPManager combat log" 易返回空；拆出核心词自动兜底
+                            var fallbackHits = emptyList<PluginManager.ModrinthHit>()
+                            for (fallbackQuery in modrinthFallbackQueries(query)) {
+                                val fb = pluginManager.searchModrinth(
+                                    query = fallbackQuery,
+                                    loaders = compatibleLoaders,
+                                    sort = "relevance",
+                                    projectType = "plugin",
+                                    mcVersion = mcVersion
+                                ).ifEmpty {
+                                    if (mcVersion.isBlank()) emptyList()
+                                    else pluginManager.searchModrinth(
+                                        query = fallbackQuery,
+                                        loaders = compatibleLoaders,
+                                        sort = "relevance",
+                                        projectType = "plugin",
+                                        mcVersion = ""
+                                    )
+                                }
+                                if (fb.isNotEmpty()) {
+                                    fallbackHits = fb.take(limit)
+                                    break
+                                }
+                            }
+                            fallbackHits
+                        }
+                    }
+                } else null
+                val hangarDeferred = if (source == "all" || source == "hangar") {
+                    async(Dispatchers.IO) {
+                        pluginManager.searchHangar(query = query, platform = hangarPlatform, limit = hangarLimit)
+                    }
+                } else null
+                (modDeferred?.await().orEmpty()) to (hangarDeferred?.await().orEmpty())
+            }
+        }
+
+        if (modrinthHits.isEmpty() && hangarHits.isEmpty()) {
+            return McpToolResult(
+                "No plugin results for '$query' (MC $mcVersion, loader $loader, source=$source). " +
+                    "Try a shorter English keyword, or install via install_plugin {\"github_repo\":\"owner/repo\"} or direct url."
+            )
+        }
+        val json = buildJsonArray {
+            modrinthHits.forEach { h ->
+                add(buildJsonObject {
+                    put("source", "modrinth")
+                    put("title", h.title)
+                    put("slug", h.slug)
+                    put("downloads", h.downloads)
+                    put("description", h.description.take(90))
+                })
+            }
+            hangarHits.forEach { h ->
+                add(buildJsonObject {
+                    put("source", "hangar")
+                    put("title", h.name)
+                    put("hangar", h.fullSlug)
+                    put("downloads", h.downloads)
+                    put("description", h.description.take(90))
+                })
+            }
+        }
+        return McpToolResult(
+            "$json\nInstall with install_plugin {\"slug\":\"...\"} (Modrinth), " +
+                "{\"hangar\":\"owner/slug\"} (Hangar), {\"github_repo\":\"owner/repo\"} (GitHub), or {\"url\":\"https://...jar\"}."
+        )
+    }
+
+    private fun pluginLoaderFor(core: ServerCore): String = when (core) {
+        ServerCore.Paper, ServerCore.Leaves, ServerCore.Leaf -> "paper"
+        ServerCore.Purpur -> "purpur"
+        ServerCore.Spigot -> "spigot"
+        ServerCore.CraftBukkit -> "bukkit"
+        ServerCore.Velocity -> "velocity"
+        ServerCore.BungeeCord -> "bungeecord"
+        else -> "paper"
+    }
+
+    private fun hangarPlatformFor(loader: String): String = when (loader.trim().lowercase(Locale.ROOT)) {
+        "velocity" -> "VELOCITY"
+        "bungeecord", "waterfall" -> "WATERFALL"
+        else -> "PAPER"
     }
 
     // ── 模组（Modrinth + 启停/删除） ─────────────────────────────
@@ -1228,6 +1385,214 @@ class McpServerManager(
         private const val MAX_COMMAND_WAIT_MS = 5_000
         private const val DEFAULT_BATCH_DELAY_MS = 120
         private val SKIP_SEARCH_EXTS = setOf("jar", "zip", "tar", "gz", "xz", "bz2", "7z", "png", "jpg", "jpeg", "mca", "ldb", "dat", "so")
+        private val GENERIC_PLUGIN_SEARCH_WORDS = setOf(
+            "plugin", "plugins", "minecraft", "paper", "purpur", "spigot", "bukkit",
+            "velocity", "bungeecord", "server", "mc", "mod", "mods", "for", "the", "and", "with"
+        )
+
+        /**
+         * 当多词插件查询在 Modrinth（严格 AND 匹配）无结果时，提取最多 2 个核心词作为兜底查询。
+         * 例如 `"PvPManager combat log"` -> `["PvPManager", "combat"]`。
+         */
+        internal fun modrinthFallbackQueries(query: String): List<String> {
+            val trimmed = query.trim()
+            val tokens = trimmed.split(Regex("[\\s/,+|]+"))
+                .map { it.trim() }
+                .filter { it.length >= 2 }
+            if (tokens.size <= 1) return emptyList()
+            val meaningful = tokens.filter { it.lowercase(Locale.ROOT) !in GENERIC_PLUGIN_SEARCH_WORDS }
+            val pool = meaningful.ifEmpty { tokens }
+            val out = LinkedHashSet<String>()
+            pool.firstOrNull()?.let { out += it }
+            pool.maxByOrNull { it.length }?.let { out += it }
+            pool.drop(1).firstOrNull()?.let { out += it }
+            return out.filterNot { it.equals(trimmed, ignoreCase = true) }.take(2)
+        }
+
+        /**
+         * 在目录（递归）或单个文本文件中搜索关键词/正则，返回匹配条目列表。
+         */
+        internal fun searchTextInPath(
+            root: File,
+            target: File,
+            query: String,
+            regex: Regex?,
+            ignoreCase: Boolean,
+            maxResults: Int
+        ): List<JsonObject> {
+            val hits = ArrayList<JsonObject>()
+            var scannedFiles = 0
+            fun scanFile(f: File, checkExt: Boolean) {
+                if (hits.size >= maxResults || scannedFiles >= 2000) return
+                if (!f.isFile || f.length() !in 1L..MAX_SEARCH_FILE_BYTES) return
+                if (java.nio.file.Files.isSymbolicLink(f.toPath())) return
+                if (checkExt && f.extension.lowercase() in SKIP_SEARCH_EXTS) return
+                if (runCatching { McpFileUtils.looksBinary(f) }.getOrDefault(true)) return
+                scannedFiles++
+                val rel = runCatching { f.relativeTo(root).path.replace('\\', '/') }.getOrDefault(f.name)
+                runCatching {
+                    f.bufferedReader(Charsets.UTF_8).use { reader ->
+                        var lineNo = 0
+                        while (hits.size < maxResults) {
+                            val line = reader.readLine() ?: break
+                            lineNo++
+                            val matched = if (regex != null) {
+                                regex.containsMatchIn(line)
+                            } else {
+                                line.contains(query, ignoreCase = ignoreCase)
+                            }
+                            if (matched) {
+                                hits += buildJsonObject {
+                                    put("path", rel)
+                                    put("line", lineNo)
+                                    put("text", line.trim().take(240))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            fun walk(dir: File, depth: Int) {
+                if (depth > 8 || hits.size >= maxResults || scannedFiles >= 2000) return
+                val children = dir.listFiles()?.sortedBy { it.name.lowercase() } ?: return
+                for (f in children) {
+                    if (hits.size >= maxResults || scannedFiles >= 2000) break
+                    if (java.nio.file.Files.isSymbolicLink(f.toPath())) continue
+                    if (f.isDirectory) {
+                        val lname = f.name.lowercase()
+                        if (lname == ".git" || lname == "region" || lname == "db") continue
+                        walk(f, depth + 1)
+                    } else {
+                        scanFile(f, checkExt = true)
+                    }
+                }
+            }
+
+            if (target.isFile) {
+                scanFile(target, checkExt = false)
+            } else if (target.isDirectory) {
+                walk(target, 0)
+            }
+            return hits
+        }
+
+        /**
+         * 按 1-based 行号区间读取文本文件（受 `maxBytes` 保护），保留原始文本不加行号前缀，方便直接配合 `edit_file` 使用。
+         */
+        internal fun readFileLinesRange(
+            file: File,
+            startLine: Int,
+            endLine: Int?,
+            maxBytes: Int
+        ): String {
+            val safeStart = startLine.coerceAtLeast(1)
+            val safeEnd = endLine?.coerceAtLeast(safeStart)
+            val skipFullCount = file.length() > 2L * 1024 * 1024
+            val selected = StringBuilder()
+            var totalLines = 0
+            var actualStart = 0
+            var actualEnd = 0
+            var byteBudgetHit = false
+            var reachedEof = true
+            var bytesUsed = 0
+
+            file.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    totalLines++
+                    if (totalLines < safeStart) continue
+                    if (safeEnd != null && totalLines > safeEnd) {
+                        if (skipFullCount) {
+                            reachedEof = false
+                            break
+                        }
+                        continue
+                    }
+                    if (byteBudgetHit) {
+                        if (skipFullCount) {
+                            reachedEof = false
+                            break
+                        }
+                        continue
+                    }
+                    val utf8 = line.toByteArray(Charsets.UTF_8)
+                    val lineBytes = utf8.size + 1
+                    if (actualStart == 0 && utf8.size > maxBytes) {
+                        actualStart = totalLines
+                        actualEnd = totalLines
+                        // 防止超长单行（如 2MB 压缩 JSON）绕过 maxBytes 撑爆上下文
+                        val clipped = clipUtf8ToMaxBytes(line, maxBytes)
+                        selected.append(clipped)
+                        bytesUsed = maxBytes
+                        byteBudgetHit = true
+                        if (skipFullCount) {
+                            reachedEof = false
+                            break
+                        }
+                        continue
+                    }
+                    if (actualStart > 0 && bytesUsed + lineBytes > maxBytes) {
+                        byteBudgetHit = true
+                        if (skipFullCount) {
+                            reachedEof = false
+                            break
+                        }
+                        continue
+                    }
+                    if (actualStart == 0) {
+                        actualStart = totalLines
+                    } else {
+                        selected.append('\n')
+                    }
+                    selected.append(line)
+                    bytesUsed += lineBytes
+                    actualEnd = totalLines
+                }
+            }
+
+            if (totalLines == 0) {
+                return "(empty file)"
+            }
+            if (actualStart == 0) {
+                return "[start_line=$safeStart exceeds total lines ($totalLines)]"
+            }
+            val totalLabel = if (reachedEof) "$totalLines" else "$totalLines+"
+            val hasMore = !reachedEof || actualEnd < totalLines
+            val header = "[lines $actualStart-$actualEnd of $totalLabel (${file.length()} bytes)]\n"
+            val footer = when {
+                byteBudgetHit && actualStart == actualEnd ->
+                    "\n[line $actualStart truncated to max_bytes=$maxBytes; use search_files to locate specific keys]"
+                hasMore && byteBudgetHit ->
+                    "\n[max_bytes=$maxBytes reached; call read_file with start_line=${actualEnd + 1} for more]"
+                hasMore ->
+                    "\n[more lines available: call read_file with start_line=${actualEnd + 1}]"
+                else -> ""
+            }
+            return header + selected.toString() + footer
+        }
+
+        private fun clipUtf8ToMaxBytes(text: String, maxBytes: Int): String {
+            if (maxBytes <= 0) return ""
+            val sb = StringBuilder()
+            var used = 0
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                val cpBytes = when {
+                    cp <= 0x7F -> 1
+                    cp <= 0x7FF -> 2
+                    cp <= 0xFFFF -> 3
+                    else -> 4
+                }
+                if (used + cpBytes > maxBytes) break
+                sb.appendCodePoint(cp)
+                used += cpBytes
+                i += charCount
+            }
+            return sb.toString()
+        }
 
         /**
          * 解析 `send_command` 的单条 `command` 或批量 `commands` 数组参数。

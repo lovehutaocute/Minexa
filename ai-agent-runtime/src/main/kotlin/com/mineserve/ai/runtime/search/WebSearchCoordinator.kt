@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -741,6 +743,13 @@ internal object WebSearchCoordinator {
         val isHtml = !isJson && isHtmlContent(resp.contentType, resp.body)
 
         val doc = when {
+            isJson && !rawMode -> ExtractedDocument(
+                requestedUrl = rawUrl,
+                finalUrl = resp.finalUrl,
+                title = "",
+                contentType = resp.contentType,
+                markdown = compactNoisyApiJson(resp.body.trim())
+            )
             rawMode || !isHtml -> ExtractedDocument(
                 requestedUrl = rawUrl,
                 finalUrl = resp.finalUrl,
@@ -792,6 +801,51 @@ internal object WebSearchCoordinator {
 
         putCachedDoc(cacheKey, resp.finalUrl, doc)
         return doc
+    }
+
+    private val NOISY_API_JSON_KEYS = setOf(
+        "avatar_url", "gravatar_id", "node_id", "user_view_type", "site_admin",
+        "followers_url", "following_url", "gists_url", "starred_url",
+        "subscriptions_url", "organizations_url", "repos_url", "events_url",
+        "received_events_url", "uploader", "upload_url", "assets_url",
+        "tarball_url", "zipball_url", "avatarUrl"
+    )
+
+    /**
+     * 针对 GitHub / Hangar 等 REST API 返回的冗长 JSON（当 `raw=false` 时）自动裁剪纯噪音字段
+     * （如每个 asset 重复附带的 uploader 20 行 URL 模板），通常可节省 75%–90% 上下文 Token，同时保留全部版本与下载直链。
+     */
+    internal fun compactNoisyApiJson(rawJson: String): String {
+        if (rawJson.length < 400) return rawJson
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return rawJson
+        var prunedAny = false
+        fun prune(el: JsonElement, depth: Int): JsonElement {
+            if (depth > 16) return el
+            return when (el) {
+                is JsonObject -> {
+                    val map = LinkedHashMap<String, JsonElement>(el.size)
+                    for ((k, v) in el) {
+                        if (k in NOISY_API_JSON_KEYS) {
+                            prunedAny = true
+                            continue
+                        }
+                        // 对 GitHub author 对象保留 login 即可，避免整块 18 个 URL 模板重复刷屏
+                        if (k == "author" && v is JsonObject && "followers_url" in v) {
+                            prunedAny = true
+                            val login = v["login"]
+                            if (login != null) map[k] = login
+                            continue
+                        }
+                        map[k] = prune(v, depth + 1)
+                    }
+                    JsonObject(map)
+                }
+                is JsonArray -> JsonArray(el.map { prune(it, depth + 1) })
+                else -> el
+            }
+        }
+        val compacted = prune(root, 0)
+        return if (prunedAny) compacted.toString() else rawJson
     }
 
     private fun getCachedDoc(key: String, nowMs: Long = System.currentTimeMillis()): ExtractedDocument? {

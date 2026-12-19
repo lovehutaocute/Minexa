@@ -199,8 +199,23 @@ internal object DocumentChunker {
         if (searchKeyword.isNotBlank()) {
             val ranges = findKeywordWindows(text, searchKeyword, maxWindows = 4, totalBudget = maxChars)
             if (ranges.isEmpty()) {
-                val preview = text.take(maxChars)
-                return "$header\n--- 未找到关键词 \"$searchKeyword\"，返回前 ${preview.length}/$totalLen 字符 ---\n$preview"
+                return buildString {
+                    appendLine(header)
+                    if (doc.fromCache) {
+                        append(
+                            "--- 未在全文（共 $totalLen 字符）中找到关键词 \"$searchKeyword\"（缓存命中，已省略重复正文）。" +
+                                "该文档内容固定，严禁继续枚举或猜测 search 关键词；如需阅读其余内容请改传 offset 翻页，或直接更换数据源/使用原生工具。 ---"
+                        )
+                    } else if (totalLen <= maxChars) {
+                        appendLine("--- 未找到关键词 \"$searchKeyword\"，已返回完整正文（全文共 $totalLen 字符，确认不包含该词，请勿重复搜索此 URL） ---")
+                        append(text)
+                    } else {
+                        val previewLimit = minOf(maxChars, 1_500)
+                        val preview = text.take(previewLimit)
+                        appendLine("--- 未找到关键词 \"$searchKeyword\"，仅展示前 ${preview.length}/$totalLen 字符预览（请勿反复猜测关键词；可传 offset=${preview.length} 翻页或换 focus_query） ---")
+                        append(preview)
+                    }
+                }.trimEnd()
             }
             return buildString {
                 appendLine(header)

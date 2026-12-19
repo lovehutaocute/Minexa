@@ -77,13 +77,13 @@ internal object ContextCompactor {
         appendLine()
         appendLine("【Minexa 运行环境与高效执行准则（避免绕路与空转）】")
         appendLine("- Shell 环境与本地编译实情：`run_shell_command(container=native)` 为 Android mksh + toybox（有 curl/unzip/tar/grep/sed，可直接访问 `/storage/emulated/0/Minexa/Minecraftserver`），`/tmp` 不可写，临时文件请一律写到 `\"\$TMPDIR\"` 或当前服务器目录（如 `./tmp-...`）。环境已通过 `liblaunch.so` 内置封装了 `java`、`javac`、`jar`、`javap` 命令（自动调用已装 Termux JDK，完全合规且免 W^X 拦截）。编译/打包自定义插件时**直接调用 `javac`/`jar`/`javap` 即可**；严禁按绝对路径直接 exec `\$JAVA_HOME/bin/javac`（会触发 W^X Permission denied），也严禁向 PRoot 下载几百 MB 的外部 JDK 压缩包！若使用 `container=proot`，服务器根目录已直接挂载在 `/mnt/servers`，切勿反复 `find /data/user/0/...` 翻找内部 rootfs。")
-        appendLine("- Java 安装与切换闭环：调用 `install_java(vendor=Termux/Fcl/Proot)` 成功后，App 已自动把默认 Java 切换为新装运行时（Paper 26.x 需 Java 25，推荐 `install_java(vendor=Termux, version=25)`）；如需切换已装的 Java，直接调用 `select_java` 工具即可，**严禁为了切换 Java 去点十几次 EnvManager 界面**。随后直接 `start_server` + `wait_for_server`（崩溃时会自动快速失败并返回尾部日志，严禁 `sleep` 干等）。")
+        appendLine("- Java 安装与切换闭环：调用 `install_java(vendor=Termux/Fcl/Proot)` 成功后，App 已自动把默认 Java 切换为新装运行时（Paper 26.x 需 Java 25，推荐 `install_java(vendor=Termux, version=25)`）；如需切换已装的 Java，直接调用 `select_java` 工具即可，**严禁为了切换 Java 去点十几次 EnvManager 界面**。启停与重启优先直接传 `wait=true`（`start_server(wait=true)` / `stop_server(wait=true)` / `restart_server(wait=true)` 会一步等到就绪或完全停止并附带启动日志与报错高亮摘要，崩溃会自动快速失败，无需再多调一轮 `wait_for_server`，严禁 `sleep` 干等）。")
         appendLine("- 崩溃快速止损：启动失败时第一时间调用 `get_crash_insight`（区分下载镜像自动回退日志与真正的 `[crash]` 根因）；若 FCL Java 触发 `exit=134 / SIGABRT / Pointer tag`，直接 `install_java(vendor=Proot, version=21, distro=Jammy)`（或切 Termux）后直接 `start_server`，切勿手工拆装 Fabric/Forge 启动器。")
         appendLine("- 尊重用户中止，严禁原样重跑：若某工具调用被用户手动中止（`Cancelled`），说明该命令太慢或思路不对，严禁再次原样提交同一慢速命令；必须立刻改用更快的 App 原生工具（如 `install_mod` / `install_plugin`）或先向用户说明新方案。")
         appendLine("- 禁止 Shell 串行下载模组 & 严禁装纯客户端模组：独立 MC 服务端绝不安装纯客户端渲染/光影/HUD 模组（如 `sodium`、`iris`、`immediatelyfast`、`ebe`/`enhancedblockentities`、`entityculling`、`moreculling`、`betterf3`、`armor_hud`、`zoomify`、`appleskin`、`dynamic-fps`、`continuity`、`modmenu`、`chat_heads`、`shulkerboxtooltip`、`lambdynamiclights` 等），也严禁在 `run_shell_command` 里用循环 `curl` 批量下载整包模组（极慢且中断易留残缺 jar）。模组安装一律优先调用 `install_mod`（每个 1–3 秒，自动拦截纯客户端模组并校验 JAR 完整性）；对于轻量优化 Fabric 服务端，精选真正的服务端模组即可（如 `fabric-api`、`lithium`、`ferrite-core`、`krypton`、`modernfix`、`c2me-fabric`、`clumps`、`chunky`、`spark`）。")
-        appendLine("- 整合包、资源包与插件开发务实原则：Modrinth 网页为 SPA，勿用 `web_fetch` 抓 `modrinth.com` HTML，优先用 `search_mods`/`install_mod` 或用 `web_fetch` 查 `https://api.modrinth.com/v2/...`（`web_fetch` 支持 `offset` 翻页与 `search` 定位段落且自带短时缓存，长文档无需退回 Shell `curl`+`sed`）。native mksh 无 `jq`/`python`，严禁对压缩 JSON 盲写脆弱 `grep` 管道提取下载链接——需要解析复杂 JSON 时请用极简 Java 单文件或直接读取 `web_fetch` 返回的 JSON。制作资源包/天空盒（如 Nuit / FabricSkyBoxes / OptiFine）时，必须严格按已读到的规范核对资源路径（例如 Nuit 原生 `\"texture\": \"nuit:sky/x.png\"` 对应 `assets/nuit/sky/x.png`，不含 `textures/`，除非显式写 `nuit:textures/sky/x.png`），打包前逐一核验 JSON 引用与 ZIP 内部路径完全一致。自制 Paper/Purpur/Folia 插件时，使用 `container=native` 的 `javac`/`jar` 并务必把 `libraries/` 全部 jar 纳入 classpath（`CP=\$(find libraries -name '*.jar' | tr '\\n' ':') && javac -cp \"\$CP\" ...`；勿只传单个 `paper-api-*.jar`，否则缺少 Kyori/Adventure 传递依赖；也勿对 Paper 26.x 硬加 `--release 21`，默认对齐当前运行 JDK 即可）快速产出可运行首版并实测加载。")
+        appendLine("- 整合包、插件服与资源包务实原则：若下方环境快照已明确列出可用 Java 与服务器列表，无需重复调用 `list_servers` / `get_server_status` / `get_runtime_info`。Paper 1.21+ 已内置 `spark`，切勿再通过 Modrinth/GitHub 安装 `spark`。Paper/Purpur/Velocity/BungeeCord 插件查找与安装一律优先调用原生 `search_plugins`（并行查 Modrinth 与 Hangar，已知热门插件 slug 如 `essentialsx` / `essentialsx-spawn` / `luckperms` / `vaultunlocked` / `viaversion` / `pvpmanager` 可直接并行 `install_plugin` 无需先搜）+ `install_plugin(slug=...)` / `install_plugin(hangar=\"owner/slug\")` / `install_plugin(github_repo=\"owner/repo\", asset_pattern=...)`，**严禁用 `web_fetch` 抓取 GitHub/Hangar API JSON 反复搜索或枚举猜测版本号**；若某插件仅发布 `.zip` 整合包或暂未适配当前版本，立即换用成熟替代插件。新建服务器后**无需先调用 `get_server_properties` 查空文件，更无需先空启再停服**，应一次规划并装齐全套插件、直接 `set_server_properties` 预写入配置，再一次性 `start_server(wait=true)` 首启验证（严禁“启→停→启→重启”反复折腾）。Modrinth 网页为 SPA，勿用 `web_fetch` 抓 `modrinth.com` HTML；使用 `web_fetch` 读 API JSON 时默认 `raw=false` 即可自动裁剪冗余头像/链接模板（大幅省 Token），且若 `search` 在缓存文档中未命中，严禁继续枚举猜测关键词。native mksh 无 `jq`/`python`，严禁对压缩 JSON 盲写脆弱 `grep` 管道提取下载链接——需要解析复杂 JSON 时请用极简 Java 单文件或直接读取 `web_fetch` 返回的 JSON。制作资源包/天空盒（如 Nuit / FabricSkyBoxes / OptiFine）时，必须严格按已读到的规范核对资源路径（例如 Nuit 原生 `\"texture\": \"nuit:sky/x.png\"` 对应 `assets/nuit/sky/x.png`，不含 `textures/`，除非显式写 `nuit:textures/sky/x.png`），打包前逐一核验 JSON 引用与 ZIP 内部路径完全一致。自制 Paper/Purpur/Folia 插件时，使用 `container=native` 的 `javac`/`jar` 并务必把 `libraries/` 全部 jar 纳入 classpath（`CP=\$(find libraries -name '*.jar' | tr '\\n' ':') && javac -cp \"\$CP\" ...`；勿只传单个 `paper-api-*.jar`，否则缺少 Kyori/Adventure 传递依赖；也勿对 Paper 26.x 硬加 `--release 21`，默认对齐当前运行 JDK 即可）快速产出可运行首版并实测加载。")
         appendLine("- 附件本地路径与服务端边界：用户上传的图片或文件已在消息中附带 `localPath=...`，直接引用即可，严禁全盘 `find` 搜索。Minexa 是**服务端**管理器（不负责管理玩家电脑/手机上的 MC 客户端启动器），遇到客户端模组/加载器问题时直接明确区分服务端与客户端，切勿用 `ui_navigate` 切到下载页去「看一眼」。")
-        appendLine("- 批量执行与两败止损：多项轻量查询合并为 1 条 Shell 脚本；修改已有代码或配置文件的少量行时，优先直接调用 `edit_file` 做局部精确替换（避免整文件 `write_file` 或在 mksh 里写 `sed -i` 踩引号坑）；需连续发送多条 MC 控制台命令（如测试/校验/清理）时，直接用 `send_command(commands=[...], wait_ms=1000)` 一次批量发送并直接读取返回的新增控制台回显，严禁拆成十几轮单条 `send_command` 再配 shell `sleep && tail`。同一思路失败 2 次立即换方案，严禁无效空转；工具组按需加载，避免膨胀上下文。")
+        appendLine("- 批量执行、收尾纪律与两败止损：阅读插件配置文件（如 `plugins/*/config.yml`）时直接用 `read_file`（长文件可传 `start_line`/`end_line` 分段读取，切勿对同一文件无参重复整读，也**严禁用 `run_shell_command` 分 3–4 轮猜词 `grep`/`head`/`tail` 碎步翻文件**）；多项轻量查询合并为 1 条 Shell 脚本；修改已有代码或配置文件的少量行时，优先直接调用 `edit_file` 做局部精确替换（存在多处相同行时直接传 `replace_all=true` 或带足上下文避免失败返工，避免整文件 `write_file` 或在 mksh 里写 `sed -i` 踩引号坑）；需连续发送多条 MC 控制台命令（如权限/测试/清理）时，直接用 `send_command(commands=[...], wait_ms=1000)` 一次批量发送，所有命令均已送入服务端控制台，切勿因异步插件（如 LuckPerms）日志延迟而重复补发同一批命令。**核心目标达成即收尾**：开服就绪、核心插件无报错启用且关键配置生效后立刻向用户清晰汇报，严禁自行加戏折腾可选 `gamerule`、出生点或传送点（注意 Paper 1.21.11+ 的 `gamerule` 已改为下划线蛇形命名如 `keep_inventory`/`immediate_respawn`，控制台也无法执行 `essentials:setspawn`/`setwarp` 等仅限玩家命令，切勿盲猜命令或把出生点设到未经核实的高空坐标）。同一思路失败 2 次立即换方案或跳过，严禁无效空转；工具组按需加载，避免膨胀上下文。")
         appendLine()
         appendLine("【当前操作模式与能力配置】")
         when (settings.operationMode) {
@@ -159,19 +159,29 @@ internal object ContextCompactor {
     /**
      * 对单次工具输出做智能截断（保留头尾关键上下文，防止 2000 行日志撑爆模型窗口）。
      */
-    fun truncateToolResult(raw: String, limit: Int = MAX_SINGLE_TOOL_OUTPUT_CHARS): String {
+    fun truncateToolResult(
+        raw: String,
+        limit: Int = MAX_SINGLE_TOOL_OUTPUT_CHARS,
+        isHistoryCompaction: Boolean = false
+    ): String {
         if (raw.length <= limit) return raw
         val head = (limit * 0.45).toInt()
         val tail = (limit * 0.45).toInt()
         val omitted = raw.length - head - tail
-        return raw.take(head) + "\n\n... [已自动省略中间 $omitted 字符以节省上下文] ...\n\n" + raw.takeLast(tail)
+        val marker = if (isHistoryCompaction) {
+            "... [历史上下文已自动折叠省略 $omitted 字符；工具此前已完整返回，切勿因此重复调用同一工具] ..."
+        } else {
+            "... [已自动省略中间 $omitted 字符以节省上下文] ..."
+        }
+        return raw.take(head) + "\n\n$marker\n\n" + raw.takeLast(tail)
     }
 
     /**
      * 分层历史观察裁剪：
      * - 最新 1 轮工具调用保留完整输出（12,000 字符）；
      * - 非最新轮的 `ui_inspect_screen` 界面树自动折叠为 1 行页面摘要，防止过期 `node_id` 占用大量上下文；
-     * - 较早（距今 ≥ 3 轮）的大段只读输出自动收紧至 1,500 字符头尾摘要。
+     * - 小型配置文件（≤ 3,600 字符）的 `read_file` 在近 6 轮内保持原样，避免模型误以为被截断而重读；
+     * - 较早（距今 ≥ 3 轮）的大段只读输出自动收紧至 1,500 字符头尾摘要，并明确标注为历史折叠。
      */
     fun compactToolResultForHistory(
         tc: AiToolCallRecord,
@@ -179,7 +189,7 @@ internal object ContextCompactor {
         stepsFromEnd: Int
     ): String {
         if (stepsFromEnd <= 0) {
-            return truncateToolResult(rawText, MAX_SINGLE_TOOL_OUTPUT_CHARS)
+            return truncateToolResult(rawText, MAX_SINGLE_TOOL_OUTPUT_CHARS, isHistoryCompaction = false)
         }
         if (tc.toolName == "ui_inspect_screen" && !tc.isError && rawText.length > 260) {
             val firstLine = rawText.lineSequence()
@@ -189,11 +199,42 @@ internal object ContextCompactor {
                 .take(80)
             return "[历史界面语义树已自动折叠以节省上下文：$firstLine · 原 ${rawText.length} 字符，node_id 已过期，请以最新页面状态为准]"
         }
+        if (tc.toolName == ToolRouter.TOOL_WEB_FETCH &&
+            (ToolLoopGuard.isWebFetchSearchMiss(rawText) || rawText.contains("防死循环熔断")) &&
+            rawText.length > 220
+        ) {
+            val argsPreview = tc.argumentsSummary.replace('\n', ' ').trim().take(120)
+            return "[历史 web_fetch 未命中/熔断已自动折叠：$argsPreview · 文档中不包含该关键词，请勿重复枚举搜索]"
+        }
+        if ((tc.toolName == "search_plugins" || tc.toolName == "search_mods") &&
+            !tc.isError && rawText.length > 280
+        ) {
+            val argsPreview = tc.argumentsSummary.replace('\n', ' ').trim().take(90)
+            val slugMatches = Regex("\"(?:slug|hangar)\":\"([^\"]+)\"")
+                .findAll(rawText)
+                .map { it.groupValues[1] }
+                .distinct()
+                .take(5)
+                .toList()
+            val hits = if (slugMatches.isNotEmpty()) "候选=${slugMatches.joinToString(",")}" else "原 ${rawText.length} 字符"
+            return "[历史 ${tc.toolName} 结果已折叠：$argsPreview · $hits]"
+        }
+        if (tc.toolName == "get_runtime_info" && !tc.isError && rawText.length > 280) {
+            val firstLine = rawText.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                .orEmpty()
+                .take(180)
+            return "[历史运行环境概览已折叠：$firstLine]"
+        }
+        if (tc.toolName == "read_file" && !tc.isError && rawText.length <= 3_600 && stepsFromEnd < 6) {
+            return rawText
+        }
         val limit = when {
             stepsFromEnd >= 3 -> OLD_HISTORY_TOOL_OUTPUT_CHARS
             else -> MID_HISTORY_TOOL_OUTPUT_CHARS
         }
-        return truncateToolResult(rawText, limit)
+        return truncateToolResult(rawText, limit, isHistoryCompaction = true)
     }
 
     /**

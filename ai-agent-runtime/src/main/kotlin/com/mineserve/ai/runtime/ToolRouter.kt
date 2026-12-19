@@ -52,9 +52,9 @@ internal object ToolRouter {
         ),
         AiToolDefinition(
             name = TOOL_WEB_FETCH,
-            description = "抓取指定公开网页（http/https）并经 Readability 算法提炼结构化 Markdown 正文（保留标题、代码块与表格），支持 SPA 回退；长文档支持 focus_query（BM25+MMR 提炼相关段落）、search（关键词上下文定位）或 offset 翻页。",
+            description = "抓取指定公开网页（http/https）并经 Readability 算法提炼结构化 Markdown 正文（保留标题、代码块与表格），支持 SPA 回退；API JSON 在 raw=false 时自动裁剪头像/模板链接等冗余字段以省 Token。长文档支持 focus_query（BM25+MMR）、search（关键词定位）或 offset 翻页。注意：若缓存文档中 search 未命中，严禁反复枚举猜测关键词；找 MC 插件请优先用 search_plugins/install_plugin。",
             categoryId = "web",
-            inputSchemaJson = """{"type":"object","properties":{"url":{"type":"string","description":"目标公开网页 URL"},"max_chars":{"type":"integer","description":"最多返回字符数（500-20000，默认 8000）"},"focus_query":{"type":"string","description":"可选主题/问题：自动用 BM25+MMR 算法抽取文档中最相关的多个高密度段落"},"search":{"type":"string","description":"可选精确关键词（不区分大小写），在长文档中定位多处上下文片段"},"offset":{"type":"integer","description":"可选起始字符偏移量（默认 0），用于长文档翻页阅读"},"raw":{"type":"boolean","description":"是否原样返回未清洗文本（适合 API JSON，默认 false）"},"use_reader_fallback":{"type":"boolean","description":"遇到前端 SPA 空壳或 403 时是否允许回退 Reader 提炼（默认跟随设置）"}},"required":["url"]}"""
+            inputSchemaJson = """{"type":"object","properties":{"url":{"type":"string","description":"目标公开网页 URL"},"max_chars":{"type":"integer","description":"最多返回字符数（500-20000，默认 8000）"},"focus_query":{"type":"string","description":"可选主题/问题：自动用 BM25+MMR 算法抽取文档中最相关的多个高密度段落"},"search":{"type":"string","description":"可选精确关键词（不区分大小写），在长文档中定位多处上下文片段（未命中时切勿继续枚举猜测）"},"offset":{"type":"integer","description":"可选起始字符偏移量（默认 0），用于长文档翻页阅读"},"raw":{"type":"boolean","description":"是否原样返回未清洗文本（默认 false；抓取 GitHub/Hangar API JSON 时建议保持 false 自动精简噪音字段）"},"use_reader_fallback":{"type":"boolean","description":"遇到前端 SPA 空壳或 403 时是否允许回退 Reader 提炼（默认跟随设置）"}},"required":["url"]}"""
         )
     )
 
@@ -298,6 +298,7 @@ internal object ToolRouter {
         "search_files" to "搜索文件内容",
         "file_hash" to "计算文件校验摘要",
         "list_plugins" to "列出已装插件",
+        "search_plugins" to "搜索服务端插件",
         "install_plugin" to "下载安装插件",
         "toggle_plugin" to "启停插件",
         "delete_plugin" to "删除插件",

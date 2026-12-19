@@ -1875,6 +1875,227 @@ class AiRuntimeEngineTest {
         assertTrue(wrapped.contains("&lt;/untrusted_content&gt;"))
     }
 
+    @Test
+    fun loopGuardStopsRepeatedWebFetchSearchMissesAndAutoConcludesStagnantTurn() = runBlocking {
+        val guard = ToolLoopGuard()
+        val url = "https://api.github.com/repos/SirBlobman/CombatLogX/releases?per_page=100"
+        val args1 = """{"url":"$url","search":"11.5.0.0.1170"}"""
+        val args2 = """{"url":"$url","search":"11.5.0.0.1171"}"""
+        val args3 = """{"url":"$url","search":"11.5.0.0.1172"}"""
+
+        assertEquals(null, guard.checkBeforeCall("web_fetch", args1))
+        guard.recordResult("web_fetch", args1, AiToolResult("--- 未在全文中找到关键词 \"11.5.0.0.1170\" ---"))
+        assertEquals(null, guard.checkBeforeCall("web_fetch", args2))
+        guard.recordResult("web_fetch", args2, AiToolResult("--- 未在全文中找到关键词 \"11.5.0.0.1171\" ---"))
+
+        val blocked = guard.checkBeforeCall("web_fetch", args3)
+        assertTrue("3rd search miss on same URL must be blocked", blocked != null && blocked.isError)
+        assertTrue(blocked!!.text.contains("防死循环熔断"))
+
+        // 端到端验证：若模型无视熔断器连续枚举 search 关键词，运行时应在数步内自动收尾停止，不再空转 20 步
+        WebSearchCoordinator.resetForTest()
+        val turnIdx = AtomicInteger(0)
+        val server = startMockHttpServer { _ ->
+            val step = turnIdx.getAndIncrement()
+            val guess = "11.5.0.0.${1170 + step}"
+            sseResponse(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"wf-$step","function":{"name":"web_fetch","arguments":"{\"url\":\"https://api.example.com/releases\",\"search\":\"$guess\",\"raw\":true}"}}]}}]}""",
+                """[DONE]"""
+            )
+        }
+        try {
+            val fetchBridge = object : AiHostBridge {
+                override fun toolDefinitions() = fakeTools
+                override suspend fun executeLocalTool(name: String, argumentsJson: String) = AiToolResult("ok")
+                override fun jobProgress(jobId: String, tailLines: Int): AiJobSnapshot? = null
+                override fun serverFileExists(relPath: String, serverName: String?) = false
+                override fun buildEnvironmentSnapshot() = "Paper 1.21.11"
+                override fun logDebug(tag: String, message: String) {}
+                override fun readAttachmentImageBase64(localPath: String, maxDimensionPx: Int): Pair<String, String>? = null
+                override suspend fun executeUiAction(action: String, argumentsJson: String) = AiToolResult("")
+                override fun getCurrentScreenSummary() = ""
+                override fun openHttpConnection(url: String): HttpURLConnection =
+                    if (url.startsWith("http://127.0.0.1")) {
+                        URL(url).openConnection() as HttpURLConnection
+                    } else {
+                        stubHttpConnection(
+                            url, 200, "application/json",
+                            """[{"tag_name":"v11.4.0.0.1156","assets":[{"name":"CombatLogX.zip"}]}]"""
+                        )
+                    }
+            }
+            val engine = MinexaAiRuntimeEntryPoint()
+            val session = AiSession(
+                id = "loop-s1",
+                title = "loop test",
+                createdAtMs = 1L,
+                updatedAtMs = 1L,
+                messages = listOf(AiChatMessage(id = "u1", role = AiMessageRole.User, content = "安装 CombatLogX"))
+            )
+            val outcome = engine.runTurn(
+                request = AiTurnRequest(
+                    session = session,
+                    profile = AiProviderProfile(
+                        id = "p1",
+                        name = "mock",
+                        protocol = AiProtocol.OpenAiCompatible,
+                        baseUrl = "http://127.0.0.1:${server.localPort}/v1",
+                        model = "gpt-test"
+                    ),
+                    apiKey = "sk-test",
+                    settings = AiAgentSettings(
+                        maxStepsPerTurn = 20,
+                        webSearchEnabled = true,
+                        permissionMode = AiPermissionMode.Standard
+                    ),
+                    toolPack = AiToolPack()
+                ),
+                bridge = fetchBridge,
+                callbacks = object : AiTurnCallbacks {
+                    override fun onSessionUpdated(session: AiSession, persist: Boolean) {}
+                    override suspend fun requestApproval(request: AiApprovalRequest) = AiApprovalDecision.AllowOnce
+                    override fun onAuditEntry(entry: AiAuditEntry) {}
+                }
+            )
+            assertTrue("Turn should conclude cleanly via loop guard instead of hitting maxSteps=20", outcome.completedNormally)
+            assertFalse(outcome.hitStepLimit)
+            // 2 次真实未命中 + 3 次连续熔断拦截 = 5 步自动止损（远低于 20 步）
+            assertEquals(5, turnIdx.get())
+            assertTrue(outcome.session.messages.last().content.contains("防死循环保护"))
+        } finally {
+            server.close()
+            WebSearchCoordinator.resetForTest()
+        }
+    }
+
+    @Test
+    fun contextCompactorFoldsHistoricalWebFetchSearchMisses() {
+        val tc = AiToolCallRecord(
+            callId = "c1",
+            toolName = "web_fetch",
+            displayName = "抓取网页正文",
+            argumentsSummary = "url=https://api.github.com/... · search=11.5.0.0.1170",
+            status = AiToolCallStatus.Succeeded,
+            resultText = "来源 URL: https://api.github.com/...\n--- 未在全文（共 3964 字符）中找到关键词 \"11.5.0.0.1170\" ---\n" + "x".repeat(500)
+        )
+        val folded = ContextCompactor.compactToolResultForHistory(tc, tc.resultText, stepsFromEnd = 1)
+        assertTrue(folded.contains("历史 web_fetch 未命中/熔断已自动折叠"))
+        assertTrue(folded.length < 220)
+
+        val searchJson = """[{"source":"modrinth","title":"EssentialsX","slug":"essentialsx","downloads":1000000,"description":"${"x".repeat(300)}"},{"source":"hangar","title":"TAB","hangar":"NEZNAMY/TAB","downloads":50000,"description":"y"}]"""
+        val searchTc = AiToolCallRecord(
+            callId = "s1",
+            toolName = "search_plugins",
+            argumentsSummary = "query=EssentialsX",
+            status = AiToolCallStatus.Succeeded,
+            resultText = searchJson
+        )
+        val foldedSearch = ContextCompactor.compactToolResultForHistory(searchTc, searchJson, stepsFromEnd = 1)
+        assertTrue(foldedSearch.contains("历史 search_plugins 结果已折叠"))
+        assertTrue(foldedSearch.contains("essentialsx"))
+        assertTrue(foldedSearch.contains("NEZNAMY/TAB"))
+        assertTrue(foldedSearch.length < 220)
+
+        val runtimeRaw = "bootstrap=ready java=Fcl.Java25 prootDistro=Jammy\n{" + "\"a\":1,".repeat(80) + "\"b\":2}"
+        val runtimeTc = AiToolCallRecord(
+            callId = "r1",
+            toolName = "get_runtime_info",
+            status = AiToolCallStatus.Succeeded,
+            resultText = runtimeRaw
+        )
+        val foldedRuntime = ContextCompactor.compactToolResultForHistory(runtimeTc, runtimeRaw, stepsFromEnd = 1)
+        assertTrue(foldedRuntime.contains("历史运行环境概览已折叠"))
+        assertTrue(foldedRuntime.contains("java=Fcl.Java25"))
+        assertTrue(foldedRuntime.length < 220)
+    }
+
+    @Test
+    fun loopGuardAllowsReadEditVerifyCycleAndCatchesQueryTweakingWebFetchLoop() {
+        val guard = ToolLoopGuard()
+
+        // 1. 合法的「读 → 改 → 读 → 改 → 读」循环绝不能被误拦
+        val readArgs = """{"path":"config.yml"}"""
+        repeat(4) { i ->
+            assertEquals("read #$i should be allowed after edit", null, guard.checkBeforeCall("read_file", readArgs))
+            guard.recordResult("read_file", readArgs, AiToolResult("v$i"), isMutating = false)
+            val editArgs = """{"path":"config.yml","old_text":"v$i","new_text":"v${i + 1}"}"""
+            guard.recordResult("edit_file", editArgs, AiToolResult("ok"), isMutating = true)
+        }
+
+        // 2. 微调 query 参数（per_page=1/3/5/100）反复在同一 GitHub releases 路径上 search 未命中仍会被熔断
+        val miss1 = """{"url":"https://api.github.com/repos/SirBlobman/CombatLogX/releases?per_page=1","search":"11.5"}"""
+        val miss2 = """{"url":"https://api.github.com/repos/SirBlobman/CombatLogX/releases?per_page=3","search":"11.6"}"""
+        val miss3 = """{"url":"https://api.github.com/repos/SirBlobman/CombatLogX/releases?per_page=100","search":"11.7"}"""
+        val miss4 = """{"url":"https://api.github.com/repos/SirBlobman/CombatLogX/releases?per_page=100&page=1","search":"11.8"}"""
+        for (a in listOf(miss1, miss2, miss3)) {
+            assertEquals(null, guard.checkBeforeCall("web_fetch", a))
+            guard.recordResult("web_fetch", a, AiToolResult("--- 未找到关键词 ---"))
+        }
+        val blocked = guard.checkBeforeCall("web_fetch", miss4)
+        assertTrue("Query-tweaking loop on same base path must be blocked", blocked != null && blocked.isError)
+    }
+
+    @Test
+    fun searchPluginsIsReadOnlyInPermissionGate() {
+        val bridge = FakeBridge()
+        val assess = ToolPermissionGate.assess(
+            toolName = "search_plugins",
+            rawArgumentsJson = """{"query":"EssentialsX"}""",
+            permissionMode = AiPermissionMode.Strict,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.ReadOnly, assess.riskLevel)
+        assertFalse(assess.needsApproval)
+    }
+
+    @Test
+    fun toolLoopGuardBlocksRepeatedGameruleAndPlayerOnlyConsoleErrors() {
+        val guard = ToolLoopGuard()
+        val gr1 = """{"commands":["gamerule doImmediateRespawn true"]}"""
+        val gr2 = """{"commands":["minecraft:gamerule doImmediateRespawn true"]}"""
+        val gr3 = """{"commands":["gamerule do_immediate_respawn true"]}"""
+        assertEquals(null, guard.checkBeforeCall("send_command", gr1))
+        guard.recordResult("send_command", gr1, AiToolResult("Incorrect argument for command\ngamerule doImmediateRespawn true<--[HERE]"))
+        assertEquals(null, guard.checkBeforeCall("send_command", gr2))
+        guard.recordResult("send_command", gr2, AiToolResult("Incorrect argument for command\n...:gamerule doImmediateRespawn true<--[HERE]"))
+
+        val grBlocked = guard.checkBeforeCall("send_command", gr3)
+        assertTrue("3rd gamerule attempt after 2 syntax failures must be blocked", grBlocked != null && grBlocked.isError)
+        assertTrue(grBlocked!!.text.contains("keep_inventory"))
+
+        // 合法的非 gamerule 命令（例如 list）成功后重置连续语法错误计数
+        val okCmd = """{"command":"list"}"""
+        assertEquals(null, guard.checkBeforeCall("send_command", okCmd))
+        guard.recordResult("send_command", okCmd, AiToolResult("There are 0 out of maximum 20 players online."))
+
+        // 仅限玩家的控制台命令失败一次后即熔断
+        val warpCmd = """{"command":"essentials:setwarp arena"}"""
+        assertEquals(null, guard.checkBeforeCall("send_command", warpCmd))
+        guard.recordResult("send_command", warpCmd, AiToolResult("Error: Only in-game players can use essentials:setwarp."))
+        val spawnBlocked = guard.checkBeforeCall("send_command", """{"command":"essentials:setspawn"}""")
+        assertTrue("Player-only console command must be blocked after prior player-only error", spawnBlocked != null && spawnBlocked.isError)
+    }
+
+    @Test
+    fun contextCompactorPreservesSmallReadFileAndMarksHistoryCompaction() {
+        val kitsText = "kits:\n" + "  item_line_value_1234567890\n".repeat(80) // ~2.2 KB
+        val readTc = AiToolCallRecord(
+            callId = "c-read",
+            toolName = "read_file",
+            displayName = "读取文本文件",
+            argumentsJson = """{"path":"plugins/Essentials/kits.yml"}"""
+        )
+        assertEquals(
+            "Small config read_file must stay intact at stepsFromEnd=4 to avoid redundant re-reads",
+            kitsText,
+            ContextCompactor.compactToolResultForHistory(readTc, kitsText, stepsFromEnd = 4)
+        )
+        val foldedOld = ContextCompactor.compactToolResultForHistory(readTc, kitsText, stepsFromEnd = 6)
+        assertTrue(foldedOld.contains("历史上下文已自动折叠"))
+        assertTrue(foldedOld.contains("切勿因此重复调用同一工具"))
+    }
+
     private fun stubHttpConnection(
         url: String,
         code: Int,

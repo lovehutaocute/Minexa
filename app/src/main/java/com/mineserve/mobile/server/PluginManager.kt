@@ -106,6 +106,103 @@ class PluginManager(
             }
             return false
         }
+        /**
+         * 校验下载后的插件归档是否为有效 JAR/ZIP，并拦截明显是「多文件整合 ZIP 包」而非可直接加载插件 JAR 的归档
+         *（例如 GitHub Release 仅发布含多个嵌套 .jar 的压缩包如 CombatLogX-xxx.zip）。
+         */
+        internal fun validatePluginArchive(file: File, displayName: String = file.name) {
+            var entryCount = 0
+            var hasPluginDescriptor = false
+            var hasClassFiles = false
+            val nestedJars = mutableListOf<String>()
+            val validArchive = runCatching {
+                JarFile(file).use { jar ->
+                    val entries = jar.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        entryCount++
+                        val lower = entry.name.lowercase(Locale.ROOT)
+                        if (lower == "plugin.yml" || lower == "paper-plugin.yml" ||
+                            lower == "bungee.yml" || lower == "velocity-plugin.json" ||
+                            lower == "plugin.json" || lower == "nukkit.yml"
+                        ) {
+                            hasPluginDescriptor = true
+                        } else if (lower.endsWith(".class")) {
+                            hasClassFiles = true
+                        } else if (!entry.isDirectory && lower.endsWith(".jar")) {
+                            nestedJars += entry.name.substringAfterLast('/')
+                        }
+                    }
+                    entryCount > 0
+                }
+            }.getOrDefault(false)
+            if (!validArchive) {
+                throw RuntimeException(
+                    "Downloaded plugin archive '$displayName' is corrupted or not a valid JAR/ZIP file (possibly an HTML error page or truncated download)."
+                )
+            }
+            if (!hasPluginDescriptor && !hasClassFiles && nestedJars.isNotEmpty()) {
+                val sample = nestedJars.take(4).joinToString(", ")
+                throw RuntimeException(
+                    "Downloaded file '$displayName' is a ZIP bundle containing nested JAR(s) ($sample), not a runnable plugin JAR. " +
+                        "Please install from a direct .jar link, Modrinth slug, or Hangar owner/slug instead."
+                )
+            }
+        }
+
+        /** 根据服务端核心或指定加载器返回 Modrinth 兼容加载器列表（严格隔离插件加载器与模组加载器，防止混装）。 */
+        internal fun compatibleModrinthLoaders(loader: String): List<String> {
+            val norm = loader.trim().lowercase(Locale.ROOT)
+            return when (norm) {
+                "" -> emptyList()
+                "paper", "purpur" -> listOf("paper", "purpur", "spigot", "bukkit")
+                "spigot", "bukkit" -> listOf("spigot", "bukkit", "paper", "purpur")
+                "velocity" -> listOf("velocity")
+                "bungeecord", "waterfall" -> listOf("bungeecord", "waterfall")
+                else -> listOf(norm)
+            }
+        }
+
+        /** 生成 Modrinth 版本查询降级顺序：有 loader 约束时绝不丢弃 loader（避免给 Paper 错装 Fabric 模组）。 */
+        internal fun buildModrinthVersionQueries(mcVersion: String, loaders: List<String>): List<String> {
+            val cleanMc = mcVersion.trim()
+            val cleanLoaders = loaders.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct()
+            val encMc = if (cleanMc.isNotEmpty()) {
+                java.net.URLEncoder.encode("[\"$cleanMc\"]", "UTF-8")
+            } else ""
+            val encLoaders = if (cleanLoaders.isNotEmpty()) {
+                val arr = cleanLoaders.joinToString(",") { "\"$it\"" }
+                java.net.URLEncoder.encode("[$arr]", "UTF-8")
+            } else ""
+            return when {
+                encLoaders.isNotEmpty() && encMc.isNotEmpty() -> listOf(
+                    "?game_versions=$encMc&loaders=$encLoaders",
+                    "?loaders=$encLoaders"
+                )
+                encLoaders.isNotEmpty() -> listOf("?loaders=$encLoaders")
+                encMc.isNotEmpty() -> listOf("?game_versions=$encMc", "")
+                else -> listOf("")
+            }
+        }
+
+        private val SAFE_REPO_SEGMENT_RE = Regex("^[A-Za-z0-9._-]+$")
+
+        internal fun parseOwnerSlugPair(raw: String, stripPrefixHost: String): Pair<String, String>? {
+            val cleaned = raw.trim()
+                .removePrefix("https://$stripPrefixHost/")
+                .removePrefix("http://$stripPrefixHost/")
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim('/')
+            val parts = cleaned.split('/').filter { it.isNotEmpty() }
+            if (parts.size < 2) return null
+            val owner = parts[0]
+            val repo = parts[1].removeSuffix(".git")
+            if (owner == "." || owner == ".." || repo == "." || repo == "..") return null
+            if (!SAFE_REPO_SEGMENT_RE.matches(owner) || !SAFE_REPO_SEGMENT_RE.matches(repo)) return null
+            return owner to repo
+        }
+
         private const val UPDATE_CHECK_COOLDOWN_MS = 5 * 60 * 1000L  // 更新检测冷却 5 分钟
     }
 
@@ -237,22 +334,31 @@ class PluginManager(
     ): File = withContext(Dispatchers.IO) {
         val pluginsDir = pluginsDirOf(dirName).apply { mkdirs() }
         val target = File(pluginsDir, ensureJarExtension(sanitizeFileName(targetFileName, "plugin.jar")))
-
-        // 备份旧文件（若存在），下载失败时回滚
+        val tmp = File(pluginsDir, "${target.name}.tmp")
         val backup: File? = if (target.exists()) File(pluginsDir, "${target.name}.bak") else null
-        if (backup != null) target.renameTo(backup)
+        if (tmp.exists()) tmp.delete()
         // 清缓存（旧文件解析结果失效）
         metaCache.remove(target.absolutePath)
 
         try {
-            downloadTo(url, target, onProgress)
-            if (!target.exists() || target.length() < 1024) {
-                throw RuntimeException(context.getString(R.string.s128, target.length()))
+            downloadTo(url, tmp, onProgress)
+            if (!tmp.exists() || tmp.length() < 1024) {
+                throw RuntimeException(context.getString(R.string.s128, tmp.length()))
+            }
+            validatePluginArchive(tmp, target.name)
+            if (backup != null) {
+                if (backup.exists()) backup.delete()
+                target.renameTo(backup)
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
             }
             backup?.takeIf { it.exists() }?.delete()
             target
         } catch (e: Exception) {
-            if (backup?.exists() == true) backup.renameTo(target)
+            if (tmp.exists()) tmp.delete()
+            if (backup?.exists() == true && !target.exists()) backup.renameTo(target)
             throw e
         }
     }
@@ -569,9 +675,9 @@ class PluginManager(
      * 唯一能代理 `api.github.com` 的镜像（ghfast.top / gh-proxy.com / ghproxy.net 对 api 请求均 403）。
      */
     private fun fetchGithubApiBody(path: String): String {
-        val candidates = listOf(
-            "https://api.github.com/$path",
-            "https://cdn.gh-proxy.com/https://api.github.com/$path"
+        val candidates = com.mineserve.mobile.data.MirrorUrlResolver.githubApiUrls(
+            apiUrl = "https://api.github.com/$path",
+            includeStaticProxiesAsLastResort = false
         )
         var last: Exception? = null
         for (api in candidates) {
@@ -611,44 +717,75 @@ class PluginManager(
         return tag to releaseUrl
     }
 
+    data class GithubAssetResolution(
+        val tagName: String,
+        val downloadUrl: String?,
+        val fileName: String?,
+        val availableAssets: List<String>
+    )
+
+    @Serializable
+    private data class GithubReleasePayload(
+        val tag_name: String = "",
+        val assets: List<GithubReleaseAsset> = emptyList()
+    )
+
+    @Serializable
+    private data class GithubReleaseAsset(
+        val name: String = "",
+        val browser_download_url: String = ""
+    )
+
+    internal fun parseGithubReleaseAssets(body: String, pattern: String = ""): GithubAssetResolution {
+        val payload = modrinthJson.decodeFromString<GithubReleasePayload>(body)
+        val cleanPattern = pattern.trim().lowercase(Locale.ROOT)
+        val validAssets = payload.assets.filter { it.name.isNotBlank() && it.browser_download_url.isNotBlank() }
+        val jarAssets = validAssets.filter { a ->
+            val lower = a.name.lowercase(Locale.ROOT)
+            lower.endsWith(".jar") &&
+                !lower.contains("-sources") &&
+                !lower.contains("-dev") &&
+                !lower.contains("-javadoc") &&
+                !lower.contains("-api")
+        }
+        val matched = if (cleanPattern.isNotEmpty()) {
+            jarAssets.firstOrNull { it.name.lowercase(Locale.ROOT).contains(cleanPattern) }
+                ?: validAssets.firstOrNull {
+                    val lower = it.name.lowercase(Locale.ROOT)
+                    lower.endsWith(".jar") && lower.contains(cleanPattern)
+                }
+        } else {
+            jarAssets.minByOrNull { it.name.length }
+        }
+        return GithubAssetResolution(
+            tagName = payload.tag_name,
+            downloadUrl = matched?.browser_download_url,
+            fileName = matched?.name,
+            availableAssets = validAssets.map { it.name }
+        )
+    }
+
+    /**
+     * 解析 GitHub 最新 release 的 .jar 附件（结构化 JSON 解析，同时返回全部可用附件名以便排障）。
+     */
+    fun resolveLatestGithubReleaseJar(repo: String, pattern: String = ""): GithubAssetResolution {
+        val (owner, name) = parseOwnerSlugPair(repo, "github.com")
+            ?: throw IllegalArgumentException("Invalid github_repo '$repo': expected 'owner/repo'.")
+        val body = fetchGithubApiBody("repos/$owner/$name/releases/latest")
+        return parseGithubReleaseAssets(body, pattern)
+    }
+
     /**
      * 解析 GitHub 最新 release 中匹配指定名称模式的 .jar asset 下载直链。
      * 用于 asset 文件名带版本号的仓库（如 ViaVersion-4.x.x.jar，无固定 latest/download 文件名）。
-     * 逐 asset 对象解析（name 在 browser_download_url 之前，按段配对），排除 -sources/-dev/-javadoc 包。
      * @param repo GitHub 仓库全名（owner/repo）
      * @param pattern asset 文件名包含的模式（如 "ViaVersion"）
      * @return 匹配的 browser_download_url；解析失败返回 null
      */
     fun resolveLatestAsset(repo: String, pattern: String): String? {
-        return try {
-            val body = fetchGithubApiBody("repos/$repo/releases/latest")
-            // 提取 assets 数组内容（简单正则解析，避免引入完整 JSON 库）
-            val assetsBody = Regex("\"assets\"\\s*:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
-                .find(body)?.groupValues?.get(1) ?: return null
-            val nameRegex = Regex("\"name\"\\s*:\\s*\"([^\"]+)\"")
-            val urlRegex = Regex("\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"")
-            val names = nameRegex.findAll(assetsBody)
-                .map { it.range.first to it.groupValues[1] }.toList()
-            // GitHub API 每个 asset 对象内 name 位于 browser_download_url 之前：
-            // 以 name 位置为界切段，段内取 browser_download_url 保证配对正确
-            names.forEachIndexed { i, (pos, name) ->
-                val segEnd = if (i + 1 < names.size) names[i + 1].first else assetsBody.length
-                val segment = assetsBody.substring(pos, segEnd)
-                val assetUrl = urlRegex.find(segment)?.groupValues?.get(1) ?: return@forEachIndexed
-                val lower = name.lowercase()
-                if (lower.contains(pattern.lowercase()) &&
-                    lower.endsWith(".jar") &&
-                    !lower.contains("-sources") &&
-                    !lower.contains("-dev") &&
-                    !lower.contains("-javadoc")
-                ) {
-                    return assetUrl
-                }
-            }
-            null
-        } catch (e: Exception) {
-            null
-        }
+        return runCatching {
+            resolveLatestGithubReleaseJar(repo, pattern).downloadUrl
+        }.getOrNull()
     }
 
     private fun ensureJarExtension(name: String): String {
@@ -1034,31 +1171,174 @@ class PluginManager(
         }
     }
 
-    /** 解析 Modrinth 模组在指定 MC 版本+加载器下的最新 release 下载直链 */
+    /** 解析 Modrinth 模组/插件在指定 MC 版本+加载器下的最新 release 下载直链（严格保留加载器兼容约束） */
     fun resolveModrinthDownload(slug: String, mcVersion: String, loader: String): String? {
         return try {
-            val gameVersions = java.net.URLEncoder.encode("[\"$mcVersion\"]", "UTF-8")
-            val loaders = java.net.URLEncoder.encode("[\"$loader\"]", "UTF-8")
-            // 降级策略：精确(mcVersion+loader) → 仅 mcVersion → 仅 loader → 项目最新 release
-            // 解决部分插件仅标注 paper 未标注 bukkit 等导致精确查询为空的问题
-            val queries = listOf(
-                "?game_versions=$gameVersions&loaders=$loaders",
-                "?game_versions=$gameVersions",
-                "?loaders=$loaders",
-                ""
-            )
+            val encodedSlug = java.net.URLEncoder.encode(slug.trim(), "UTF-8")
+            val compatibleLoaders = compatibleModrinthLoaders(loader)
+            val queries = buildModrinthVersionQueries(mcVersion, compatibleLoaders)
             for (query in queries) {
-                val body = fetchModrinthText("https://api.modrinth.com/v2/project/$slug/version$query")
+                val body = fetchModrinthText("https://api.modrinth.com/v2/project/$encodedSlug/version$query")
                 val versions = runCatching {
                     modrinthJson.decodeFromString<List<ModrinthVersion>>(body)
                 }.getOrNull()
                 val v = versions?.firstOrNull { it.version_type == "release" }
                     ?: versions?.firstOrNull()
                     ?: continue
-                val url = v.files.firstOrNull { it.primary }?.url ?: v.files.firstOrNull()?.url
+                val url = v.files.firstOrNull { it.primary && it.url.endsWith(".jar", ignoreCase = true) }?.url
+                    ?: v.files.firstOrNull { it.url.endsWith(".jar", ignoreCase = true) }?.url
+                    ?: v.files.firstOrNull { it.primary }?.url
+                    ?: v.files.firstOrNull()?.url
                 if (url != null) return url
             }
             null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // ── Hangar（PaperMC 官方插件平台）搜索与直链解析 ─────────────
+
+    data class HangarHit(
+        val name: String,
+        val owner: String,
+        val slug: String,
+        val description: String,
+        val downloads: Long
+    ) {
+        val fullSlug: String get() = "$owner/$slug"
+    }
+
+    data class HangarDownload(
+        val version: String,
+        val fileName: String,
+        val downloadUrl: String
+    )
+
+    @Serializable
+    private data class HangarSearchResponse(val result: List<HangarProjectItem> = emptyList())
+
+    @Serializable
+    private data class HangarProjectItem(
+        val name: String = "",
+        val namespace: HangarNamespace = HangarNamespace(),
+        val description: String = "",
+        val stats: HangarStats = HangarStats()
+    )
+
+    @Serializable
+    private data class HangarNamespace(val owner: String = "", val slug: String = "")
+
+    @Serializable
+    private data class HangarStats(val downloads: Long = 0)
+
+    @Serializable
+    private data class HangarVersionsResponse(val result: List<HangarVersionItem> = emptyList())
+
+    @Serializable
+    private data class HangarVersionItem(
+        val name: String = "",
+        val channel: HangarChannel = HangarChannel(),
+        val downloads: Map<String, HangarPlatformDownload> = emptyMap(),
+        val platformDependencies: Map<String, List<String>> = emptyMap()
+    )
+
+    @Serializable
+    private data class HangarChannel(val name: String = "")
+
+    @Serializable
+    private data class HangarPlatformDownload(
+        val fileInfo: HangarFileInfo? = null,
+        val externalUrl: String? = null,
+        val downloadUrl: String? = null
+    )
+
+    @Serializable
+    private data class HangarFileInfo(val name: String = "")
+
+    internal fun parseHangarSearch(body: String): List<HangarHit> {
+        val resp = modrinthJson.decodeFromString<HangarSearchResponse>(body)
+        return resp.result.mapNotNull { item ->
+            val owner = item.namespace.owner.trim()
+            val slug = item.namespace.slug.trim()
+            if (owner.isEmpty() || slug.isEmpty()) return@mapNotNull null
+            HangarHit(
+                name = item.name.ifBlank { slug },
+                owner = owner,
+                slug = slug,
+                description = item.description.trim(),
+                downloads = item.stats.downloads
+            )
+        }
+    }
+
+    internal fun parseHangarVersions(
+        body: String,
+        mcVersion: String = "",
+        platform: String = "PAPER"
+    ): HangarDownload? {
+        val resp = modrinthJson.decodeFromString<HangarVersionsResponse>(body)
+        val platKey = platform.trim().uppercase(Locale.ROOT).ifEmpty { "PAPER" }
+        val cleanMc = mcVersion.trim()
+
+        fun extractDownload(v: HangarVersionItem): HangarDownload? {
+            val dl = v.downloads[platKey] ?: v.downloads.entries.firstOrNull { it.key.equals(platKey, ignoreCase = true) }?.value
+                ?: return null
+            val url = dl.downloadUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: dl.externalUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) && it.endsWith(".jar", ignoreCase = true) }
+                ?: return null
+            val fileName = dl.fileInfo?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: url.substringAfterLast('/').substringBefore('?').ifBlank { "${v.name}.jar" }
+            return HangarDownload(version = v.name, fileName = fileName, downloadUrl = url)
+        }
+
+        fun matchesMc(v: HangarVersionItem): Boolean {
+            if (cleanMc.isEmpty()) return true
+            val deps = v.platformDependencies[platKey]
+                ?: v.platformDependencies.entries.firstOrNull { it.key.equals(platKey, ignoreCase = true) }?.value
+                ?: return false
+            return deps.any { it.equals(cleanMc, ignoreCase = true) }
+        }
+
+        val candidates = resp.result.mapNotNull { v ->
+            val dl = extractDownload(v) ?: return@mapNotNull null
+            Triple(v, dl, v.channel.name.equals("Release", ignoreCase = true))
+        }
+        if (candidates.isEmpty()) return null
+
+        // 优先策略：Release+精确版本 → 任意通道+精确版本 → 最新 Release → 最新任意通道
+        return candidates.firstOrNull { (v, _, isRel) -> isRel && matchesMc(v) }?.second
+            ?: candidates.firstOrNull { (v, _, _) -> matchesMc(v) }?.second
+            ?: candidates.firstOrNull { (_, _, isRel) -> isRel }?.second
+            ?: candidates.first().second
+    }
+
+    /** 搜索 Hangar（PaperMC 官方插件库），最多返回 [limit] 条 */
+    fun searchHangar(query: String, platform: String = "PAPER", limit: Int = 8): List<HangarHit> {
+        if (query.isBlank()) return emptyList()
+        return try {
+            val encQuery = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+            val plat = platform.trim().uppercase(Locale.ROOT).ifEmpty { "PAPER" }
+            val urlStr = "https://hangar.papermc.io/api/v1/projects?query=$encQuery&limit=${limit.coerceIn(1, 20)}&platform=$plat"
+            parseHangarSearch(fetchModrinthText(urlStr))
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 解析 Hangar 插件（owner/slug）在指定平台与 MC 版本下的最佳下载直链 */
+    fun resolveHangarDownload(
+        ownerSlug: String,
+        mcVersion: String = "",
+        platform: String = "PAPER"
+    ): HangarDownload? {
+        val (rawOwner, rawSlug) = parseOwnerSlugPair(ownerSlug, "hangar.papermc.io") ?: return null
+        val owner = java.net.URLEncoder.encode(rawOwner, "UTF-8")
+        val slug = java.net.URLEncoder.encode(rawSlug, "UTF-8")
+        val plat = platform.trim().uppercase(Locale.ROOT).ifEmpty { "PAPER" }
+        return try {
+            val urlStr = "https://hangar.papermc.io/api/v1/projects/$owner/$slug/versions?limit=25&platform=$plat"
+            parseHangarVersions(fetchModrinthText(urlStr), mcVersion = mcVersion, platform = plat)
         } catch (e: Exception) {
             null
         }

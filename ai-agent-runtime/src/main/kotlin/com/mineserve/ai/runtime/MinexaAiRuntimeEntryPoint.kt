@@ -160,6 +160,8 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
         var lastAutoCompactedMsgSize = -1
         var truncationRetries = 0
         var pendingSystemNudge = ""
+        val loopGuard = ToolLoopGuard()
+        var consecutiveBlockedSteps = 0
 
         while (stepsExecuted < maxSteps) {
             currentCoroutineContext().ensureActive()
@@ -446,7 +448,9 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
                 return AiTurnOutcome(session = session, completedNormally = true)
             }
 
-            // 逐个执行本轮工具调用（经由硬拦截安全权限网关）
+            // 逐个执行本轮工具调用（经由硬拦截安全权限网关 + 防死循环熔断器）
+            var stepBlockedCount = 0
+            var stepExecutedCount = 0
             for (tc in completion.toolCalls) {
                 currentCoroutineContext().ensureActive()
                 val toolStartMs = System.currentTimeMillis()
@@ -470,6 +474,7 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
 
                 // 元工具 load_tool_group 在运行时内存内直接处理
                 if (tc.name == ToolRouter.META_LOAD_TOOL_GROUP) {
+                    stepExecutedCount++
                     val (nextGroups, res) = ToolRouter.handleLoadToolGroup(
                         argumentsJson = tc.argumentsJson,
                         allLocalTools = allLocalTools,
@@ -493,7 +498,7 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
                     continue
                 }
 
-                // 权限与风险评估（强制剥离 LLM 自传 confirm）
+                // 权限与风险评估（强制剥离 LLM 自传 confirm，并生成脱敏参数摘要）
                 val assessment = ToolPermissionGate.assess(
                     toolName = tc.name,
                     rawArgumentsJson = tc.argumentsJson,
@@ -502,6 +507,27 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
                     bridge = bridge,
                     remoteReadOnlyHint = remoteMap[tc.name]?.readOnlyHint
                 )
+
+                // 防死循环熔断：在审批与真实执行之前拦截对同一 URL 的反复无效 search 枚举或重复调用
+                val loopBlocked = loopGuard.checkBeforeCall(tc.name, assessment.sanitizedArgumentsJson)
+                if (loopBlocked != null) {
+                    stepBlockedCount++
+                    val elapsed = (System.currentTimeMillis() - toolStartMs).coerceAtLeast(1L)
+                    session = updateToolCall(session, assistantMsgId, tc.id) {
+                        it.copy(
+                            argumentsSummary = assessment.argumentsSummary,
+                            riskLevel = assessment.riskLevel,
+                            status = AiToolCallStatus.Failed,
+                            resultText = loopBlocked.text,
+                            isError = true,
+                            durationMs = elapsed,
+                            finishedAtMs = System.currentTimeMillis()
+                        )
+                    }.copy(updatedAtMs = System.currentTimeMillis())
+                    callbacks.onSessionUpdated(session, persist = true)
+                    continue
+                }
+                stepExecutedCount++
 
                 var approvalOutcome = if (request.settings.permissionMode == AiPermissionMode.FullTrust &&
                     assessment.riskLevel != com.mineserve.ai.api.AiToolRiskLevel.ReadOnly
@@ -670,6 +696,13 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
                     )
                 }
 
+                loopGuard.recordResult(
+                    toolName = tc.name,
+                    argumentsJson = assessment.sanitizedArgumentsJson,
+                    result = result,
+                    isMutating = assessment.riskLevel != com.mineserve.ai.api.AiToolRiskLevel.ReadOnly
+                )
+
                 val elapsed = (System.currentTimeMillis() - execStartMs).coerceAtLeast(1L)
                 session = updateToolCall(session, assistantMsgId, tc.id) {
                     it.copy(
@@ -708,6 +741,36 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
                         resultSummary = result.text.lineSequence().firstOrNull()?.trim().orEmpty().take(120)
                     )
                 )
+            }
+
+            if (stepBlockedCount > 0 && stepExecutedCount == 0) {
+                consecutiveBlockedSteps++
+                pendingSystemNudge = "【防死循环强制收敛提醒】上一步的工具调用已全部被防死循环熔断拦截。严禁再次尝试被拦截的 URL、控制台命令或重复参数！请立刻切换至原生工具/替代方案，或直接总结当前已完成进度并向用户汇报收尾。"
+                if (consecutiveBlockedSteps >= ToolLoopGuard.MAX_CONSECUTIVE_BLOCKED_STEPS) {
+                    val stopNotice = AiChatMessage(
+                        id = "loop-stop-${UUID.randomUUID().toString().take(8)}",
+                        role = AiMessageRole.Assistant,
+                        content = "检测到连续 $consecutiveBlockedSteps 步陷入重复抓取/无效试探循环，已自动触发防死循环保护并停止继续空转（为您节省 Token）。请基于当前已完成步骤调整指令，或直接让我改用替代插件/方案继续。",
+                        timestampMs = System.currentTimeMillis()
+                    )
+                    session = session.copy(
+                        messages = session.messages + stopNotice,
+                        updatedAtMs = System.currentTimeMillis(),
+                        executionState = AiExecutionState(
+                            phase = AiExecutionPhase.Idle,
+                            currentStep = stepsExecuted,
+                            maxSteps = maxSteps,
+                            message = "已触发防死循环保护并自动停止"
+                        )
+                    )
+                    callbacks.onSessionUpdated(session, persist = true)
+                    return AiTurnOutcome(session = session, completedNormally = true)
+                }
+            } else if (stepExecutedCount > 0) {
+                consecutiveBlockedSteps = 0
+                if (stepBlockedCount > 0) {
+                    pendingSystemNudge = "【防重复提示】上一步中有部分调用被防死循环熔断拦截，请勿再对已熔断的 URL 或相同参数重试。"
+                }
             }
         }
 
@@ -791,8 +854,8 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
     }
 
     companion object {
-        const val RUNTIME_VERSION_NAME = "1.4.7"
-        const val RUNTIME_VERSION_CODE = 15
+        const val RUNTIME_VERSION_NAME = "1.4.9"
+        const val RUNTIME_VERSION_CODE = 17
         private const val MAX_JOB_POLL_MS = 10 * 60 * 1000L
         private val JOB_ID_RE = Regex("\\bjob-\\d+\\b")
     }

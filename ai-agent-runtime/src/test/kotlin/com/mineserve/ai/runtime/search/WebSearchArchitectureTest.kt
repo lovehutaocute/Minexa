@@ -144,6 +144,43 @@ class WebSearchArchitectureTest {
         val focusOutput = DocumentChunker.sliceForToolOutput(doc, maxChars = 1500, focusQuery = "view-distance")
         assertTrue(focusOutput.contains("BM25+MMR"))
         assertTrue(focusOutput.contains("view-distance"))
+
+        // 缓存命中的 search 未命中不应再重复灌入数千字符正文
+        val cachedDoc = doc.copy(markdown = "A".repeat(4000), fromCache = true)
+        val cachedMiss = DocumentChunker.sliceForToolOutput(cachedDoc, maxChars = 3000, searchKeyword = "11.5.0.0.1170")
+        assertTrue(cachedMiss.contains("缓存命中，已省略重复正文"))
+        assertTrue("Cached search miss must stay tiny", cachedMiss.length < 360)
+
+        // GitHub Releases 冗长 JSON 在 compactNoisyApiJson 下大幅精简并保留核心版本与直链
+        val noisyGithub = """
+            [{
+              "tag_name": "2.22.0",
+              "author": {
+                "login": "mdcfe",
+                "avatar_url": "https://avatars.githubusercontent.com/u/1",
+                "followers_url": "https://api.github.com/users/mdcfe/followers",
+                "following_url": "https://api.github.com/users/mdcfe/following",
+                "gists_url": "https://api.github.com/users/mdcfe/gists",
+                "starred_url": "https://api.github.com/users/mdcfe/starred",
+                "subscriptions_url": "https://api.github.com/users/mdcfe/subscriptions",
+                "organizations_url": "https://api.github.com/users/mdcfe/orgs",
+                "repos_url": "https://api.github.com/users/mdcfe/repos",
+                "events_url": "https://api.github.com/users/mdcfe/events",
+                "received_events_url": "https://api.github.com/users/mdcfe/received_events"
+              },
+              "assets": [{
+                "name": "EssentialsX-2.22.0.jar",
+                "uploader": {"login": "mdcfe", "followers_url": "https://api.github.com/u/1/f"},
+                "browser_download_url": "https://github.com/EssentialsX/Essentials/releases/download/2.22.0/EssentialsX-2.22.0.jar"
+              }]
+            }]
+        """.trimIndent()
+        val compacted = WebSearchCoordinator.compactNoisyApiJson(noisyGithub)
+        assertTrue(compacted.contains("EssentialsX-2.22.0.jar"))
+        assertTrue(compacted.contains("browser_download_url"))
+        assertFalse(compacted.contains("followers_url"))
+        assertFalse(compacted.contains("uploader"))
+        assertTrue(compacted.length < noisyGithub.length / 2)
     }
 
     @Test

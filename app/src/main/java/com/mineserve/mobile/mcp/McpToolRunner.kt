@@ -219,21 +219,34 @@ internal class McpToolRunner(
             put("selectedPhpVersion", config.selectedPhpVersion.name)
             put("downloadMirror", config.downloadMirror.name)
             put("aptMirror", config.aptMirror.name)
+            val notInstalledJava = mutableListOf<String>()
             put("java", buildJsonObject {
                 JavaVendor.entries.forEach { vendor ->
                     vendor.versions.forEach { v ->
                         val runtime = JavaRuntime(vendor, v)
-                        val (usable, detail) = termux.javaRuntimeDiagnostic(v, vendor)
-                        put("${vendor.name}.${v.name}", buildJsonObject {
-                            put("vendor", vendor.name)
-                            put("version", v.name)
-                            put("installed", runtime in installedRuntimes)
-                            put("usable", usable)
-                            put("detail", detail)
-                        })
+                        val installed = runtime in installedRuntimes
+                        val isSelected = vendor == config.selectedJavaVendor && v == config.selectedJavaVersion
+                        val key = "${vendor.name}.${v.name}"
+                        if (installed || isSelected) {
+                            val (usable, detail) = termux.javaRuntimeDiagnostic(v, vendor)
+                            put(key, buildJsonObject {
+                                put("vendor", vendor.name)
+                                put("version", v.name)
+                                put("installed", installed)
+                                put("usable", usable)
+                                put("detail", detail)
+                            })
+                        } else {
+                            notInstalledJava += key
+                        }
                     }
                 }
             })
+            if (notInstalledJava.isNotEmpty()) {
+                put("notInstalledJava", buildJsonArray {
+                    notInstalledJava.forEach { add(JsonPrimitive(it)) }
+                })
+            }
             put("prootContainers", buildJsonObject {
                 ProotDistro.entries.forEach { distro ->
                     val st = termux.prootContainerState(distro)
@@ -678,6 +691,7 @@ internal class McpToolRunner(
                 DownloadMirror.entries.filter { !it.retired }.joinToString(", ") { it.name }
         )
         repo.updateAndSaveConfig { it.copy(downloadMirror = mirror) }
+        com.mineserve.mobile.data.DownloadPrefs.setDownloadMirror(mirror)
         termux.setDownloadMirror(mirror)
         return McpToolResult("downloadMirror = ${mirror.name} (${mirror.displayName}). Takes effect on the next download.")
     }
@@ -766,7 +780,9 @@ internal class McpToolRunner(
             if (!core.isBedrock && !File(serverDir, "eula.txt").exists()) {
                 job.log("warning: eula.txt was not created; the server may refuse to start")
             }
-            "created '$name' at ${serverDir.absolutePath} (dirName=$dirName, active). Start it with start_server."
+            "created '$name' at ${serverDir.absolutePath} (dirName=$dirName, active). " +
+                "You can call set_server_properties directly before first boot (no need to call get_server_properties or start/stop first), " +
+                "then start with start_server(wait=true)."
         }
     }
 
@@ -950,7 +966,10 @@ internal class McpToolRunner(
                 if (v == null) {
                     invalid = "Unknown or retired downloadMirror '$text'. Use one of: " +
                         DownloadMirror.entries.filter { !it.retired }.joinToString(", ") { it.name }
-                } else transform = { c -> c.copy(downloadMirror = v) }
+                } else transform = { c ->
+                    com.mineserve.mobile.data.DownloadPrefs.setDownloadMirror(v)
+                    c.copy(downloadMirror = v)
+                }
             }
             "aptMirror" -> {
                 val picked = AptMirror.entries.firstOrNull { !it.retired && it.name.equals(text, true) }
@@ -1105,9 +1124,19 @@ internal class McpToolRunner(
     }
 
     private suspend fun installPlugin(args: JsonObject?): McpToolResult {
-        val url = McpArgs.string(args, "url")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return bad("Missing required argument: url (direct download link to the .jar)")
-        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+        val slug = McpArgs.string(args, "slug")?.trim()?.takeIf { it.isNotEmpty() }
+        val hangar = McpArgs.string(args, "hangar")?.trim()?.takeIf { it.isNotEmpty() }
+        val githubRepo = McpArgs.string(args, "github_repo")?.trim()?.takeIf { it.isNotEmpty() }
+        val assetPattern = McpArgs.string(args, "asset_pattern")?.trim().orEmpty()
+        val rawUrl = McpArgs.string(args, "url")?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (slug == null && hangar == null && githubRepo == null && rawUrl == null) {
+            return bad(
+                "Missing plugin source: provide one of 'slug' (Modrinth), 'hangar' (owner/slug), " +
+                    "'github_repo' (owner/repo), or 'url' (direct .jar link). Use search_plugins to discover slugs."
+            )
+        }
+        if (rawUrl != null && !rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
             return bad("Only http/https URLs are supported.")
         }
         val (config, core) = McpServers.resolve(repo, args)
@@ -1117,13 +1146,95 @@ internal class McpToolRunner(
         if (termux.isMcRunning() && config.activeCoreName == core.name) {
             return bad("'${core.name}' is running; stop it before changing plugins (stop_server).")
         }
-        val fileName = McpArgs.string(args, "name")?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (core.core == ServerCore.PowerNukkitX && (slug != null || hangar != null)) {
+            return bad(
+                "PowerNukkitX is a Bedrock server and cannot run Java Paper/Spigot plugins from Modrinth or Hangar. " +
+                    "Use 'github_repo' or 'url' with a PowerNukkitX plugin .jar instead."
+            )
+        }
+
+        val mcVersion = McpArgs.string(args, "mc_version")?.trim()?.takeIf { it.isNotEmpty() } ?: core.version
+        val inferredLoader = when (core.core) {
+            ServerCore.Paper, ServerCore.Leaves, ServerCore.Leaf -> "paper"
+            ServerCore.Purpur -> "purpur"
+            ServerCore.Spigot -> "spigot"
+            ServerCore.CraftBukkit -> "bukkit"
+            ServerCore.Velocity -> "velocity"
+            ServerCore.BungeeCord -> "bungeecord"
+            else -> "paper"
+        }
+        val loader = McpArgs.string(args, "loader")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: inferredLoader
+        val hangarPlatform = when (loader) {
+            "velocity" -> "VELOCITY"
+            "bungeecord", "waterfall" -> "WATERFALL"
+            else -> "PAPER"
+        }
+        val customName = McpArgs.string(args, "name")?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { if (it.endsWith(".jar", true)) it else "$it.jar" }
-            ?: McpFileUtils.safeRemoteFileName(url, "plugin")
-        return runJob(args, "install_plugin:${core.name}") { job ->
-            job.log("Downloading $url")
-            val installed = pluginManager.installFromUrl(url, fileName, core.dirName)
-            "installed ${installed.name} (${installed.length() / 1024} KB) into ${core.name}/plugins"
+        val jobLabel = slug ?: hangar ?: githubRepo ?: core.name
+
+        return runJob(args, "install_plugin:$jobLabel") { job ->
+            val (resolvedUrl, resolvedFileName, sourceNote) = when {
+                slug != null -> {
+                    job.log("Resolving Modrinth plugin '$slug' (mc=$mcVersion, loader=$loader)...")
+                    val dlUrl = withContext(Dispatchers.IO) {
+                        pluginManager.resolveModrinthDownload(slug, mcVersion, loader)
+                    } ?: throw IllegalStateException(
+                        "No compatible $loader plugin release found on Modrinth for '$slug' (mc=$mcVersion). " +
+                            "Use search_plugins to verify the slug or try Hangar/GitHub."
+                    )
+                    val derived = customName ?: McpFileUtils.safeRemoteFileName(dlUrl, "$slug.jar")
+                    Triple(dlUrl, derived, "modrinth:$slug")
+                }
+                hangar != null -> {
+                    job.log("Resolving Hangar plugin '$hangar' (platform=$hangarPlatform, mc=$mcVersion)...")
+                    val dl = withContext(Dispatchers.IO) {
+                        pluginManager.resolveHangarDownload(hangar, mcVersion = mcVersion, platform = hangarPlatform)
+                    } ?: throw IllegalStateException(
+                        "No direct .jar download found on Hangar for '$hangar' (platform=$hangarPlatform, mc=$mcVersion). " +
+                            "Check owner/slug via search_plugins(source='hangar') or try Modrinth/GitHub."
+                    )
+                    val derived = customName ?: McpFileUtils.safeRemoteFileName(dl.fileName, "${hangar.substringAfter('/')}.jar")
+                    Triple(dl.downloadUrl, derived, "hangar:$hangar@${dl.version}")
+                }
+                githubRepo != null -> {
+                    job.log("Resolving latest GitHub release for '$githubRepo'${if (assetPattern.isNotEmpty()) " (pattern=$assetPattern)" else ""}...")
+                    val res = withContext(Dispatchers.IO) {
+                        pluginManager.resolveLatestGithubReleaseJar(githubRepo, assetPattern)
+                    }
+                    val dlUrl = res.downloadUrl ?: run {
+                        val assetsHint = if (res.availableAssets.isEmpty()) {
+                            "no release assets found"
+                        } else {
+                            "available assets in ${res.tagName.ifBlank { "latest" }}: ${res.availableAssets.joinToString(", ")}"
+                        }
+                        throw IllegalStateException(
+                            "No direct .jar asset matched in GitHub repo '$githubRepo' ($assetsHint). " +
+                                "Do NOT loop web_fetch on GitHub API; switch to search_plugins (Modrinth/Hangar) or pick an alternative plugin."
+                        )
+                    }
+                    val derived = customName ?: McpFileUtils.safeRemoteFileName(res.fileName ?: dlUrl, "${githubRepo.substringAfter('/')}.jar")
+                    Triple(dlUrl, derived, "github:$githubRepo@${res.tagName}")
+                }
+                else -> {
+                    val directUrl = rawUrl!!
+                    val derived = customName ?: McpFileUtils.safeRemoteFileName(directUrl, "plugin.jar")
+                    Triple(directUrl, derived, "url")
+                }
+            }
+
+            job.log("Downloading $resolvedUrl -> plugins/$resolvedFileName")
+            val lastPct = AtomicInteger(-10)
+            val installed = pluginManager.installFromUrl(resolvedUrl, resolvedFileName, core.dirName) { done, total, _ ->
+                val pct = if (total > 0) ((done * 100) / total).toInt() else -1
+                if (pct >= 0 && pct / 10 != lastPct.get() / 10) {
+                    lastPct.set(pct)
+                    job.log("  $pct%")
+                }
+            }
+            "installed ${installed.name} (${installed.length() / 1024} KB, source=$sourceNote) into ${core.name}/plugins"
         }
     }
 
@@ -1408,6 +1519,26 @@ internal class McpToolRunner(
         val condition = McpArgs.string(args, "condition")?.trim()?.takeIf { it.isNotEmpty() } ?: "ready"
         val timeoutSec = (McpArgs.int(args, "timeout_sec") ?: 180).coerceIn(1, 1800)
         val pollMs = (McpArgs.int(args, "poll_ms") ?: 1000).coerceIn(200, 10_000)
+        val settleMs = (McpArgs.int(args, "settle_ms") ?: DEFAULT_READY_SETTLE_MS)
+            .coerceIn(0, MAX_READY_SETTLE_MS)
+        return waitForCondition(
+            condition = condition,
+            timeoutSec = timeoutSec,
+            pollMs = pollMs,
+            settleMs = settleMs,
+            serverArgs = args,
+            includeReadyHighlights = false
+        )
+    }
+
+    internal suspend fun waitForCondition(
+        condition: String,
+        timeoutSec: Int = 180,
+        pollMs: Int = 1000,
+        settleMs: Int = DEFAULT_READY_SETTLE_MS,
+        serverArgs: JsonObject? = null,
+        includeReadyHighlights: Boolean = true
+    ): McpToolResult {
         val normalized = condition.lowercase(Locale.ROOT)
         val phaseWanted = if (normalized.startsWith("phase:")) normalized.removePrefix("phase:").trim() else null
         if (phaseWanted == null && normalized !in SERVER_CONDITIONS) {
@@ -1438,25 +1569,19 @@ internal class McpToolRunner(
             val elapsedMs = System.currentTimeMillis() - startedAt
             val elapsed = elapsedMs / 1000
             if (met) {
-                // 静默期。「就绪」是从日志里的 "Done (...)" 行判出来的，但 Paper 在那之后
-                // 还有极短的一段时间控制台的 CommandSourceStack 尚未挂上世界：这段时间内
-                // 任何能被解析的控制台指令都会让服务端抛
-                //   NullPointerException: ... "CommandSourceStack.getLevel()" is null
-                // 而不是真的执行。于是「wait_for_server 一发完就 send_command」会稳定踩坑
-                // （整个指令被吞掉，AI 只能看到一条服务端异常）。
-                // 实测 19:54:35 的 Done 与紧随其后的 list/tps 全部 NPE，6 秒后的同一条指令正常。
-                // 这里补一个默认 2 秒的静默期把它挡掉；明确不需要的调用方传 settle_ms=0 关掉。
-                val settleMs = (McpArgs.int(args, "settle_ms") ?: DEFAULT_READY_SETTLE_MS)
-                    .coerceIn(0, MAX_READY_SETTLE_MS)
-                if (settleMs > 0 && normalized in SETTLE_CONDITIONS) {
-                    delay(settleMs.toLong())
+                val effectiveSettle = settleMs.coerceIn(0, MAX_READY_SETTLE_MS)
+                if (effectiveSettle > 0 && normalized in SETTLE_CONDITIONS) {
+                    delay(effectiveSettle.toLong())
                 }
                 val settled = repo.serverState.value
-                val settleNote = if (settleMs > 0 && normalized in SETTLE_CONDITIONS) {
-                    " (+${settleMs}ms settle)"
+                val settleNote = if (effectiveSettle > 0 && normalized in SETTLE_CONDITIONS) {
+                    " (+${effectiveSettle}ms settle)"
+                } else ""
+                val highlights = if (includeReadyHighlights && normalized == "ready") {
+                    buildStartupLogHighlights(serverArgs)
                 } else ""
                 return McpToolResult(
-                    "condition '$condition' met after ${elapsed}s$settleNote " + stateLine(settled)
+                    "condition '$condition' met after ${elapsed}s$settleNote " + stateLine(settled) + highlights
                 )
             }
             if (failFastOnCrash) {
@@ -1464,7 +1589,7 @@ internal class McpToolRunner(
                 val exitedEarly = sawActive && !state.isRunning
                 if (failedNow || exitedEarly) {
                     val tailLines = runCatching {
-                        val (_, core) = McpServers.resolve(repo, args)
+                        val (_, core) = McpServers.resolve(repo, serverArgs)
                         val logFile = termux.mcLogFileFor(core.dirName)
                         if (logFile != null) withContext(Dispatchers.IO) { McpFileUtils.tailLines(logFile, 25) }
                         else emptyList()
@@ -1486,6 +1611,32 @@ internal class McpToolRunner(
             }
             delay(pollMs.toLong())
         }
+    }
+
+    private suspend fun buildStartupLogHighlights(serverArgs: JsonObject?): String {
+        val recent = runCatching {
+            val (_, core) = McpServers.resolve(repo, serverArgs)
+            val logFile = termux.mcLogFileFor(core.dirName) ?: return@runCatching emptyList()
+            withContext(Dispatchers.IO) { McpFileUtils.tailLines(logFile, 120) }
+        }.getOrDefault(emptyList())
+        if (recent.isEmpty()) return ""
+        val enabling = recent.filter { it.contains("Enabling ") || it.contains("Done (") }
+        val issues = recent.filter {
+            it.contains("/ERROR]") || it.contains("/FATAL]") ||
+                (it.contains("/WARN]") && !it.contains("You are running") && !it.contains("Advanced terminal"))
+        }
+        val sb = StringBuilder()
+        if (enabling.isNotEmpty()) {
+            sb.append("\n--- startup summary (${enabling.size} loaded, ${issues.size} warn/error lines) ---\n")
+            enabling.takeLast(12).forEach { sb.append(it.take(160)).append('\n') }
+        } else {
+            sb.append("\n--- startup summary (${issues.size} warn/error lines) ---\n")
+        }
+        if (issues.isNotEmpty()) {
+            sb.append("--- warn/error highlights ---\n")
+            issues.takeLast(8).forEach { sb.append(it.take(200)).append('\n') }
+        }
+        return sb.toString().trimEnd()
     }
 
     private fun stateLine(state: com.mineserve.mobile.data.ServerState): String {
@@ -1707,7 +1858,27 @@ internal class McpToolRunner(
                 }
                 throw e
             }
-            "restarted '${target.name}'; phase=${repo.serverState.value.startupPhase.name}"
+            val waitReady = McpArgs.bool(args, "wait_ready") ?: true
+            if (waitReady) {
+                job.log("Waiting for '${target.name}' to become Ready...")
+                val waitTimeoutSec = ((McpArgs.int(args, "timeout_sec") ?: 180) - 5).coerceIn(15, 600)
+                val settleMs = (McpArgs.int(args, "settle_ms") ?: DEFAULT_READY_SETTLE_MS)
+                    .coerceIn(0, MAX_READY_SETTLE_MS)
+                val waitRes = waitForCondition(
+                    condition = "ready",
+                    timeoutSec = waitTimeoutSec,
+                    pollMs = 1000,
+                    settleMs = settleMs,
+                    serverArgs = args,
+                    includeReadyHighlights = true
+                )
+                if (waitRes.isError) {
+                    throw IllegalStateException(waitRes.text)
+                }
+                "restarted '${target.name}'; ${waitRes.text}"
+            } else {
+                "restarted '${target.name}'; phase=${repo.serverState.value.startupPhase.name}"
+            }
         }
     }
 
@@ -1745,7 +1916,11 @@ internal class McpToolRunner(
                 props.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) }
             })
         }
-        return McpToolResult("${core.name} ($fileName, exists=$exists, ${props.size} keys)\n$json")
+        val preBootTip = if (!exists && core.core != ServerCore.PowerNukkitX) {
+            "\nTip: $fileName has not been generated yet, but you can call set_server_properties directly BEFORE first boot; " +
+                "the server will keep your keys and auto-fill remaining defaults on startup (no need to start & stop first)."
+        } else ""
+        return McpToolResult("${core.name} ($fileName, exists=$exists, ${props.size} keys)\n$json$preBootTip")
     }
 
     private suspend fun setServerProperties(args: JsonObject?): McpToolResult {

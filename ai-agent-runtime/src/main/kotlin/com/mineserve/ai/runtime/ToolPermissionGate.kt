@@ -43,7 +43,7 @@ internal object ToolPermissionGate {
         "get_server_status", "list_servers", "get_console_logs",
         "get_server_properties", "list_players",
         "list_files", "read_file", "search_files", "file_hash",
-        "list_plugins", "list_mods", "search_mods",
+        "list_plugins", "search_plugins", "list_mods", "search_mods",
         "list_worlds", "list_snapshots",
         "get_bds_status", "list_bds_addons", "list_bds_versions",
         "get_runtime_info", "check_command",
