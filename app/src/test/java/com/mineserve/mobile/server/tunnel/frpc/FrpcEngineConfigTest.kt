@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /**
  * 下载源配置测试。
@@ -80,16 +81,25 @@ class FrpcEngineConfigTest {
     fun `国内镜像源被提到 GitHub 之前`() {
         // 元数据里 GitHub 排第一，而 GitHub 直连在部分网络下是静默超时：
         // 不调序就得白等满 15 秒才轮到本来能秒下的国内镜像。
-        val ordered = FrpcEngineConfig.preferDomesticFirst(
-            listOf(
-                "https://github.com/u/r/releases/download/v1/x.ecpkg",
-                "https://gitcode.com/u/r/releases/download/v1/x.ecpkg",
-                "https://gitee.com/u/r/releases/download/v1/x.ecpkg",
-                "https://ghfast.top/https://github.com/u/r/x.ecpkg"
-            )
+        val input = listOf(
+            "https://github.com/u/r/releases/download/v1/x.ecpkg",
+            "https://gitcode.com/u/r/releases/download/v1/x.ecpkg",
+            "https://gitee.com/u/r/releases/download/v1/x.ecpkg",
+            "https://ghfast.top/https://github.com/u/r/x.ecpkg"
         )
-        assertTrue(ordered.first().contains("gitcode.com") || ordered.first().contains("gitee.com"))
-        assertTrue(ordered.indexOfFirst { it.contains("gitcode.com") } < ordered.indexOfFirst { it.contains("github.com") && !it.contains("ghfast") })
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+            val orderedCn = FrpcEngineConfig.preferDomesticFirst(input)
+            assertTrue(orderedCn.first().contains("gitcode.com") || orderedCn.first().contains("gitee.com"))
+            assertTrue(orderedCn.indexOfFirst { it.contains("gitcode.com") } < orderedCn.indexOfFirst { it.contains("github.com") && !it.contains("ghfast") })
+
+            Locale.setDefault(Locale.US)
+            val orderedUs = FrpcEngineConfig.preferDomesticFirst(input)
+            assertTrue(orderedUs.first().startsWith("https://github.com/"))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
     }
 
     @Test

@@ -21,6 +21,7 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 import javax.crypto.spec.SecretKeySpec
 
 class AiHostInstallerAndVaultTest {
@@ -75,11 +76,24 @@ class AiHostInstallerAndVaultTest {
             "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
             "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex"
         )
-        val artifactSources = AiRegistryConfig.artifactSources(artifactInput, DownloadMirror.Auto)
-        assertTrue(
-            "artifactSources must still prefer jsDelivr first",
-            artifactSources.first().url.startsWith("https://cdn.jsdelivr.net/")
-        )
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+            val cnArtifactSources = AiRegistryConfig.artifactSources(artifactInput, DownloadMirror.Auto)
+            assertTrue(
+                "artifactSources under Chinese locale must prefer jsDelivr first",
+                cnArtifactSources.first().url.startsWith("https://cdn.jsdelivr.net/")
+            )
+
+            Locale.setDefault(Locale.US)
+            val usArtifactSources = AiRegistryConfig.artifactSources(artifactInput, DownloadMirror.Auto)
+            assertTrue(
+                "artifactSources under non-Chinese locale must prefer raw.githubusercontent.com first",
+                usArtifactSources.first().url.startsWith("https://raw.githubusercontent.com/")
+            )
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
 
         val custom = AiRegistryConfig.manifestSources(DownloadMirror.Auto, "https://example.com/custom-manifest.json")
         assertEquals(1, custom.size)
