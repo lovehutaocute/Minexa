@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.mineserve.mobile.McApplication
+import com.mineserve.mobile.R
 import com.mineserve.mobile.data.WidgetPreferences
 import com.mineserve.mobile.data.WidgetUpdater
 import com.mineserve.mobile.service.McForegroundService
@@ -11,20 +12,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * 桌面组件按钮的统一广播入口：控制台启停、核心/Java 切换、存档保存/备份，
- * 以及状态总览组件的“立即刷新”（只读，不受操作按钮开关限制）。
+ * 桌面组件按钮的统一广播入口：控制台启停、存档保存/备份，
+ * 以及组件的“立即刷新”（只读，不受操作按钮开关限制）。
  *
  * ## 为什么 onReceive 里不能直接跑动作
  *
  * 这些动作大多是**分钟级**的：启动服务端要下载核心、装依赖、跑 autoRepair；
- * 备份要打包整个世界。旧实现用 `goAsync()` 拿到 PendingResult 后在 IO 协程里
- * 一路做完，而 PendingResult 有硬性时限（前台 10s / 后台 60s），超时系统按 ANR
- * 处理并杀掉 App 进程 —— 正在运行的 MC 会跟着一起死。
- *
- * 现在只有两条轻量路径留在这里：
- *  - ACTION_REFRESH_STATUS：只是让前台服务刷新一次状态，很快；
- *  - 其余动作：转交给 [McForegroundService] 执行（前台服务没有广播时限，
- *    也顺带获得前台保活）。
+ * 备份要打包整个世界。因此这里只做即时反馈（Toast + 按钮忙碌态），
+ * 实际长任务转交给 [McForegroundService] 执行。
  */
 class WidgetActionReceiver : BroadcastReceiver() {
 
@@ -36,7 +31,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
             McApplication.get(context).scope().launch {
                 try {
                     WidgetConsoleActions.refreshServerStatus(context)
-                    WidgetUpdater.refresh(context)
+                    WidgetUpdater.refreshNow(context)
+                    WidgetUpdater.showToast(context, context.getString(R.string.widget_feedback_refreshed))
                 } finally {
                     pending.finish()
                 }
@@ -45,21 +41,43 @@ class WidgetActionReceiver : BroadcastReceiver() {
         }
         if (!WidgetPreferences.areActionsEnabled(context)) return
         when (action) {
-            ACTION_WIDGET_START, ACTION_WIDGET_STOP,
-            ACTION_CORE_PREV, ACTION_CORE_NEXT,
-            ACTION_JAVA_PREV, ACTION_JAVA_NEXT,
-            ACTION_SAVE, ACTION_BACKUP ->
-                McForegroundService.enqueueWidgetAction(context, action)
+            ACTION_WIDGET_START -> dispatchWithFeedback(
+                context, action, R.string.widget_feedback_starting, timeoutMs = 20_000L
+            )
+            ACTION_WIDGET_STOP -> dispatchWithFeedback(
+                context, action, R.string.widget_feedback_stopping, timeoutMs = 20_000L
+            )
+            ACTION_SAVE -> dispatchWithFeedback(
+                context, action, R.string.widget_feedback_saving, timeoutMs = 10_000L
+            )
+            ACTION_BACKUP -> {
+                if (WidgetConsoleActions.isBackupRunning) {
+                    WidgetUpdater.showToast(context, context.getString(R.string.widget_feedback_backup_busy))
+                    return
+                }
+                dispatchWithFeedback(
+                    context, action, R.string.widget_feedback_backing_up, timeoutMs = 60_000L
+                )
+            }
         }
+    }
+
+    private fun dispatchWithFeedback(
+        context: Context,
+        action: String,
+        busyHintRes: Int,
+        timeoutMs: Long
+    ) {
+        if (!McForegroundService.enqueueWidgetAction(context, action)) {
+            WidgetUpdater.showToast(context, context.getString(R.string.widget_feedback_service_failed))
+            return
+        }
+        WidgetUpdater.markActionBusy(context, action, context.getString(busyHintRes), timeoutMs)
     }
 
     companion object {
         const val ACTION_WIDGET_START = "com.mineserve.mobile.widget.START_SERVER"
         const val ACTION_WIDGET_STOP = "com.mineserve.mobile.widget.STOP_SERVER"
-        const val ACTION_CORE_PREV = "com.mineserve.mobile.widget.CORE_PREV"
-        const val ACTION_CORE_NEXT = "com.mineserve.mobile.widget.CORE_NEXT"
-        const val ACTION_JAVA_PREV = "com.mineserve.mobile.widget.JAVA_PREV"
-        const val ACTION_JAVA_NEXT = "com.mineserve.mobile.widget.JAVA_NEXT"
         const val ACTION_SAVE = "com.mineserve.mobile.widget.SAVE_WORLD"
         const val ACTION_BACKUP = "com.mineserve.mobile.widget.BACKUP_WORLD"
         const val ACTION_REFRESH_STATUS = "com.mineserve.mobile.widget.REFRESH_STATUS"
@@ -72,10 +90,6 @@ class WidgetActionReceiver : BroadcastReceiver() {
             when (action) {
                 ACTION_WIDGET_START -> WidgetConsoleActions.startServer(context)
                 ACTION_WIDGET_STOP -> WidgetConsoleActions.stopServer(context)
-                ACTION_CORE_PREV -> WidgetConsoleActions.cycleCore(context, -1)
-                ACTION_CORE_NEXT -> WidgetConsoleActions.cycleCore(context, 1)
-                ACTION_JAVA_PREV -> WidgetConsoleActions.cycleJava(context, -1)
-                ACTION_JAVA_NEXT -> WidgetConsoleActions.cycleJava(context, 1)
                 ACTION_SAVE -> WidgetConsoleActions.saveWorld(context)
                 ACTION_BACKUP -> WidgetConsoleActions.backupWorld(context)
             }

@@ -1,87 +1,208 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="horizontal"
-    android:gravity="center_vertical"
-    android:background="@drawable/widget_bg"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="4dp">
+    android:background="@drawable/widget_bg">
 
-    <ImageView
-        android:id="@+id/widget_status_dot"
-        android:layout_width="8dp"
-        android:layout_height="8dp"
-        android:src="@drawable/widget_status_dot"
-        android:contentDescription="@string/widget_status_running" />
+    <LinearLayout
+        android:id="@+id/widget_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/widget_card_ripple"
+        android:paddingStart="10dp"
+        android:paddingEnd="8dp"
+        android:paddingVertical="5dp">
 
-    <TextView
-        android:id="@+id/widget_status_text"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:layout_marginStart="6dp"
-        android:textColor="@color/ink"
-        android:textSize="12sp"
-        android:textStyle="bold"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:text="@string/widget_status_stopped" />
+        <!-- 左侧：状态指示 + 在线人数 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center_vertical">
 
-    <TextView
-        android:id="@+id/widget_players_text"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="4dp"
-        android:textColor="@color/indigo"
-        android:textSize="11sp"
-        android:textStyle="bold"
-        android:text="--" />
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
 
-    <TextView
-        android:id="@+id/widget_metric_tps"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
-        android:textColor="@color/muted"
-        android:textSize="11sp"
-        android:text="--" />
+                <ImageView
+                    android:id="@+id/widget_status_dot"
+                    android:layout_width="7dp"
+                    android:layout_height="7dp"
+                    android:src="@drawable/widget_status_dot"
+                    android:contentDescription="@null" />
 
-    <TextView
-        android:id="@+id/widget_metric_memory"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="6dp"
-        android:textColor="@color/muted"
-        android:textSize="11sp"
-        android:text="--" />
+                <TextView
+                    android:id="@+id/widget_status_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:textColor="@color/ink"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/widget_status_short_stopped" />
+            </LinearLayout>
 
-    <TextView
-        android:id="@+id/widget_metric_uptime"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="6dp"
-        android:textColor="@color/muted"
-        android:textSize="11sp"
-        android:text="--" />
+            <TextView
+                android:id="@+id/widget_players_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="11dp"
+                android:textColor="@color/muted"
+                android:textSize="9sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="--" />
+        </LinearLayout>
 
-    <TextView
-        android:id="@+id/widget_metric_cpu"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="6dp"
-        android:textColor="@color/muted"
-        android:textSize="11sp"
-        android:text="--" />
+        <!-- 中部：关键指标胶囊组（收紧间距与字号以适配 250dp 最小宽度） -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/widget_pill_bg"
+            android:paddingHorizontal="3dp"
+            android:paddingVertical="4dp">
 
-    <ImageView
-        android:id="@+id/widget_refresh_btn"
-        android:layout_width="28dp"
-        android:layout_height="28dp"
-        android:layout_marginStart="8dp"
-        android:src="@drawable/widget_refresh_icon"
-        android:background="@drawable/widget_icon_btn"
-        android:contentDescription="@string/widget_refresh_cd"
-        android:padding="7dp" />
-</LinearLayout>
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <TextView
+                    android:id="@+id/widget_metric_tps"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/ink"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="--" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/muted"
+                    android:textSize="8sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/widget_metric_tps" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <TextView
+                    android:id="@+id/widget_metric_memory"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/ink"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="--" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/muted"
+                    android:textSize="8sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/widget_metric_memory" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <TextView
+                    android:id="@+id/widget_metric_uptime"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/ink"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="--" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/muted"
+                    android:textSize="8sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/widget_metric_uptime" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <TextView
+                    android:id="@+id/widget_metric_cpu"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/ink"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="--" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="@color/muted"
+                    android:textSize="8sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/widget_metric_cpu" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 右侧：带波纹反馈的刷新按钮 -->
+        <ImageView
+            android:id="@+id/widget_refresh_btn"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:src="@drawable/widget_refresh_icon"
+            android:background="@drawable/widget_icon_btn"
+            android:contentDescription="@string/widget_refresh_cd"
+            android:padding="6dp" />
+    </LinearLayout>
+</FrameLayout>

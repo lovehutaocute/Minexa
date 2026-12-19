@@ -11,4 +11,25 @@
     <color name="coral">#FFB4A8</color>
     <color name="coral_soft">#3D2424</color>
     <color name="line">#2A3140</color>
+    <!-- 桌面组件专用语义色（深色模式） -->
+    <color name="widget_surface">#1A1F2B</color>
+    <color name="widget_surface_alt">#232A3A</color>
+    <color name="widget_border">#2E374B</color>
+    <color name="widget_divider">#262E3F</color>
+    <color name="widget_ripple_light">#339FB0F0</color>
+    <color name="widget_ripple_on_color">#3DFFFFFF</color>
+    <color name="widget_btn_primary">#4C62C2</color>
+    <color name="widget_btn_primary_text">#FFFFFF</color>
+    <color name="widget_btn_danger">#D14B50</color>
+    <color name="widget_btn_secondary_bg">#273152</color>
+    <color name="widget_btn_secondary_text">#CFD8FF</color>
+    <color name="widget_btn_disabled_bg">#252C3B</color>
+    <color name="widget_btn_disabled_text">#6E7890</color>
+    <color name="widget_status_running">#4ADE80</color>
+    <color name="widget_status_running_soft">#163529</color>
+    <color name="widget_status_stopped">#F87171</color>
+    <color name="widget_status_stopped_soft">#3B2326</color>
+    <color name="widget_status_starting">#FBBF24</color>
+    <color name="widget_status_starting_soft">#3A2E14</color>
+    <color name="widget_chat_dot">#9FB0F0</color>
 </resources>

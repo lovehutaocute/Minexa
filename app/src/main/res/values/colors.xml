@@ -13,4 +13,25 @@
     <color name="line">#E4E7EE</color>
     <!-- 桌面自适应图标独立纯白底色（不随深浅色主题切换，避免复用 indigo 导致图标外围蓝边） -->
     <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- 桌面组件专用语义色（浅色模式） -->
+    <color name="widget_surface">#FFFFFFFF</color>
+    <color name="widget_surface_alt">#F4F6FB</color>
+    <color name="widget_border">#DFE3EC</color>
+    <color name="widget_divider">#ECEFF5</color>
+    <color name="widget_ripple_light">#263B4C9C</color>
+    <color name="widget_ripple_on_color">#42FFFFFF</color>
+    <color name="widget_btn_primary">#3B4C9C</color>
+    <color name="widget_btn_primary_text">#FFFFFF</color>
+    <color name="widget_btn_danger">#DC4C4C</color>
+    <color name="widget_btn_secondary_bg">#EEF0FA</color>
+    <color name="widget_btn_secondary_text">#2E3D85</color>
+    <color name="widget_btn_disabled_bg">#ECEFF4</color>
+    <color name="widget_btn_disabled_text">#9AA3B5</color>
+    <color name="widget_status_running">#1F9D6B</color>
+    <color name="widget_status_running_soft">#E5F7EF</color>
+    <color name="widget_status_stopped">#D94F4F</color>
+    <color name="widget_status_stopped_soft">#FDECEC</color>
+    <color name="widget_status_starting">#D97706</color>
+    <color name="widget_status_starting_soft">#FEF3C7</color>
+    <color name="widget_chat_dot">#3B4C9C</color>
 </resources>

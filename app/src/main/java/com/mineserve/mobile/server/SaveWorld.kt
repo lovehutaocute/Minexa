@@ -18,14 +18,14 @@ import com.mineserve.mobile.runtime.TermuxRuntime
  * `resume` 延迟 [RESUME_DELAY_MS] 再发，避免 `hold` 还没走完就收到 `resume`
  * 而报「没有进行中的保存」。
  */
-fun TermuxRuntime.sendSaveWorld(core: ServerCore?) {
+fun TermuxRuntime.sendSaveWorld(core: ServerCore?): Boolean {
     val commands = core?.consoleSaveCommands ?: listOf("save-all")
-    if (commands.isEmpty()) return
+    if (commands.isEmpty()) return false
     try {
         sendCommand(commands.first())
     } catch (e: Exception) {
         Log.w("SaveWorld", "发送 ${commands.first()} 失败: ${e.message}")
-        return
+        return false
     }
     commands.drop(1).forEachIndexed { index, cmd ->
         Handler(Looper.getMainLooper()).postDelayed({
@@ -33,6 +33,7 @@ fun TermuxRuntime.sendSaveWorld(core: ServerCore?) {
                 .onFailure { Log.w("SaveWorld", "发送 $cmd 失败: ${it.message}") }
         }, RESUME_DELAY_MS * (index + 1))
     }
+    return true
 }
 
 /** `hold` 与 `resume` 之间的间隔：够 BDS 把刷盘做完，又不至于让用户觉得卡住。 */

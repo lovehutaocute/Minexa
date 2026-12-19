@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.core.content.ContextCompat
 import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.EventLogStore
@@ -58,12 +59,12 @@ class EventLogWidgetService : RemoteViewsService() {
             val views = RemoteViews(context.packageName, R.layout.widget_event_log_item)
             views.setTextViewText(R.id.item_text, text)
             views.setTextViewText(R.id.item_time, time)
-            val color = when (type) {
-                WidgetEventType.JOIN -> 0xFF2FBF87.toInt()
-                WidgetEventType.LEAVE -> 0xFFFFA726.toInt()
-                else -> 0xFF3B4C9C.toInt()
+            val colorRes = when (type) {
+                WidgetEventType.JOIN -> R.color.widget_status_running
+                WidgetEventType.LEAVE -> R.color.widget_status_starting
+                else -> R.color.widget_chat_dot
             }
-            views.setInt(R.id.item_dot, "setColorFilter", color)
+            views.setInt(R.id.item_dot, "setColorFilter", ContextCompat.getColor(context, colorRes))
             return views
         }
 

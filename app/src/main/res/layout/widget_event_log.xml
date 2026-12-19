@@ -1,37 +1,84 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_event_root"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="@drawable/widget_bg"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="8dp">
+    android:background="@drawable/widget_bg">
 
-    <TextView
+    <LinearLayout
+        android:id="@+id/widget_event_root"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/widget_event_title"
-        android:textColor="@color/ink"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="@drawable/widget_card_ripple"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp">
 
-    <ListView
-        android:id="@+id/widget_event_list"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="6dp"
-        android:divider="@null"
-        android:dividerHeight="0dp" />
+        <LinearLayout
+            android:id="@+id/widget_event_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
 
-    <TextView
-        android:id="@+id/widget_event_empty"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:gravity="center"
-        android:text="@string/widget_event_empty"
-        android:textColor="@color/muted"
-        android:textSize="11sp" />
-</LinearLayout>
+            <FrameLayout
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:background="@drawable/widget_badge_bg">
+
+                <ImageView
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/widget_ic_log"
+                    android:contentDescription="@null" />
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:text="@string/widget_event_title"
+                android:textColor="@color/ink"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:maxLines="1" />
+
+            <ImageView
+                android:id="@+id/widget_event_refresh_btn"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:src="@drawable/widget_refresh_icon"
+                android:background="@drawable/widget_icon_btn"
+                android:contentDescription="@string/widget_refresh_cd"
+                android:padding="5dp" />
+        </LinearLayout>
+
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginBottom="4dp"
+            android:background="@color/widget_divider"
+            android:contentDescription="@null" />
+
+        <ListView
+            android:id="@+id/widget_event_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="@color/widget_divider"
+            android:dividerHeight="1dp" />
+
+        <TextView
+            android:id="@+id/widget_event_empty"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="@string/widget_event_empty"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+    </LinearLayout>
+</FrameLayout>

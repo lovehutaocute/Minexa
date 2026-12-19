@@ -1058,11 +1058,11 @@ class McForegroundService : Service() {
          * 组件 Receiver 的 onReceive 必须立刻返回：这些动作是分钟级的，
          * 留在广播回调（含 goAsync 的 PendingResult）里会被系统判定超时并杀进程。
          */
-        fun enqueueWidgetAction(context: Context, action: String) {
+        fun enqueueWidgetAction(context: Context, action: String): Boolean {
             val intent = Intent(context, McForegroundService::class.java)
                 .setAction(ACTION_WIDGET_ACTION)
                 .putExtra(EXTRA_WIDGET_ACTION, action)
-            startServiceSafely(context, intent)
+            return startServiceSafely(context, intent)
         }
 
         /** 把一个定时任务动作交给前台服务执行（理由同 [enqueueWidgetAction]）；返回是否成功发起启动。 */

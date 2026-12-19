@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import androidx.core.content.ContextCompat
 import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.server.PluginManager
@@ -26,7 +27,14 @@ class ModPluginWidgetService : RemoteViewsService() {
 
     class ModPluginFactory(private val context: Context) : RemoteViewsFactory {
 
-        private data class Row(val title: String, val subtitle: String, val icon: Bitmap?, val initial: String)
+        private data class Row(
+            val title: String,
+            val subtitle: String,
+            val icon: Bitmap?,
+            val initial: String,
+            val isSection: Boolean = false,
+            val isEnabled: Boolean = false
+        )
 
         // onDataSetChanged 与 getCount/getViewAt 都在 binder 线程，但可能交错执行，需要可见性保证。
         @Volatile
@@ -55,14 +63,32 @@ class ModPluginWidgetService : RemoteViewsService() {
             val row = rows.getOrNull(position)
             if (row == null) {
                 return RemoteViews(context.packageName, R.layout.widget_mod_plugin_item).apply {
+                    setViewVisibility(R.id.section_header, android.view.View.GONE)
+                    setViewVisibility(R.id.item_row, android.view.View.INVISIBLE)
                     setTextViewText(R.id.item_title, "")
                     setTextViewText(R.id.item_subtitle, "")
                 }
             }
             val views = RemoteViews(context.packageName, R.layout.widget_mod_plugin_item)
+            if (row.isSection) {
+                views.setViewVisibility(R.id.section_header, android.view.View.VISIBLE)
+                views.setViewVisibility(R.id.item_row, android.view.View.GONE)
+                views.setTextViewText(R.id.section_title, row.title)
+                views.setTextViewText(R.id.section_count, row.subtitle)
+                return views
+            }
+            views.setViewVisibility(R.id.section_header, android.view.View.GONE)
+            views.setViewVisibility(R.id.item_row, android.view.View.VISIBLE)
             views.setTextViewText(R.id.item_title, row.title)
             views.setTextViewText(R.id.item_subtitle, row.subtitle)
+            val statusColor = ContextCompat.getColor(
+                context,
+                if (row.isEnabled) R.color.widget_status_running else R.color.muted
+            )
+            views.setInt(R.id.item_status_dot, "setColorFilter", statusColor)
+            views.setTextColor(R.id.item_subtitle, statusColor)
             if (row.icon != null) {
+                views.setViewVisibility(R.id.item_icon, android.view.View.VISIBLE)
                 views.setImageViewBitmap(R.id.item_icon, row.icon)
                 views.setViewVisibility(R.id.item_badge, android.view.View.INVISIBLE)
             } else {
@@ -138,14 +164,17 @@ class ModPluginWidgetService : RemoteViewsService() {
                 if (mods.isNotEmpty()) {
                     list += Row(
                         context.getString(R.string.widget_mod_label),
-                        context.getString(R.string.widget_mod_count, mods.size), null, ""
+                        context.getString(R.string.widget_mod_count, mods.size),
+                        null, "", isSection = true
                     )
                     mods.forEach { mod ->
                         list += Row(
                             mod.baseName,
                             statusText(context, mod.isEnabled),
                             WidgetIconCache.modIcon(File(modsDir, mod.fileName)),
-                            mod.baseName.take(1).uppercase()
+                            mod.baseName.take(1).uppercase(),
+                            isSection = false,
+                            isEnabled = mod.isEnabled
                         )
                     }
                 }
@@ -155,7 +184,8 @@ class ModPluginWidgetService : RemoteViewsService() {
                 if (plugins.isNotEmpty()) {
                     list += Row(
                         context.getString(R.string.widget_plugin_label),
-                        context.getString(R.string.widget_plugin_count, plugins.size), null, ""
+                        context.getString(R.string.widget_plugin_count, plugins.size),
+                        null, "", isSection = true
                     )
                     plugins.forEach { plugin ->
                         val title = plugin.meta?.name ?: plugin.baseName
@@ -163,14 +193,21 @@ class ModPluginWidgetService : RemoteViewsService() {
                             title,
                             statusText(context, plugin.isEnabled),
                             WidgetIconCache.pluginIcon(File(pluginsDir, plugin.fileName)),
-                            title.take(1).uppercase()
+                            title.take(1).uppercase(),
+                            isSection = false,
+                            isEnabled = plugin.isEnabled
                         )
                     }
                 }
                 val signature = buildString {
                     append(dirName).append('\n')
                     list.forEach {
-                        append(it.title).append('\u0001').append(it.subtitle).append('\u0001').append(it.initial).append('\n')
+                        append(if (it.isSection) '1' else '0')
+                            .append(if (it.isEnabled) '1' else '0')
+                            .append('\u0001').append(it.title)
+                            .append('\u0001').append(it.subtitle)
+                            .append('\u0001').append(it.initial)
+                            .append('\n')
                     }
                 }
                 return Snapshot(signature, list)
