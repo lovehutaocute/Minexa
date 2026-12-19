@@ -4,11 +4,13 @@ import android.system.Os
 import android.util.Log
 import com.mineserve.mobile.data.AptMirror
 import com.mineserve.mobile.data.DownloadMirror
+import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.InstallStep
 import com.mineserve.mobile.data.JavaRuntime
 import com.mineserve.mobile.data.JavaVendor
 import com.mineserve.mobile.data.JavaVersion
 import com.mineserve.mobile.data.JvmFlavor
+import com.mineserve.mobile.data.MirrorUrlResolver
 import com.mineserve.mobile.data.ProotDistro
 import com.mineserve.mobile.data.PhpVersion
 import com.mineserve.mobile.data.ServerCore
@@ -162,17 +164,19 @@ internal class JavaAndPhpInstaller(
         val runtimeDir = paths.phpRuntimeDirFor(version).apply { mkdirs() }
         onLog("[php] 正在下载 ${version.displayName} 运行环境（Android 原生构建，约 10MB）...")
         val tarball = File(paths.installer.rootDir, "tmp/php-${version.releaseTag}.tar.gz").apply { parentFile?.mkdirs() }
-        val url = "https://github.com/ItzxDwi/AndroidPHP/releases/download/${version.releaseTag}/${version.tarballAsset}"
-        val mirrors = listOf(
-            "https://ghfast.top/",
-            "https://gh-proxy.com/",
-            "https://cdn.gh-proxy.com/",
-            "https://ghproxy.net/",
-            ""
-        ).map { it + url }
-        val expectedSha = RemoteArtifact.githubAssetSha256(
-            "ItzxDwi", "AndroidPHP", version.releaseTag, version.tarballAsset
+        val releaseTag = "android-php-${version.releaseTag}"
+        val mirrors = MirrorUrlResolver.runtimeAssetUrls(
+            tag = releaseTag,
+            fileName = version.tarballAsset,
+            mirror = DownloadPrefs.downloadMirror(),
+            extraFallbacks = listOf(
+                "https://ghfast.top/https://github.com/ItzxDwi/AndroidPHP/releases/download/${version.releaseTag}/${version.tarballAsset}",
+                "https://github.com/ItzxDwi/AndroidPHP/releases/download/${version.releaseTag}/${version.tarballAsset}"
+            )
         )
+        val expectedSha = RemoteArtifact.githubAssetSha256(
+            "Minexa-Assets", "runtime-assets", releaseTag, version.tarballAsset
+        ) ?: KNOWN_PHP_SHA256[version.tarballAsset]
         if (expectedSha == null) {
             onLog("[php] 提示：拿不到官方校验值，本次只接受 GitHub 直连来源")
         }
@@ -755,6 +759,7 @@ internal class JavaAndPhpInstaller(
     }
 
     fun setDownloadMirror(mirror: DownloadMirror) {
+        DownloadPrefs.setDownloadMirror(mirror)
         paths.installer.preferredMirror = mirror
         termuxInstaller.preferredMirror = mirror
     }
@@ -865,5 +870,8 @@ internal class JavaAndPhpInstaller(
 
     companion object {
         private const val TAG = "JavaAndPhpInstaller"
+        private val KNOWN_PHP_SHA256 = mapOf(
+            "php-android-pm5-latest.tar.gz" to "8108fd9dff93a01a40224e5e1cc554a81604261c29ab0a9b3ea3342fbc736e42"
+        )
     }
 }

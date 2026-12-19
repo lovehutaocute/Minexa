@@ -228,6 +228,10 @@ internal object FclLaunchSpecBuilder {
         // 统一规范化路径（如 /data/user/0 -> /data/data），与 libjli.so 内
         // GetApplicationHomeFromDll() 的 realpath() 结果保持逐字一致。
         val resolvedHome = runCatching { jvmHome.canonicalFile }.getOrElse { jvmHome }
+        val resolvedTmpDir = runCatching { tmpDir.canonicalFile }.getOrElse { tmpDir }
+        if (!resolvedTmpDir.isDirectory) {
+            resolvedTmpDir.mkdirs()
+        }
         val jvmLib = File(resolvedHome, "lib")
         val jvmLibDir = findJvmLibDir(resolvedHome)
         val libJli = findLibJli(resolvedHome)
@@ -236,8 +240,11 @@ internal object FclLaunchSpecBuilder {
         val argv = buildList {
             add(launcherBinary.absolutePath)
             add("-XX:ErrorFile=/proc/self/fd/2")
-            add("-Djava.io.tmpdir=${tmpDir.absolutePath}")
-            add("-Djna.tmpdir=${tmpDir.absolutePath}")
+            add("-Djava.io.tmpdir=${resolvedTmpDir.absolutePath}")
+            add("-Djna.tmpdir=${resolvedTmpDir.absolutePath}")
+            if (expandedArgs.none { it.startsWith("-Dorg.sqlite.tmpdir=") }) {
+                add("-Dorg.sqlite.tmpdir=${resolvedTmpDir.absolutePath}")
+            }
             if (forceForkLaunchMechanism && expandedArgs.none { it.startsWith("-Djdk.lang.Process.launchMechanism=") }) {
                 // targetSdk >= 29 禁止直接 execve app_data_file 里的 lib/jspawnhelper，
                 // 改用 FORK 避免模组/插件通过 ProcessBuilder 起子进程时触发 EACCES。
@@ -259,6 +266,8 @@ internal object FclLaunchSpecBuilder {
                 .map { dir -> runCatching { dir.canonicalFile }.getOrDefault(dir) }
                 .filter { it.isDirectory }
                 .forEach { add(it.absolutePath) }
+            // 允许 libjvm.so dlopen 插件解压到私有 tmpDir 的 .so（如 sqlite-jdbc / JNA）
+            if (resolvedTmpDir.isDirectory) add(resolvedTmpDir.absolutePath)
             add("/system/lib64")
         }.distinct().joinToString(":")
 
@@ -271,7 +280,7 @@ internal object FclLaunchSpecBuilder {
         env["FCL_NATIVEDIR"] = nativeLibDir
         env["POJAV_NATIVEDIR"] = nativeLibDir
         env["HOME"] = serverDir.absolutePath
-        env["TMPDIR"] = tmpDir.absolutePath
+        env["TMPDIR"] = resolvedTmpDir.absolutePath
         env["TERM"] = "xterm-256color"
         env["LANG"] = "en_US.UTF-8"
         if (!timeZoneId.isNullOrBlank()) {

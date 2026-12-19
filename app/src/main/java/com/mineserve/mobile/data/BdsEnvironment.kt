@@ -115,23 +115,55 @@ object BdsSources {
     const val PINNED_RC_FILE = "box64.box64rc"
     const val PINNED_RC_SHA256 = "148f6f8aea0dcac9710a601c8d0267bcb4baef657b7bcd5e6b0b9bf7b7661cd0"
 
-    private const val PINNED_REPO = "lovehutaocute/minexa-bds-assets"
+    private const val PINNED_REPO = MirrorUrlResolver.GITHUB_ASSETS_REPO
+    private const val PINNED_RELEASE_TAG = "bds-box64-$PINNED_TAG"
+    private const val PINNED_TREE_REF = "main"
     private const val PINNED_TREE_PATH = "box64/$PINNED_TAG/"
     private const val DEB_PATH = "/box64-debs/debian/"
 
     /**
      * 固定版本（glibc >= 2.35）的 `box64.xz` + `x86libs.tar.xz` 多镜像清单。
-     * 所有源均指向同一个不可变 Tag (`PINNED_TAG`)，下载后强制校验硬编码 SHA-256，
-     * 避免动态拉取上游 `.deb` 导致 glibc 符号漂移或 SoC 变体包错配。
+     * 所有源均指向不可变路径与发行版（`PINNED_TAG` / `PINNED_RELEASE_TAG`），下载后强制校验硬编码 SHA-256，
+     * 并结合「设置 -> 下载源」动态决定 Gitee / jsDelivr / GitHub 直连与反代的尝试顺序。
      */
     val pinnedBundles: List<DownloadSource>
-        get() = listOf(
-            DownloadSource("jsDelivr CDN", "https://cdn.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TAG/$PINNED_TREE_PATH"),
-            DownloadSource("jsDelivr (fastly)", "https://fastly.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TAG/$PINNED_TREE_PATH"),
-            DownloadSource("jsDelivr (gcore)", "https://gcore.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TAG/$PINNED_TREE_PATH"),
-            DownloadSource("GitHub Release", "https://github.com/$PINNED_REPO/releases/download/$PINNED_TAG/"),
-            DownloadSource("GitHub Raw", "https://raw.githubusercontent.com/$PINNED_REPO/$PINNED_TAG/$PINNED_TREE_PATH")
-        )
+        get() {
+            val giteeRelease = DownloadSource(
+                "Gitee Release",
+                "${MirrorUrlResolver.GITEE_RELEASE_BASE}/$PINNED_RELEASE_TAG/"
+            )
+            val githubRelease = DownloadSource(
+                "GitHub Release",
+                "${MirrorUrlResolver.GITHUB_RELEASE_BASE}/$PINNED_RELEASE_TAG/"
+            )
+            val jsdelivrSources = listOf(
+                DownloadSource("jsDelivr CDN", "https://cdn.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TREE_REF/$PINNED_TREE_PATH"),
+                DownloadSource("jsDelivr (fastly)", "https://fastly.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TREE_REF/$PINNED_TREE_PATH"),
+                DownloadSource("jsDelivr (gcore)", "https://gcore.jsdelivr.net/gh/$PINNED_REPO@$PINNED_TREE_REF/$PINNED_TREE_PATH")
+            )
+            val rawMirror = DownloadPrefs.downloadMirror()
+            val mirror = MirrorUrlResolver.effectiveMirror(rawMirror)
+            val githubProxied = MirrorUrlResolver.githubUrls(
+                url = githubRelease.url,
+                mirror = rawMirror,
+                includeDirect = false
+            ).map { url ->
+                val label = url.substringAfter("https://").substringBefore("/")
+                DownloadSource(label, url)
+            }
+            val rawFallback = DownloadSource(
+                "GitHub Raw",
+                "https://raw.githubusercontent.com/$PINNED_REPO/$PINNED_TREE_REF/$PINNED_TREE_PATH"
+            )
+            return when {
+                mirror == DownloadMirror.GitHub ->
+                    listOf(githubRelease) + jsdelivrSources + githubProxied + giteeRelease + rawFallback
+                mirror.proxyPrefix.isNotEmpty() ->
+                    githubProxied + listOf(giteeRelease) + jsdelivrSources + githubRelease + rawFallback
+                else ->
+                    listOf(giteeRelease) + jsdelivrSources + githubProxied + githubRelease + rawFallback
+            }
+        }
 
     fun artifactUrl(source: DownloadSource, fileName: String): String = source.url + fileName
 

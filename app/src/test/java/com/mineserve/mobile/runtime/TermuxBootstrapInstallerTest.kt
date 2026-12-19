@@ -18,13 +18,17 @@ import java.io.File
 class TermuxBootstrapInstallerTest {
 
     @Test
-    fun `bootstrapUrl builds mirror and direct GitHub URLs`() {
+    fun `bootstrapUrl builds mirror, gitee and direct GitHub URLs`() {
         assertEquals(
-            "https://gh-proxy.com/https://github.com/termux/termux-packages/releases/download/${TermuxBootstrapInstaller.BOOTSTRAP_VERSION}/bootstrap-aarch64.zip",
+            "https://gitee.com/minexa-assets/runtime-assets/releases/download/${TermuxBootstrapInstaller.BOOTSTRAP_RELEASE_TAG}/bootstrap-aarch64.zip",
+            TermuxBootstrapInstaller.bootstrapUrl(DownloadMirror.Gitee, "aarch64")
+        )
+        assertEquals(
+            "https://gh-proxy.com/https://github.com/Minexa-Assets/runtime-assets/releases/download/${TermuxBootstrapInstaller.BOOTSTRAP_RELEASE_TAG}/bootstrap-aarch64.zip",
             TermuxBootstrapInstaller.bootstrapUrl(DownloadMirror.GhProxy, "aarch64")
         )
         assertEquals(
-            "https://github.com/termux/termux-packages/releases/download/${TermuxBootstrapInstaller.BOOTSTRAP_VERSION}/bootstrap-aarch64.zip",
+            "https://github.com/Minexa-Assets/runtime-assets/releases/download/${TermuxBootstrapInstaller.BOOTSTRAP_RELEASE_TAG}/bootstrap-aarch64.zip",
             TermuxBootstrapInstaller.bootstrapUrl(DownloadMirror.GitHub, "aarch64")
         )
     }

@@ -24,12 +24,13 @@ import com.mineserve.mobile.service.McForegroundService
 
 class MainActivity : ComponentActivity() {
 
-    private companion object {
+    companion object {
         /** 见 onCreate 里的授权入口。 */
         const val EXTRA_REQUEST_VPN = "request_vpn"
+        /** 应用外 AI 悬浮窗点击直达 AI 智能体对话页。 */
+        const val EXTRA_OPEN_AI_AGENT = "open_ai_agent"
 
-
-        const val TAG = "MainActivity"
+        private const val TAG = "MainActivity"
     }
 
     // Android 13+ 通知权限运行时申请
@@ -100,6 +101,10 @@ class MainActivity : ComponentActivity() {
         // 更新通知点击进入：通知带 open_update extra，通知 MainActivity 打开更新对话框
         if (intent?.getBooleanExtra("open_update", false) == true) {
             McApplication.get().requestOpenUpdate()
+        }
+        // 应用外 AI 悬浮窗点击进入：直达 AI 智能体页
+        if (intent?.getBooleanExtra(EXTRA_OPEN_AI_AGENT, false) == true) {
+            McApplication.get().requestOpenAiAgent()
         }
         setContent {
             // 主题包与外观自定义均是全局状态：切换后这里重组，整棵树同步换肤（不重建 Activity）。
@@ -193,6 +198,9 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra("open_update", false)) {
             McApplication.get().requestOpenUpdate()
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_AI_AGENT, false)) {
+            McApplication.get().requestOpenAiAgent()
         }
     }
 

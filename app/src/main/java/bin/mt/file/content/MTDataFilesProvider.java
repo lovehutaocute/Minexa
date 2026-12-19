@@ -71,37 +71,94 @@ public class MTDataFilesProvider extends DocumentsProvider {
         }
     }
 
+    private String ensurePackageName() {
+        if (packageName == null) {
+            Context context = getContext();
+            if (context != null) {
+                packageName = context.getPackageName();
+            }
+        }
+        return packageName;
+    }
+
     private void ensurePathsInitialized() {
-        if (pathsInitialized) {
+        if (pathsInitialized && dataDir != null) {
             return;
         }
         synchronized (this) {
-            if (pathsInitialized) {
+            if (pathsInitialized && dataDir != null) {
                 return;
             }
+            Context context = getContext();
+            if (context == null) {
+                return;
+            }
+            if (packageName == null) {
+                packageName = context.getPackageName();
+            }
             try {
-                Context context = getContext();
-                if (context != null) {
-                    if (packageName == null) {
-                        packageName = context.getPackageName();
-                    }
-                    dataDir = context.getFilesDir().getParentFile();
+                File filesDir = context.getFilesDir();
+                if (filesDir != null) {
+                    dataDir = filesDir.getParentFile();
                     if (dataDir != null) {
                         String dataDirPath = dataDir.getPath();
                         if (dataDirPath.startsWith("/data/user/")) {
                             userDeDataDir = new File("/data/user_de/" + dataDirPath.substring(11));
                         }
                     }
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+            try {
+                File externalFilesDir = context.getExternalFilesDir(null);
+                if (externalFilesDir != null) {
+                    androidDataDir = externalFilesDir.getParentFile();
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+            try {
+                androidObbDir = context.getObbDir();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+            // 仅在核心 dataDir 解析成功后标记已初始化，避免异常时永久锁死为 null
+            if (dataDir != null) {
+                pathsInitialized = true;
+            }
+        }
+    }
+
+    /**
+     * 若早期查询时外置存储尚未挂载就绪导致 androidDataDir / androidObbDir 仍为 null，
+     * 在列出根目录子项时轻量补查缺失项，避免整个进程生命周期内都看不到 android_data / android_obb。
+     */
+    private void retryExternalDirsIfMissing() {
+        if (androidDataDir != null && androidObbDir != null) {
+            return;
+        }
+        synchronized (this) {
+            Context context = getContext();
+            if (context == null) {
+                return;
+            }
+            if (androidDataDir == null) {
+                try {
                     File externalFilesDir = context.getExternalFilesDir(null);
                     if (externalFilesDir != null) {
                         androidDataDir = externalFilesDir.getParentFile();
                     }
-                    androidObbDir = context.getObbDir();
+                } catch (Exception e) {
+                    e.printStackTrace();
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
-            } finally {
-                pathsInitialized = true;
+            }
+            if (androidObbDir == null) {
+                try {
+                    androidObbDir = context.getObbDir();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
             }
         }
     }
@@ -118,9 +175,10 @@ public class MTDataFilesProvider extends DocumentsProvider {
      */
     private File getFileForDocId(String docId, boolean checkExists) throws FileNotFoundException {
         ensurePathsInitialized();
+        String pkg = ensurePackageName();
         String filename = docId;
-        if (filename.startsWith(packageName)) {
-            filename = filename.substring(packageName.length());
+        if (pkg != null && filename != null && filename.startsWith(pkg)) {
+            filename = filename.substring(pkg.length());
         } else {
             throw new FileNotFoundException(docId + " not found");
         }
@@ -141,7 +199,7 @@ public class MTDataFilesProvider extends DocumentsProvider {
             subPath = filename.substring(i + 1);
         }
         File f = null;
-        if (type.equalsIgnoreCase("data")) {
+        if (type.equalsIgnoreCase("data") && dataDir != null) {
             f = new File(dataDir, subPath);
         } else if (type.equalsIgnoreCase("android_data") && androidDataDir != null) {
             f = new File(androidDataDir, subPath);
@@ -165,13 +223,18 @@ public class MTDataFilesProvider extends DocumentsProvider {
 
     @Override
     public Cursor queryRoots(String[] projection) {
-        final ApplicationInfo applicationInfo = getContext().getApplicationInfo();
-        final String applicationName = applicationInfo.loadLabel(getContext().getPackageManager()).toString();
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_ROOT_PROJECTION);
+        final Context context = getContext();
+        if (context == null) {
+            return result;
+        }
+        final String pkg = ensurePackageName();
+        final ApplicationInfo applicationInfo = context.getApplicationInfo();
+        final String applicationName = applicationInfo.loadLabel(context.getPackageManager()).toString();
         final MatrixCursor.RowBuilder row = result.newRow();
-        row.add(Root.COLUMN_ROOT_ID, packageName);
-        row.add(Root.COLUMN_DOCUMENT_ID, packageName);
-        row.add(Root.COLUMN_SUMMARY, packageName);
+        row.add(Root.COLUMN_ROOT_ID, pkg);
+        row.add(Root.COLUMN_DOCUMENT_ID, pkg);
+        row.add(Root.COLUMN_SUMMARY, pkg);
         row.add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_IS_CHILD);
         row.add(Root.COLUMN_TITLE, applicationName);
         row.add(Root.COLUMN_MIME_TYPES, "*/*");
@@ -192,9 +255,15 @@ public class MTDataFilesProvider extends DocumentsProvider {
             parentDocumentId = parentDocumentId.substring(0, parentDocumentId.length() - 1);
         }
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
+        final boolean alreadyInitialized = pathsInitialized;
         final File parent = getFileForDocId(parentDocumentId);
         if (parent == null) {
-            includeFile(result, parentDocumentId + "/data", dataDir);
+            if (alreadyInitialized) {
+                retryExternalDirsIfMissing();
+            }
+            if (dataDir != null) {
+                includeFile(result, parentDocumentId + "/data", dataDir);
+            }
             if (androidDataDir != null && androidDataDir.exists()) {
                 includeFile(result, parentDocumentId + "/android_data", androidDataDir);
             }
@@ -477,15 +546,15 @@ public class MTDataFilesProvider extends DocumentsProvider {
         } else if (file.canWrite()) {
             flags |= Document.FLAG_SUPPORTS_WRITE;
         }
-        //noinspection ConstantConditions
-        if (file.getParentFile().canWrite()) {
+        File parentFile = file.getParentFile();
+        if (parentFile != null && parentFile.canWrite()) {
             flags |= Document.FLAG_SUPPORTS_DELETE;
             flags |= Document.FLAG_SUPPORTS_RENAME;
         }
         String path = file.getPath();
         final String displayName;
         boolean addExtras = false;
-        if (path.equals(dataDir.getPath())) {
+        if (dataDir != null && path.equals(dataDir.getPath())) {
             displayName = "data";
         } else if (androidDataDir != null && path.equals(androidDataDir.getPath())) {
             displayName = "android_data";

@@ -34,7 +34,17 @@ data class CrashInsight(
         appendLine("# Minexa 崩溃分析报告")
         appendLine()
         appendLine("- 崩溃 ID：`$crashId`")
-        appendLine("- 环境：${env.core} ${env.coreVersion} / MC ${env.mcVersion} / Java ${env.javaVersion}（${env.javaVendor}）")
+        val coreSummary = buildString {
+            append(env.core)
+            val cv = env.coreVersion.trim()
+            if (cv.isNotEmpty() &&
+                !cv.equals(env.core.trim(), ignoreCase = true) &&
+                !cv.equals(env.mcVersion.trim(), ignoreCase = true)
+            ) {
+                append(' ').append(cv)
+            }
+        }
+        appendLine("- 环境：$coreSummary / MC ${env.mcVersion} / Java ${env.javaVersion}（${env.javaVendor}）")
         appendLine("- 退出码：${trigger.exitCode}${if (trigger.userStop) "（用户主动停止）" else ""}")
         appendLine("- 分析置信度：${primaryCause?.confidence ?: "low"}")
         appendLine()
@@ -67,7 +77,7 @@ data class CrashInsight(
         if (similar.isNotEmpty()) {
             appendLine("## 相似历史故障")
             similar.forEach {
-                appendLine("- `$it.crashId` ${it.causeLabel}（相似度 ${(it.similarity * 100).toInt()}%，结果：${it.resolution}）")
+                appendLine("- `${it.crashId}` ${it.causeLabel}（相似度 ${(it.similarity * 100).toInt()}%，结果：${it.resolution}）")
             }
             appendLine()
         }

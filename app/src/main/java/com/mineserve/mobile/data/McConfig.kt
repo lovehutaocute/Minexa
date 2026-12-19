@@ -167,6 +167,7 @@ enum class DownloadMirror(
     val retired: Boolean = false
 ) {
     Auto("自动（镜像优先）", ""),
+    Gitee("Gitee 国内源", "https://gitee.com"),
     GhProxy("gh-proxy.com", "https://gh-proxy.com"),
     GhproxyNet("ghproxy.net", "https://ghproxy.net"),
     Nxnow("gh.nxnow.top", "https://gh.nxnow.top"),
@@ -176,10 +177,10 @@ enum class DownloadMirror(
     CdnGhProxy("cdn.gh-proxy.com", "https://cdn.gh-proxy.com", retired = true),
     GitHub("GitHub 直连", "https://github.com");
 
-    /** GitHub 反代前缀（直连为空串，反代如 `"https://gh-proxy.com/"`）。 */
+    /** GitHub 反代前缀（直连/Gitee/自动为空串，反代如 `"https://gh-proxy.com/"`）。 */
     val proxyPrefix: String
         get() = when {
-            baseUrl.isEmpty() || baseUrl == "https://github.com" -> ""
+            baseUrl.isEmpty() || this == GitHub || this == Gitee -> ""
             else -> baseUrl.substringBefore("https://github.com").trimEnd('/') + "/"
         }
 

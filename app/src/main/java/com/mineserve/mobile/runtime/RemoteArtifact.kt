@@ -72,11 +72,9 @@ object RemoteArtifact {
      */
     fun githubAssetSha256(owner: String, repo: String, tag: String, assetName: String): String? {
         val api = "https://api.github.com/repos/$owner/$repo/releases/tags/$tag"
-        // 只有 cdn.gh-proxy.com 实测能代理 api.github.com；ghfast.top / gh-proxy.com / ghproxy.net
-        // 对 api 请求一律返回 403，套上去只会白跑一轮。直连放最后兜底。
-        val candidates = listOf(
-            "https://cdn.gh-proxy.com/$api",
-            api
+        val candidates = com.mineserve.mobile.data.MirrorUrlResolver.githubApiUrls(
+            apiUrl = api,
+            includeStaticProxiesAsLastResort = false
         )
         for (url in candidates) {
             val sha = runCatching { fetchAssetDigest(url, assetName) }.getOrNull()

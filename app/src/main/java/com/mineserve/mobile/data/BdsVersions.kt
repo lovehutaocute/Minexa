@@ -619,17 +619,42 @@ object BdsVersionCatalogLoader {
     }
 
     /**
-     * 一个原始地址对应的全部候选通道（第一个就是它自己）。
+     * 一个原始地址对应的全部候选通道（已接入全局 [DownloadMirror] 与系统语言策略）。
      *
      * 只对 `raw.githubusercontent.com` 做镜像：其它域名（minecraft.net 的
      * 官方链接接口、CDN）没有等价的加速通道，套上去只会多一次无效请求。
      */
-    internal fun mirrorUrls(url: String): List<String> {
+    internal fun mirrorUrls(
+        url: String,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        isChinese: Boolean = MirrorUrlResolver.isChineseLocale()
+    ): List<String> {
+        if (!url.startsWith(RAW_GITHUB)) return listOf(url)
+        val effective = MirrorUrlResolver.effectiveMirror(mirror, isChinese)
+        val rawCandidates = MirrorUrlResolver.githubUrls(
+            url = url,
+            mirror = mirror,
+            includeDirect = true,
+            isChinese = isChinese
+        )
+        val apiCandidates = githubContentsApi(url)?.let { apiUrl ->
+            MirrorUrlResolver.githubApiUrls(
+                apiUrl = apiUrl,
+                mirror = mirror,
+                isChinese = isChinese,
+                includeStaticProxiesAsLastResort = false
+            )
+        }.orEmpty()
         val out = LinkedHashSet<String>()
-        out += url
-        if (url.startsWith(RAW_GITHUB)) {
-            GH_PROXIES.forEach { proxy -> out += proxy + url }
-            githubContentsApi(url)?.let { out += it }
+        if (effective == DownloadMirror.GitHub) {
+            out += url
+            apiCandidates.firstOrNull { !it.startsWith("https://cdn.gh-proxy.com/") }?.let { out += it }
+            out += rawCandidates
+            out += apiCandidates
+        } else {
+            out += rawCandidates.filterNot { it == url }
+            out += apiCandidates
+            out += url
         }
         return out.toList()
     }
@@ -651,7 +676,7 @@ object BdsVersionCatalogLoader {
     }
 
     private fun fetchTextOnce(url: String): String {
-        val isApi = url.startsWith("https://api.github.com/")
+        val isApi = url.startsWith("https://api.github.com/") || url.contains("://api.github.com/")
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 12_000
@@ -689,17 +714,6 @@ object BdsVersionCatalogLoader {
     }
 
     private const val RAW_GITHUB = "https://raw.githubusercontent.com/"
-
-    /**
-     * raw.githubusercontent 的加速通道。
-     *
-     * 只用「把原始地址拼在域名后面」这一种形态的代理；它们在 2026-11 实测可用。
-     * 失败会被跳过，顺序不影响正确性，只影响快慢。
-     */
-    private val GH_PROXIES = listOf(
-        "https://gh-proxy.com/",
-        "https://ghfast.top/"
-    )
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)

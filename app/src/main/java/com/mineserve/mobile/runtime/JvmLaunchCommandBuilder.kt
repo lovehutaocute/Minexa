@@ -49,6 +49,13 @@ internal class JvmLaunchCommandBuilder(
         }
     }
 
+    fun buildHostFclJvmEnv(jvmFlavor: JvmFlavor): Map<String, String> = buildMap {
+        val preloads = preloadLibs(jvmFlavor, JavaVendor.Fcl)
+        if (preloads.isNotEmpty()) {
+            put("LD_PRELOAD", preloads.joinToString(":"))
+        }
+    }
+
     fun assertLaunchCommandComplete(
         command: String,
         tag: String,

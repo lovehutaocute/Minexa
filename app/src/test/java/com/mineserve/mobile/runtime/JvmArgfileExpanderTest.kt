@@ -114,5 +114,14 @@ class JvmArgfileExpanderTest {
         )
         assertEquals(canonHome.absolutePath, spec.env["JAVA_HOME"])
         assertEquals(File(canonHome, "lib/libjli.so").absolutePath, spec.env["EC_LIBJLI"])
+        val canonTmp = tmpDir.canonicalFile.absolutePath
+        org.junit.Assert.assertTrue(
+            "LD_LIBRARY_PATH must include private tmpDir so SQLite/JNA .so can be dlopened, got: $ld",
+            ":$ld:".contains(":$canonTmp:")
+        )
+        org.junit.Assert.assertTrue(spec.argv.contains("-Djava.io.tmpdir=$canonTmp"))
+        org.junit.Assert.assertTrue(spec.argv.contains("-Djna.tmpdir=$canonTmp"))
+        org.junit.Assert.assertTrue(spec.argv.contains("-Dorg.sqlite.tmpdir=$canonTmp"))
+        assertEquals(canonTmp, spec.env["TMPDIR"])
     }
 }

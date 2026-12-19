@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <limits.h>
+#include <malloc.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -35,19 +36,58 @@
         fflush(stderr);                                              \
     } while (0)
 
-static void disable_heap_tagging(void) {
-    int (*mallopt_ptr)(int, int) = (int (*)(int, int)) dlsym(RTLD_DEFAULT, "mallopt");
-    if (mallopt_ptr) {
-        int r = mallopt_ptr(55, 0);
-        LOGI("disable_heap_tagging: mallopt(55, 0) = %d", r);
-        if (r) return;
+#ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
+#define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
+#endif
+#ifndef M_HEAP_TAGGING_LEVEL_NONE
+#define M_HEAP_TAGGING_LEVEL_NONE 0
+#endif
+#define ANDROID_MALLOPT_SET_HEAP_TAGGING_LEVEL 8
+
+static int g_heap_tag_attempted = 0;
+static int g_heap_tag_disabled = 0;
+static int g_heap_tag_mallopt_ret = -1;
+static int g_heap_tag_android_ret = -1;
+
+/*
+ * 在任何堆分配之前（.init_array 构造函数阶段）关闭 bionic 堆指针标签（TBI / MTE）：
+ *   1. Android 12+（API 31+）：公开 mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL=-204, 0)，返回 1 表示成功
+ *   2. Android 11（API 30）：私有 android_mallopt(8, &level, sizeof(level))，返回 true 表示成功
+ * 构造函数中不调用 LOGI / fprintf，避免在关标签之前触发堆分配。
+ */
+__attribute__((constructor))
+static void disable_heap_tagging_early(void) {
+    if (g_heap_tag_attempted) return;
+    g_heap_tag_attempted = 1;
+    int r = mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
+    g_heap_tag_mallopt_ret = r;
+    if (r != 0) {
+        g_heap_tag_disabled = 1;
+        return;
     }
     bool (*android_mp)(int, void *, size_t) =
         (bool (*)(int, void *, size_t)) dlsym(RTLD_DEFAULT, "android_mallopt");
     if (android_mp) {
-        int lv = 0;
-        android_mp(8, &lv, sizeof(lv));
+        int lv = M_HEAP_TAGGING_LEVEL_NONE;
+        bool ok = android_mp(ANDROID_MALLOPT_SET_HEAP_TAGGING_LEVEL, &lv, sizeof(lv));
+        g_heap_tag_android_ret = ok ? 1 : 0;
+        if (ok) {
+            g_heap_tag_disabled = 1;
+        }
     }
+}
+
+static void disable_heap_tagging(void) {
+    if (!g_heap_tag_attempted) {
+        disable_heap_tagging_early();
+    }
+    LOGI("disable_heap_tagging: disabled=%d mallopt(%d, %d)=%d android_mallopt(%d)=%d",
+         g_heap_tag_disabled,
+         M_BIONIC_SET_HEAP_TAGGING_LEVEL,
+         M_HEAP_TAGGING_LEVEL_NONE,
+         g_heap_tag_mallopt_ret,
+         ANDROID_MALLOPT_SET_HEAP_TAGGING_LEVEL,
+         g_heap_tag_android_ret);
 }
 
 typedef int JLI_Launch_t(

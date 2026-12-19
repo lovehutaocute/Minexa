@@ -21,8 +21,9 @@
 -keep public class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep public class bin.mt.file.content.MTDataFilesProvider { *; }
--keep public class bin.mt.file.content.MTDataFilesWakeUpActivity { *; }
+# MTDataFilesProvider（https://github.com/L-JINBIN/MTDataFilesProvider）完整保留，防止 Release R8 裁剪或改名导致更新后失效
+-keep public class bin.mt.file.content.** { *; }
+-keepclassmembers class bin.mt.file.content.** { *; }
 
 # ---------- AI Agent 动态 DEX 宿主契约与运行库边界 ----------
 # 1) 必须原样保留公共接口与数据模型，防止 R8 改名导致联网下载的 ai-agent-runtime.dex 反射/调用失败。

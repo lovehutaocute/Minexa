@@ -204,13 +204,8 @@ internal class CoreVersionCatalog(
         return DownloadSourceHealth.rank(ordered).map { CoreDownload(it, official.sha1, official.sha256) }
     }
 
-    private fun githubMirrors(url: String): List<String> = listOf(
-        "https://ghfast.top/$url",
-        "https://gh-proxy.com/$url",
-        "https://cdn.gh-proxy.com/$url",
-        "https://ghproxy.net/$url",
-        url
-    ).distinct()
+    private fun githubMirrors(url: String): List<String> =
+        com.mineserve.mobile.data.MirrorUrlResolver.githubUrls(url)
 
     private fun resolvePaperUrl(version: String): CoreDownload {
         val buildsUrl = "https://fill.papermc.io/v3/projects/paper/versions/$version/builds"
@@ -781,13 +776,7 @@ internal class CoreVersionCatalog(
     private fun fetchGithubJson(url: String): JsonObject = fetchGithubJsonElement(url).jsonObject
 
     private fun fetchGithubJsonElement(url: String): JsonElement {
-        val candidates = listOf(
-            url,
-            "https://cdn.gh-proxy.com/$url",
-            "https://ghfast.top/$url",
-            "https://gh-proxy.com/$url",
-            "https://ghproxy.net/$url"
-        ).distinct()
+        val candidates = com.mineserve.mobile.data.MirrorUrlResolver.githubApiUrls(url)
         var last: Exception? = null
         for (candidate in candidates) {
             try {

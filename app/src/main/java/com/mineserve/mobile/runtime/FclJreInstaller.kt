@@ -2,7 +2,10 @@ package com.mineserve.mobile.runtime
 
 import android.content.Context
 import android.util.Log
+import com.mineserve.mobile.data.DownloadMirror
+import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.JavaVersion
+import com.mineserve.mobile.data.MirrorUrlResolver
 import com.mineserve.mobile.data.MultiThreadDownloader
 import java.io.File
 import java.io.FileOutputStream
@@ -24,13 +27,21 @@ data class FclJrePackage(
     val releaseTag: String,
     val sizeBytes: Long,
     val sha256: String,
-    val urls: List<String>
+    internal val extraFallbacks: List<String> = emptyList()
 ) {
     /** 上游包文件名，形如 `jre21-aarch64.ecpkg`。 */
     val fileName: String get() = "jre${majorVersion}-aarch64.ecpkg"
 
     /** 主版本号数字，用于拼包名与目录名。 */
     val majorVersion: Int get() = version.name.removePrefix("Java").toInt()
+
+    /** 按当前系统语言与「设置 -> 下载源」动态排序的候选地址。 */
+    val urls: List<String>
+        get() = MirrorUrlResolver.runtimeAssetUrls(
+            tag = releaseTag,
+            fileName = fileName,
+            extraFallbacks = extraFallbacks
+        )
 }
 
 /**
@@ -49,41 +60,38 @@ data class FclJrePackage(
  */
 object FclJrePackages {
 
-    private const val TAG_RELEASE = "2026-08-07"
-    private const val GITEE = "https://gitee.com/venti1112/EdgeCubePackage-JRE/releases/download"
-    private const val GITHUB = "https://github.com/venti1112/EdgeCubePackage-JRE/releases/download"
+    private const val TAG_RELEASE = "fcl-jre-2026-08-07"
+    private const val UPSTREAM_GITEE_JRE25 =
+        "https://gitee.com/venti1112/EdgeCubePackage-JRE/releases/download/2026-08-07/jre25-aarch64.ecpkg"
 
-    private fun urlsFor(id: String): List<String> = listOf(
-        // Gitee 优先（国内直连稳定，且是上游发布的主站）；GitHub 直连及其反代兜底。
-        // 反代只保留 2026-10 实测可用的三个；所有源都指向同一个文件名，SHA256 校验不变。
-        "$GITEE/$TAG_RELEASE/$id-aarch64.ecpkg",
-        "$GITHUB/$TAG_RELEASE/$id-aarch64.ecpkg",
-        "https://ghfast.top/$GITHUB/$TAG_RELEASE/$id-aarch64.ecpkg",
-        "https://gh-proxy.com/$GITHUB/$TAG_RELEASE/$id-aarch64.ecpkg",
-        "https://cdn.gh-proxy.com/$GITHUB/$TAG_RELEASE/$id-aarch64.ecpkg"
-    )
+    fun orderedUrlsFor(pkg: FclJrePackage, mirror: DownloadMirror = DownloadPrefs.downloadMirror()): List<String> =
+        MirrorUrlResolver.runtimeAssetUrls(
+            tag = pkg.releaseTag,
+            fileName = pkg.fileName,
+            mirror = mirror,
+            extraFallbacks = pkg.extraFallbacks
+        )
 
     val all: List<FclJrePackage> = listOf(
         FclJrePackage(
             version = JavaVersion.Java17,
             releaseTag = TAG_RELEASE,
             sizeBytes = 37_218_898L,
-            sha256 = "95e03b5cc2237d21be92e8434ac64d7ae50dc02c8ba89b78040bd45e6effbe3b",
-            urls = urlsFor("jre17")
+            sha256 = "95e03b5cc2237d21be92e8434ac64d7ae50dc02c8ba89b78040bd45e6effbe3b"
         ),
         FclJrePackage(
             version = JavaVersion.Java21,
             releaseTag = TAG_RELEASE,
             sizeBytes = 45_100_821L,
-            sha256 = "c7f4ad8249091f69995f444b5b330252bd3f1b7ed7ac17794b629300e0008f27",
-            urls = urlsFor("jre21")
+            sha256 = "c7f4ad8249091f69995f444b5b330252bd3f1b7ed7ac17794b629300e0008f27"
         ),
         FclJrePackage(
             version = JavaVersion.Java25,
             releaseTag = TAG_RELEASE,
             sizeBytes = 62_557_078L,
             sha256 = "ed6da3924ec56da07fd48325455a2fd54040ef6848f8687a74d49712b21fcf57",
-            urls = urlsFor("jre25")
+            // jre25 (~59.7MB) 暂未同步至 minexa-assets Gitee Release，保留上游同校验 Gitee 直链作国内兜底
+            extraFallbacks = listOf(UPSTREAM_GITEE_JRE25)
         )
     )
 
@@ -186,7 +194,7 @@ class FclJreInstaller(context: Context) {
             archive.delete()
             var downloaded = false
             var lastError: String? = null
-            pkg.urls.forEachIndexed { index, url ->
+            FclJrePackages.orderedUrlsFor(pkg).forEachIndexed { index, url ->
                 if (downloaded) return@forEachIndexed
                 onLog?.invoke(
                     "[fcl-jre] 开始下载 ${pkg.fileName}（${pkg.sizeBytes / 1024 / 1024} MB）" +

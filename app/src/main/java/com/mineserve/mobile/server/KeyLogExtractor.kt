@@ -71,6 +71,9 @@ object KeyLogExtractor {
         "/WARN]: Could not",
         "Could not create the Java Virtual Machine",
         "Error occurred during initialization of VM",
+        "A fatal error has been detected",
+        "Problematic frame:",
+        "Unsupported Java detected",
         "Invalid or corrupt jarfile",
         "Server stop requested",
         "Quit correctly"

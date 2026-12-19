@@ -231,19 +231,55 @@ internal class LaunchPlanResolver(
             fallback
         } else launchJava
 
-        val finalLaunchJava = if (coreType == ServerCore.Allay && effectiveLaunchJava.ordinal < JavaVersion.Java21.ordinal) {
-            requireVersionInVendor(JavaVersion.Java21, "Allay 需要 Java 21 运行（当前 ${effectiveLaunchJava.displayName} 未满足）")
-            if (!termux.isJavaInstalled(JavaVersion.Java21, launchVendor)) {
-                throw RuntimeException("Allay 需要 Java 21 运行（当前 ${effectiveLaunchJava.displayName} 未满足），请先安装 Java 21 后重试")
+        val maxSupported = if (coreType != ServerCore.Forge) {
+            maxSupportedJavaForMinecraft(mcVersion, coreType)
+        } else null
+        val ceilingAlignedJava = if (maxSupported != null && effectiveLaunchJava.ordinal > maxSupported.ordinal) {
+            val distro = config.prootDistro
+            val supportedInVendor = JavaVersion.entries
+                .filter { it.ordinal <= maxSupported.ordinal && launchVendor.provides(it, distro) }
+            val fallback = supportedInVendor
+                .filter { termux.isJavaInstalled(it, launchVendor) }
+                .lastOrNull()
+                ?: run {
+                    val supportedText = JavaVersion.entries
+                        .filter { it.ordinal <= maxSupported.ordinal }
+                        .joinToString(" 或 ") { it.displayName }
+                    val vendorAdvice = if (supportedInVendor.isNotEmpty()) {
+                        val offerText = supportedInVendor.joinToString(" / ") { it.displayName }
+                        "尚未安装 $offerText。请在「运行环境」安装 $offerText 后重试"
+                    } else {
+                        "不提供 $supportedText。请在「运行环境」里改用 Termux JDK（提供 Java 11）或 PRoot 容器（提供 Java 8 / 11）后重试"
+                    }
+                    throw RuntimeException(
+                        "${coreType.displayName} $mcVersion 需要 $supportedText 运行（不支持 ${effectiveLaunchJava.displayName}），" +
+                            "而当前来源「${launchVendor.logName}」$vendorAdvice；" +
+                            "为避免换掉你选择的运行链路，这里不会自动切换来源。"
+                    )
+                }
+            termux.emitLog(
+                "[startMc] ${coreType.displayName} $mcVersion 不支持 ${effectiveLaunchJava.displayName} 运行" +
+                    "（最高支持到 ${maxSupported.displayName}），已自动切换 ${fallback.displayName}"
+            )
+            runCatching {
+                repo.updateAndSaveConfig { it.copy(selectedJavaVersion = fallback) }
             }
-            termux.emitLog("[startMc] Allay 需要 Java 21 及以上（当前 ${effectiveLaunchJava.displayName}），已自动切换")
+            fallback
+        } else effectiveLaunchJava
+
+        val finalLaunchJava = if (coreType == ServerCore.Allay && ceilingAlignedJava.ordinal < JavaVersion.Java21.ordinal) {
+            requireVersionInVendor(JavaVersion.Java21, "Allay 需要 Java 21 运行（当前 ${ceilingAlignedJava.displayName} 未满足）")
+            if (!termux.isJavaInstalled(JavaVersion.Java21, launchVendor)) {
+                throw RuntimeException("Allay 需要 Java 21 运行（当前 ${ceilingAlignedJava.displayName} 未满足），请先安装 Java 21 后重试")
+            }
+            termux.emitLog("[startMc] Allay 需要 Java 21 及以上（当前 ${ceilingAlignedJava.displayName}），已自动切换")
             runCatching {
                 repo.updateAndSaveConfig { it.copy(selectedJavaVersion = JavaVersion.Java21) }
             }
             JavaVersion.Java21
-        } else effectiveLaunchJava
+        } else ceilingAlignedJava
 
-        return effectiveLaunchJava to finalLaunchJava
+        return ceilingAlignedJava to finalLaunchJava
     }
 
     /** 按核心类型解析最终 JVM 启动参数（如 `@unix_args.txt`、`-cp ... Main`、`-jar ...`）。 */

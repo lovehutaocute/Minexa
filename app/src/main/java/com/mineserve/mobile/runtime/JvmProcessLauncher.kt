@@ -84,7 +84,7 @@ internal class JvmProcessLauncher(
             )
         }
 
-        val jvmTmpDir = paths.serverTmpDirFor(serverDir).apply { mkdirs() }
+        val jvmTmpDir = paths.prepareCleanServerTmpDir(serverDir)
         val nativeAccessArg = if (javaVersion == JavaVersion.Java25) "--enable-native-access=ALL-UNNAMED " else ""
         val trustStoreArgs = if (javaVendor == JavaVendor.Termux) {
             val decision = trustStoreManager.javaTrustStoreDecision(javaVersion)
@@ -115,10 +115,10 @@ internal class JvmProcessLauncher(
             if (appendNogui) add("nogui")
         }
         val extraLibDirs = if (javaVendor == JavaVendor.Termux) paths.nativeRuntimeLibDirs() else emptyList()
-        val extraEnv = if (javaVendor == JavaVendor.Termux) {
-            launchCommandBuilder.buildHostTermuxJvmEnv(jvmFlavor)
-        } else {
-            emptyMap()
+        val extraEnv = when (javaVendor) {
+            JavaVendor.Termux -> launchCommandBuilder.buildHostTermuxJvmEnv(jvmFlavor)
+            JavaVendor.Fcl -> launchCommandBuilder.buildHostFclJvmEnv(jvmFlavor)
+            JavaVendor.Proot -> emptyMap()
         }
         val spec = FclLaunchSpecBuilder.build(
             launcherBinary = launcherBin,
@@ -133,7 +133,7 @@ internal class JvmProcessLauncher(
             extraEnv = extraEnv
         )
         val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=LibLaunch($jvmFlavor) " +
-            "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt " +
+            "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt(-204) " +
             "LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
         logger.lastLaunchEnvSummary = envSummary
         logger.emitLog(envSummary)

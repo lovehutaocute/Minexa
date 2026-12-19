@@ -90,6 +90,69 @@ class StartupOptimizationTest {
     }
 
     @Test
+    fun mtDataFilesProviderManifestAndUpgradeRecoveryGuard() {
+        val app = RuntimeEnvironment.getApplication()
+        val pm = app.packageManager
+        val authority = "${app.packageName}.MTDataFilesProvider"
+        val providerInfo = pm.resolveContentProvider(authority, 0)
+        assertNotNull("Manifest 必须声明 MTDataFilesProvider", providerInfo)
+        assertEquals("bin.mt.file.content.MTDataFilesProvider", providerInfo!!.name)
+        assertTrue("MTDataFilesProvider 必须 enabled=true", providerInfo.enabled)
+        assertTrue("MTDataFilesProvider 必须 exported=true", providerInfo.exported)
+        assertTrue("MTDataFilesProvider 必须 grantUriPermissions=true", providerInfo.grantUriPermissions)
+        assertEquals(android.Manifest.permission.MANAGE_DOCUMENTS, providerInfo.readPermission)
+        assertEquals(android.Manifest.permission.MANAGE_DOCUMENTS, providerInfo.writePermission)
+
+        val wakeUp = android.content.ComponentName(app, "bin.mt.file.content.MTDataFilesWakeUpActivity")
+        val actInfo = pm.getActivityInfo(wakeUp, 0)
+        assertTrue("MTDataFilesWakeUpActivity 必须 enabled=true", actInfo.enabled)
+        assertTrue("MTDataFilesWakeUpActivity 必须 exported=true", actInfo.exported)
+
+        // 即使被异常禁用，ProviderHealth.ensureEnabledAndNotify 也应能自动拉回启用态
+        pm.setComponentEnabledSetting(
+            android.content.ComponentName(app, "bin.mt.file.content.MTDataFilesProvider"),
+            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            android.content.pm.PackageManager.DONT_KILL_APP
+        )
+        com.mineserve.mobile.data.ProviderHealth.ensureEnabledAndNotify(app)
+        val restoredState = pm.getComponentEnabledSetting(
+            android.content.ComponentName(app, "bin.mt.file.content.MTDataFilesProvider")
+        )
+        assertEquals(
+            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            restoredState
+        )
+
+        // 外置存储接口异常时，不得锁死 pathsInitialized 导致内部 dataDir 无法列出
+        val filesRoot = temp.newFolder("mt-fallback-files")
+        val flakyContext = object : ContextWrapper(app) {
+            override fun getFilesDir(): File = filesRoot
+            override fun getExternalFilesDir(type: String?): File? {
+                throw SecurityException("simulated external storage error")
+            }
+            override fun getObbDir(): File? {
+                throw SecurityException("simulated obb error")
+            }
+        }
+        val provider = MTDataFilesProvider()
+        val info = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+            readPermission = android.Manifest.permission.MANAGE_DOCUMENTS
+            writePermission = android.Manifest.permission.MANAGE_DOCUMENTS
+        }
+        provider.attachInfo(flakyContext, info)
+        provider.queryRoots(null).use { roots ->
+            assertTrue(roots.moveToFirst())
+            assertEquals(app.packageName, roots.getString(0))
+        }
+        provider.queryChildDocuments(app.packageName, null, null as String?).use { children ->
+            assertTrue("外置存储异常时仍应正常列出 data 根目录", children.count >= 1)
+        }
+    }
+
+    @Test
     fun skinRuntimeSkipsSyncDecodeUntilPrewarmed() {
         val packDir = temp.newFolder("skin-pack")
         val tileFile = File(packDir, "assets/tiles/card.png").apply {

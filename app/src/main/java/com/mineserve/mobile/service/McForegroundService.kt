@@ -1008,6 +1008,7 @@ class McForegroundService : Service() {
         scope.cancel()
         releaseLocks()
         StatusOverlay.hide(this)
+        AiAgentSystemOverlay.hide(this)
     }
 
     override fun onTimeout(startId: Int) {

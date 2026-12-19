@@ -13,6 +13,7 @@ object DownloadPrefs {
     private const val PREFS = "download_settings"
     private const val KEY_ENABLED = "multi_thread_download"
     private const val KEY_THREADS = "download_threads"
+    private const val KEY_DOWNLOAD_MIRROR = "download_mirror"
 
     /** 默认：多线程下载内置并默认启用 */
     const val DEFAULT_ENABLED = true
@@ -35,10 +36,19 @@ object DownloadPrefs {
     @Volatile
     private var appContext: Context? = null
 
+    @Volatile
+    private var cachedMirror: DownloadMirror = DownloadMirror.Auto
+
     @SuppressLint("StaticFieldLeak")
     fun init(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
+        }
+        val savedName = prefs()?.getString(KEY_DOWNLOAD_MIRROR, null)
+        if (!savedName.isNullOrBlank()) {
+            DownloadMirror.entries.firstOrNull { !it.retired && it.name == savedName }?.let {
+                cachedMirror = it
+            }
         }
     }
 
@@ -59,11 +69,28 @@ object DownloadPrefs {
         return p.getInt(KEY_THREADS, DEFAULT_THREADS).coerceIn(MIN_THREADS, MAX_THREADS)
     }
 
+    fun downloadMirror(): DownloadMirror {
+        val savedName = prefs()?.getString(KEY_DOWNLOAD_MIRROR, null)
+        if (!savedName.isNullOrBlank()) {
+            DownloadMirror.entries.firstOrNull { !it.retired && it.name == savedName }?.let {
+                cachedMirror = it
+                return it
+            }
+        }
+        return cachedMirror
+    }
+
     fun setEnabled(enabled: Boolean) {
         prefs()?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
     }
 
     fun setThreadCount(count: Int) {
         prefs()?.edit()?.putInt(KEY_THREADS, count.coerceIn(MIN_THREADS, MAX_THREADS))?.apply()
+    }
+
+    fun setDownloadMirror(mirror: DownloadMirror) {
+        val effective = if (mirror.retired) DownloadMirror.Auto else mirror
+        cachedMirror = effective
+        prefs()?.edit()?.putString(KEY_DOWNLOAD_MIRROR, effective.name)?.apply()
     }
 }

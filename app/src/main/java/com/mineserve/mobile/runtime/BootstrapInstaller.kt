@@ -98,9 +98,8 @@ class BootstrapInstaller(private val context: Context) {
 
     private fun orderedMirrorIndices(): List<Int> {
         val all = mirrorEntries.indices.toList()
-        val pref = preferredMirror
-        if (pref == DownloadMirror.Auto) return all
-        val p = mirrorEntries.indexOfFirst { it == pref }
+        val effective = com.mineserve.mobile.data.MirrorUrlResolver.effectiveMirror(preferredMirror)
+        val p = mirrorEntries.indexOfFirst { it == effective }
         return if (p <= 0) all else listOf(p) + all.filter { it != p }
     }
 
@@ -396,7 +395,11 @@ class BootstrapInstaller(private val context: Context) {
         /**
          * 探测某个 GitHub 反代镜像延迟时使用的轻量下载 URL（只取 `Range: bytes=0-1`）。
          */
-        fun probeUrl(mirror: DownloadMirror): String =
-            "${mirror.proxyPrefix}https://github.com/ItzxDwi/AndroidPHP/releases/download/pm5-latest/php-android-pm5-latest.tar.gz"
+        fun probeUrl(mirror: DownloadMirror): String = when (mirror) {
+            DownloadMirror.Gitee ->
+                "https://gitee.com/minexa-assets/runtime-assets/releases/download/android-php-pm5-latest/php-android-pm5-latest.tar.gz"
+            else ->
+                "${mirror.proxyPrefix}https://github.com/Minexa-Assets/runtime-assets/releases/download/android-php-pm5-latest/php-android-pm5-latest.tar.gz"
+        }
     }
 }

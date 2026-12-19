@@ -175,20 +175,16 @@ object ProviderHealth {
             }
         }.getOrDefault(0)
 
-        val info: ProviderInfo? = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.resolveContentProvider(
-                    authority,
-                    android.content.pm.PackageManager.ComponentInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.resolveContentProvider(authority, 0)
-            }
-        }.getOrNull()
-
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lastOkVersion = prefs.getInt(KEY_LAST_OK_VERSION, 0)
+
+        var info = resolveProviderInfo(context, authority)
+        val upgraded = currentVersion > 0 && lastOkVersion > 0 && currentVersion != lastOkVersion
+        // 应用覆盖升级或组件被系统异常禁用时，主动拉回启用状态并通知 DocumentsUI / MT 管理器刷新 Roots 缓存
+        if (upgraded || info == null || !info.enabled) {
+            ensureEnabledAndNotify(context)
+            info = resolveProviderInfo(context, authority)
+        }
 
         val declared = info != null
         val enabled = info?.enabled ?: false
@@ -219,6 +215,55 @@ object ProviderHealth {
                 .apply()
         }
         return report
+    }
+
+    private fun resolveProviderInfo(context: Context, authority: String): ProviderInfo? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.resolveContentProvider(
+                authority,
+                android.content.pm.PackageManager.ComponentInfoFlags.of(0L)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.resolveContentProvider(authority, 0)
+        }
+    }.getOrNull()
+
+    /**
+     * 自愈与刷新 MTDataFilesProvider：
+     * 1. 若 Provider 或 WakeUpActivity 被系统/省电优化意外禁用，则强制重新启用；
+     * 2. 向系统 DocumentsContract 发出 roots 变更通知，解决覆盖更新后 MT 管理器/系统文件缓存失效的问题。
+     */
+    fun ensureEnabledAndNotify(context: Context) {
+        val pm = context.packageManager
+        val components = listOf(
+            android.content.ComponentName(context, "bin.mt.file.content.MTDataFilesProvider"),
+            android.content.ComponentName(context, "bin.mt.file.content.MTDataFilesWakeUpActivity")
+        )
+        components.forEach { cn ->
+            runCatching {
+                val state = pm.getComponentEnabledSetting(cn)
+                if (state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                    state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                    state == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                ) {
+                    pm.setComponentEnabledSetting(
+                        cn,
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        android.content.pm.PackageManager.DONT_KILL_APP
+                    )
+                    Log.i(TAG, "已恢复被禁用的 MT 文件提供器组件: ${cn.className}")
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "检查/恢复组件失败 (${cn.className}): ${e.message}")
+            }
+        }
+        runCatching {
+            val rootsUri = DocumentsContract.buildRootsUri(LegacyPrivateStore.providerAuthority(context))
+            context.contentResolver.notifyChange(rootsUri, null)
+        }.onFailure { e ->
+            Log.w(TAG, "刷新 MTDataFilesProvider roots 失败: ${e.message}")
+        }
     }
 
     /** 恢复动作：把 provider 根 URI 交给系统文件管理器打开（外部浏览的重新授权入口） */

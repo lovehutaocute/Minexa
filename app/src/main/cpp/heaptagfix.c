@@ -87,24 +87,24 @@ extern void *dlsym(void *handle, const char *symbol);
 /* RTLD_DEFAULT 在 glibc/bionic 上都是 ((void *) 0)，linker 会按全局作用域查找 */
 #define RTLD_DEFAULT_HANDLE ((void *)0)
 
-/* 常量取值来自 bionic <malloc.h>：
- *   M_BIONIC_SET_HEAP_TAGGING_LEVEL = 55
- *   M_HEAP_TAGGING_LEVEL_NONE       = 0   （不打标签）
- * ANDROID_MALLOPT_HEAP_TAGGING_LEVEL = 8（android_mallopt 的新接口）
+/* 常量取值来自 bionic <malloc.h>（NDK r27+ 核实）：
+ *   M_BIONIC_SET_HEAP_TAGGING_LEVEL    = -204（Android 12 / API 31+ 公开 mallopt 选项）
+ *   M_HEAP_TAGGING_LEVEL_NONE          = 0   （关闭堆指针标签与校验）
+ *   ANDROID_MALLOPT_HEAP_TAGGING_LEVEL = 8   （Android 11 / API 30 私有 android_mallopt 选项）
  */
-#define M_BIONIC_SET_HEAP_TAGGING_LEVEL 55
+#define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
 #define M_HEAP_TAGGING_LEVEL_NONE 0
 #define ANDROID_MALLOPT_HEAP_TAGGING_LEVEL 8
 
 typedef int (*mallopt_fn)(int, int);
-typedef int (*android_mallopt_fn)(int, void *, size_t);
+typedef _Bool (*android_mallopt_fn)(int, void *, size_t);
 
 /*
  * 关闭堆指针标签。返回 0 表示成功，非 0 表示未能关闭（不影响程序继续运行）。
  *
- * 分两步尝试，因为不同 Android 版本暴露的接口不同：
- *   1. mallopt(55, 0)                   —— Android 11 ~ 13 可用，最直接
- *   2. android_mallopt(8, &level, ...)  —— Android 13+ 的新接口，level=0
+ * 分两步尝试，覆盖不同 Android 版本：
+ *   1. mallopt(-204, 0)                  —— Android 12+（API 31+）公开接口，返回 1 表示成功，0 表示失败
+ *   2. android_mallopt(8, &level, ...)   —— Android 11（API 30）私有接口，返回 true（非 0）表示成功
  */
 static int disable_heap_tagging(void)
 {
@@ -113,20 +113,19 @@ static int disable_heap_tagging(void)
     if (mallopt_ptr != NULL) {
         if (mallopt_ptr(M_BIONIC_SET_HEAP_TAGGING_LEVEL,
                         M_HEAP_TAGGING_LEVEL_NONE) != 0) {
-            /* 返回非 0 表示「已经来不及改了」（分配器已初始化）。
-             * 这时不再尝试第二个接口，因为结果一样。 */
-            return 1;
+            /* mallopt 返回 1 表示成功关闭 */
+            return 0;
         }
-        return 0;
+        /* 返回 0 表示不支持或失败（如 Android 11 尚无 -204），继续尝试 android_mallopt */
     }
 
-    /* mallopt 不可用（新版本 bionic 可能移除），退到 android_mallopt */
     android_mallopt_fn android_mp =
         (android_mallopt_fn)dlsym(RTLD_DEFAULT_HANDLE, "android_mallopt");
     if (android_mp != NULL) {
         int level = M_HEAP_TAGGING_LEVEL_NONE;
         if (android_mp(ANDROID_MALLOPT_HEAP_TAGGING_LEVEL,
-                       (void *)&level, sizeof(level)) == 0) {
+                       (void *)&level, sizeof(level)) != 0) {
+            /* android_mallopt 返回 true（非 0）表示成功关闭 */
             return 0;
         }
     }

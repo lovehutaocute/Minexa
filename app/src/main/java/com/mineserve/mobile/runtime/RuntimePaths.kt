@@ -69,8 +69,32 @@ internal class RuntimePaths(
     fun serverJarFileFor(dirName: String): File =
         File(serverDirFor(dirName), "server.jar").apply { parentFile?.mkdirs() }
 
-    fun serverTmpDirFor(serverDir: File): File =
-        File(serverDir, ".mineserve/tmp")
+    fun serverTmpDirFor(serverDir: File): File {
+        val safeName = serverDir.name
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('.')
+            .ifBlank { "default" }
+        // 必须放在 App 私有内部存储，不能放在 /storage/emulated/0 的 serverDir 内：
+        // 共享存储挂载为 noexec 且不在 Android Linker (default) namespace 白名单内，
+        // 会导致 SQLite/JNA 等插件解压到 java.io.tmpdir 的 .so 报 dlopen failed。
+        val dir = File(appContext.filesDir, "jvm-tmp/$safeName")
+        return runCatching { dir.canonicalFile }.getOrElse { dir }
+    }
+
+    /**
+     * 启动前清理该服务器私有 `jvm-tmp/<safeName>` 中上次强杀残留的临时 `.so`/锁文件，
+     * 防止 sqlite-jdbc 等随机 UUID 原生库长期在私有存储累积。
+     */
+    fun prepareCleanServerTmpDir(serverDir: File): File {
+        val dir = serverTmpDirFor(serverDir)
+        if (dir.isDirectory) {
+            dir.listFiles()?.forEach { child ->
+                runCatching { child.deleteRecursively() }
+            }
+        }
+        dir.mkdirs()
+        return dir
+    }
 
     fun mcLogFileFor(dirName: String): File? {
         val serverDir = serverDirFor(dirName)

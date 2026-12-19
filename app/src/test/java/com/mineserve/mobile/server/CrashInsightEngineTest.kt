@@ -221,4 +221,97 @@ class CrashInsightEngineTest {
         assertEquals("native-signal-exit", insight.primaryCause?.ruleId)
         assertEquals("collect-native-abort", insight.fixes.firstOrNull()?.id)
     }
+
+    @Test
+    fun `Paper 1_14_4 使用 Java 17 退出码 0 时识别为 Java 版本过高`() {
+        val log = """
+            [startMc] 启动环境: 来源=Termux 实现=LibLaunch(PatchedJdk) java=liblaunch.so jre=java-17-openjdk
+            Unsupported Java detected (61.0). Only up to Java 13 is supported.
+        """.trimIndent()
+        val insight = CrashInsightEngine().analyze(
+            CrashInsightEngine.Input(
+                crashId = "crash_20261214_212554",
+                env = env.copy(core = "Paper", coreVersion = "1.14.4", mcVersion = "1.14.4", javaVersion = "17"),
+                trigger = TriggerInfo(exitCode = 0),
+                logText = log
+            )
+        )
+        assertEquals("java-version-too-high", insight.primaryCause?.ruleId)
+        assertEquals("high", insight.primaryCause?.confidence)
+        assertEquals("downgrade-java", insight.fixes.firstOrNull()?.id)
+        assertTrue(
+            "证据应回链到 Unsupported Java 行：${insight.primaryCause?.evidence}",
+            insight.primaryCause?.evidence?.any { it.text.contains("Unsupported Java detected") } == true
+        )
+    }
+
+    @Test
+    fun `FCL Java 17 libinstrument hs_err 崩溃准确归因且不抓内部异常作证据`() {
+        val hsErrLog = """
+            [startMc] 启动环境: 来源=FCL 实现=LibLaunch(PatchedJdk) java=liblaunch.so jre=java-17
+            #
+            # A fatal error has been detected by the Java Runtime Environment:
+            #
+            #  SIGSEGV (0xb) at pc=0x0000006dc6288318, pid=18686, tid=18690
+            # Problematic frame:
+            # C  [libinstrument.so+0x7318]
+            #
+            Java frames: (J=compiled Java code, j=interpreted, Vv=VM code)
+            j  sun.instrument.InstrumentationImpl.appendToClassLoaderSearch0(JLjava/lang/String;Z)V+0 java.instrument@17.0.10
+            j  io.papermc.paperclip.Agent.addToClassPath(Ljava/nio/file/Path;)V+35
+
+            Internal exceptions (1 events):
+            Event: 0.241 Thread 0xb400006f3920a040 Exception <a 'java/lang/NoSuchMethodError'{0x00000000c008b7c0}: 'void java.lang.invoke.DirectMethodHandle${'$'}Holder.invokeStatic(java.lang.Object)'>
+
+            Dynamic libraries:
+            6dd52bb000-6dd6059000 r-xp 00000000 fe:4e 1242055 /data/data/com.mineserve.mobile/files/jvm-fcl/java-17/lib/server/libjvm.so
+        """.trimIndent()
+
+        val insight = CrashInsightEngine().analyze(
+            CrashInsightEngine.Input(
+                crashId = "crash_20261214_213751",
+                env = env.copy(core = "Paper", coreVersion = "1.14.4", mcVersion = "1.14.4", javaVersion = "17", javaVendor = "FCL"),
+                trigger = TriggerInfo(exitCode = 134),
+                logText = hsErrLog
+            )
+        )
+        assertEquals("fcl-libinstrument-crash", insight.primaryCause?.ruleId)
+        assertEquals("high", insight.primaryCause?.confidence)
+        assertEquals("switch-java-vendor-libinstrument", insight.fixes.firstOrNull()?.id)
+        assertTrue(
+            "主因证据应指向 Problematic frame / libinstrument.so：${insight.primaryCause?.evidence}",
+            insight.primaryCause?.evidence?.any { it.text.contains("libinstrument.so") } == true
+        )
+        val nativeAlt = insight.cause.alternatives.firstOrNull { it.ruleId == "native-signal-exit" }
+        assertNotNull("应保留 native-signal-exit 作为补充说明", nativeAlt)
+        assertFalse(
+            "native-signal-exit 不应抓取 Internal exceptions 作为证据：${nativeAlt!!.evidence}",
+            nativeAlt.evidence.any { it.text.contains("Internal exceptions") || it.text.contains("NoSuchMethodError") }
+        )
+        assertTrue(
+            "不应误报缺库或类不匹配：${insight.cause.alternatives.map { it.ruleId }}",
+            insight.cause.alternatives.none { it.ruleId == "missing-native-library" || it.ruleId == "classpath-mismatch" }
+        )
+    }
+
+    @Test
+    fun `Markdown 报告正确渲染相似案例 ID 且不重复拼接版本号`() {
+        val base = CrashInsightEngine().analyze(input(cacertsLog))
+        val withSimilar = base.copy(
+            env = env.copy(core = "1.14.4", coreVersion = "1.14.4", mcVersion = "1.14.4"),
+            similar = listOf(
+                SimilarCase(
+                    crashId = "crash_20261214_212638",
+                    createdAt = 1_700_000_000_000,
+                    causeLabel = "JVM 启动参数错误",
+                    similarity = 0.72,
+                    resolution = "unknown"
+                )
+            )
+        )
+        val md = withSimilar.toMarkdown()
+        assertTrue("应正确插值 crashId：\n$md", md.contains("- `crash_20261214_212638` JVM 启动参数错误"))
+        assertFalse("不得把 SimilarCase.toString() 拼进报告：\n$md", md.contains("SimilarCase("))
+        assertFalse("环境行不得重复显示 1.14.4 1.14.4：\n$md", md.contains("1.14.4 1.14.4"))
+    }
 }

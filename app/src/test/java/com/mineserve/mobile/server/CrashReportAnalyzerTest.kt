@@ -209,6 +209,56 @@ class CrashReportAnalyzerTest {
         assertTrue(analysis.findings.any { it.label == "核心文件损坏" })
     }
 
+    @Test
+    fun `Paper 报 Java 版本过高时准确识别并带出最高支持版本`() {
+        val analysis = CrashReportAnalyzer.analyze(
+            "Unsupported Java detected (61.0). Only up to Java 13 is supported."
+        )
+        assertEquals("Java 版本过高（超出核心支持上限）", analysis.primaryLabel)
+        val finding = analysis.findings.first()
+        assertTrue("应包含最高支持版本 Java 13：${finding.detail}", finding.detail.contains("Java 13"))
+        assertFalse("不得残留占位符：${finding.detail}", finding.detail.contains('$'))
+        assertFalse("不得残留占位符：${finding.suggestion}", finding.suggestion.contains('$'))
+    }
+
+    @Test
+    fun `HotSpot hs_err 崩溃不会误报缺库或类链接错误且能识别 libinstrument 崩溃`() {
+        val hsErr = """
+            #
+            # A fatal error has been detected by the Java Runtime Environment:
+            #
+            #  SIGSEGV (0xb) at pc=0x0000006dc6288318, pid=18686, tid=18690
+            # Problematic frame:
+            # C  [libinstrument.so+0x7318]
+            #
+            Internal exceptions (1 events):
+            Event: 0.241 Thread 0xb400006f3920a040 Exception <a 'java/lang/NoSuchMethodError'{0x00000000c008b7c0}: 'void java.lang.invoke.DirectMethodHandle${'$'}Holder.invokeStatic(java.lang.Object)'>
+
+            Dynamic libraries:
+            6dd52bb000-6dd6059000 r-xp 00000000 fe:4e 1242055 /data/data/com.mineserve.mobile/files/jvm-fcl/java-17/lib/server/libjvm.so
+
+            END.
+        """.trimIndent()
+        val analysis = CrashReportAnalyzer.analyze(hsErr)
+        assertEquals("FCL JRE 的 libinstrument.so 原生崩溃（SIGSEGV）", analysis.primaryLabel)
+        assertFalse(
+            "Dynamic libraries 里的 libjvm.so 不应触发缺库误报：${analysis.findings.map { it.label }}",
+            analysis.findings.any { it.label == "本地动态库(.so)缺失" }
+        )
+        assertFalse(
+            "Internal exceptions 里的 NoSuchMethodError 不应触发依赖不匹配误报：${analysis.findings.map { it.label }}",
+            analysis.findings.any { it.label == "依赖或版本不匹配" }
+        )
+    }
+
+    @Test
+    fun `真正缺少 libjvm_so 时仍能命中本地动态库缺失`() {
+        val analysis = CrashReportAnalyzer.analyze(
+            "java: error while loading shared libraries: libjvm.so: cannot open shared object file: No such file or directory"
+        )
+        assertTrue(analysis.findings.any { it.label == "本地动态库(.so)缺失" })
+    }
+
     /**
      * 2026-11 用户案例：Termux JDK 的 cacerts 损坏，JVM 内所有 HTTPS 握手失败，
      * Forge/Fabric 安装器「下载失败」退出。日志头部恰好有 fontconfig 字样，

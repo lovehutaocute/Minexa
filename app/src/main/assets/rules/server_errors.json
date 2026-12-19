@@ -55,9 +55,18 @@
       ],
       "regex": "Pointer tag for (0x[0-9a-fA-F]+) was truncated",
       "label": "堆指针标签未关闭（JVM 在带标签堆上 abort）",
-      "detail": "日志出现 bionic 的「Pointer tag … was truncated」，说明这次 java 进程的堆指针标签（TBI/MTE）仍处于开启状态。JVM 会改写指针高位做标记，带标签的堆上释放时标签校验失败会直接 SIGABRT（退出码 134）。App 侧靠 libheaptagfix.so 经 LD_PRELOAD 关闭它，出现这行等于注入没生效。",
+      "detail": "日志出现 bionic 的「Pointer tag … was truncated」，说明这次 java 进程的堆指针标签（TBI/MTE）仍处于开启状态。JVM 会改写指针高位做标记，带标签的堆上释放时标签校验失败会直接 SIGABRT（退出码 134）。App 侧靠 liblaunch.so 内置 mallopt(-204, 0) 与 LD_PRELOAD 注入的 libheaptagfix.so 双层关闭它，出现这行等于两层关闭均未生效。",
       "evidence": "检测到 Pointer tag 截断告警{{（$1）}}",
-      "suggest": "先确认这次启动到底有没有注入 libheaptagfix.so —— 崩溃报告「启动环境」一行会写明实际 LD_PRELOAD 与 heaptagfix 状态；把 Java 来源在 FCL 与 Termux JDK 之间切换一次做对比；用覆盖安装重装当前 APK（该库随包分发，旧包或分包缺失时会被静默跳过）。"
+      "suggest": "先确认崩溃报告「启动环境」一行的 heaptagfix 与 LD_PRELOAD 状态（正常应包含 内置mallopt(-204) 与 libheaptagfix.so）；用覆盖安装重装最新版 APK（旧包中的原生库可能未包含此修复）；若最新包仍复现，请把完整日志与 logcat 中 MinexaJvmLaunch 的 disable_heap_tagging 行一并反馈。"
+    },
+    {
+      "id": "fcl-libinstrument-crash",
+      "level": "Identified",
+      "regex": "Problematic frame:[\\r\\n]+#\\s*C\\s+\\[libinstrument\\.so(?:\\+0x[0-9a-fA-F]+)?\\]",
+      "label": "FCL JRE 的 libinstrument.so 原生崩溃（SIGSEGV）",
+      "detail": "HotSpot 崩溃帧落在 libinstrument.so（通常是 Paperclip 引导核心或 Java Agent 调用 Instrumentation.appendToSystemClassLoaderSearch 时触发）。当前 FCL / EdgeCube Android JRE 的 libinstrument.so 内置编码转换补丁存在空指针解引用缺陷，会在进入 Minecraft 主程序前直接段错误（SIGSEGV / exit=134）。这不是服务端文件损坏或缺少 .so。",
+      "evidence": "检测到 HotSpot 崩溃帧位于 libinstrument.so",
+      "suggest": "在「运行环境」把 Java 来源切换为 Termux JDK 或 PRoot Linux 容器（二者自带完整 libiconv，不会触发此缺陷）；如果是 MC 1.16 及更早版本（如 Paper 1.14.4），请同时改用 Java 8 或 Java 11。"
     },
     {
       "id": "native-signal-exit",
@@ -103,6 +112,20 @@
       "detail": "日志明确指出当前 Java 版本低于核心或依赖的要求。",
       "evidence": "检测到 requires Java/更高 Java 版本提示",
       "suggest": "切换到日志和核心官方文档要求的 Java 版本后重新启动。"
+    },
+    {
+      "id": "java-version-too-high",
+      "level": "Identified",
+      "contains": [
+        "Unsupported Java detected",
+        "Only up to Java",
+        "Java version is too high"
+      ],
+      "regex": "Only up to Java\\s+(\\d+)\\s+is supported",
+      "label": "Java 版本过高（超出核心支持上限）",
+      "detail": "当前使用的 Java 版本高于该核心允许的上限{{（最高仅支持到 Java $1）}}，核心主动拒绝启动并退出。老版本 Paper/Spigot（如 MC 1.12–1.15）通常需要使用 Java 8 或 Java 11。",
+      "evidence": "检测到 Unsupported Java detected{{ / 最高支持 Java $1}}",
+      "suggest": "在「运行环境」切换到较低版本的 Java（如 Java 8 或 Java 11{{，不超过 Java $1}}）后重试；FCL 来源仅提供 Java 17/21/25，需要 Java 8/11 时请改用 Termux JDK 或 PRoot Linux 容器。"
     },
     {
       "id": "java-cacerts-broken",
@@ -359,12 +382,11 @@
         "cannot open shared object file",
         "No such file or directory",
         "failed to map segment from shared object",
-        "libjvm.so",
         "UnsatisfiedLinkError",
         "libc.so.6: version",
         "GLIBC_"
       ],
-      "regex": "[A-Za-z0-9_.+-]+\\.so(?:\\.[0-9.]+)?:?\\s*(?:cannot open shared object file|No such file)",
+      "regex": "[A-Za-z0-9_.+-]+\\.so(?:\\.[0-9.]+)?:?\\s*(?:cannot open shared object file|No such file|not found)",
       "label": "本地动态库(.so)缺失",
       "detail": "运行所需的动态库（.so，如 libjvm.so、libc.so.6、libz.so 等）在 Android/Termux 环境里找不到或版本不满足。Android 使用的是 bionic libc，缺少完整 glibc 生态，很多服务端/插件/模组依赖的 .so 在这里本就不存在。",
       "evidence": "检测到 error while loading shared libraries / cannot open shared object file / 缺少 .so",

@@ -329,10 +329,11 @@ object CrashReportAnalyzer {
 
     fun analyze(text: String): Analysis {
         ensureInitialized()
-        val first = exception.find(text)?.value?.trim()
-        val causes = causedBy.findAll(text).map { it.groupValues[1].trim() }.distinct().take(6).toList()
-        val code = exitCode.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val components = component.findAll(text).map { it.groupValues[1] }.distinct().take(12).toList()
+        val effectiveText = stripHotSpotDiagnosticNoise(text)
+        val first = exception.find(effectiveText)?.value?.trim()
+        val causes = causedBy.findAll(effectiveText).map { it.groupValues[1].trim() }.distinct().take(6).toList()
+        val code = exitCode.find(effectiveText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val components = component.findAll(effectiveText).map { it.groupValues[1] }.distinct().take(12).toList()
 
         val findings = matchAll(text, code).map {
             Finding(it.level, it.label, it.detail, it.evidence, it.suggestion)
@@ -363,11 +364,12 @@ object CrashReportAnalyzer {
      */
     fun matchAll(text: String, exitCodeOverride: Int? = null): List<RuleHit> {
         ensureInitialized()
-        val code = exitCodeOverride ?: exitCode.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val effectiveText = stripHotSpotDiagnosticNoise(text)
+        val code = exitCodeOverride ?: exitCode.find(effectiveText)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val hits = mutableListOf<RuleHit>()
         for (rule in rules) {
-            val hit = rule.regex?.find(text)
-            val matched = (rule.contains.isNotEmpty() && rule.contains.any { text.contains(it, ignoreCase = true) }) ||
+            val hit = rule.regex?.find(effectiveText)
+            val matched = (rule.contains.isNotEmpty() && rule.contains.any { effectiveText.contains(it, ignoreCase = true) }) ||
                 hit != null ||
                 (code != null && code in rule.exitCodes)
             if (!matched) continue
@@ -381,6 +383,39 @@ object CrashReportAnalyzer {
             )
         }
         return hits
+    }
+
+    /**
+     * 过滤 HotSpot hs_err 崩溃报告里的非故障背景段（如 `Internal exceptions`、`Dynamic libraries`）。
+     *
+     * HotSpot 发生 SIGSEGV/SIGABRT 输出 hs_err 时，会顺带倾倒 JVM 启动期的内部探查异常
+     * （例如 `DirectMethodHandle$Holder` 的 `NoSuchMethodError`）与已加载的 `.so` 映射表。
+     * 这些背景段并非崩溃根因，直接参与规则匹配会误命中 `classpath-mismatch` / `missing-native-library`。
+     * 仅在文本明确包含 HotSpot hs_err 标识时启用，且完整保留崩溃头、栈帧、寄存器和启动参数。
+     */
+    internal fun stripHotSpotDiagnosticNoise(text: String): String {
+        if (!text.contains(HS_ERR_MARKER)) return text
+        val out = StringBuilder(text.length)
+        var skipping = false
+        for (line in text.lineSequence()) {
+            val trimmed = line.trim()
+            if (skipping) {
+                if (trimmed.isEmpty()) {
+                    skipping = false
+                    out.append('\n')
+                } else if (trimmed.startsWith("---")) {
+                    skipping = false
+                    out.append(line).append('\n')
+                }
+                continue
+            }
+            if (HS_ERR_NOISE_SECTIONS.any { trimmed.startsWith(it) }) {
+                skipping = true
+                continue
+            }
+            out.append(line).append('\n')
+        }
+        return out.toString()
     }
 
     // ── 文案占位符 ──────────────────────────────────────────────
@@ -435,6 +470,15 @@ object CrashReportAnalyzer {
     }
 
     private const val ASSET_PATH = "rules/server_errors.json"
+    private const val HS_ERR_MARKER = "A fatal error has been detected by the Java Runtime Environment"
+    private val HS_ERR_NOISE_SECTIONS = listOf(
+        "Internal exceptions (",
+        "Dynamic libraries:",
+        "Compilation events (",
+        "Deoptimization events (",
+        "Dll operation events (",
+        "Events ("
+    )
 
     /**
      * 单个用户自定义规则文件的体积上限。

@@ -30,6 +30,9 @@ class BootReceiver : BroadcastReceiver() {
         val isPackageReplaced = intentAction == Intent.ACTION_MY_PACKAGE_REPLACED
         if (!isBoot && !isPackageReplaced) return
 
+        // 覆盖更新或开机后，确保 MTDataFilesProvider 组件处于启用态并刷新系统 DocumentsUI Roots 缓存
+        runCatching { com.mineserve.mobile.data.ProviderHealth.ensureEnabledAndNotify(context) }
+
         // 重新注册每日定时开/停服与自动化闹钟（系统重启或应用更新后闹钟会清空）
         val pending = goAsync()
         McApplication.get(context).scope().launch {

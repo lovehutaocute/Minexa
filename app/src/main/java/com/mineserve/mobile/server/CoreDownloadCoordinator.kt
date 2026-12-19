@@ -956,7 +956,10 @@ internal class CoreDownloadCoordinator(
         }
 
         val minJava = recommendedJavaForMinecraft(mcVersion, core) ?: JavaVersion.Java17
-        val suitableVersions = JavaVersion.entries.filter { it.ordinal >= minJava.ordinal }
+        val maxJava = maxSupportedJavaForMinecraft(mcVersion, core)
+        val suitableVersions = JavaVersion.entries.filter {
+            it.ordinal >= minJava.ordinal && (maxJava == null || it.ordinal <= maxJava.ordinal)
+        }
         for (ver in suitableVersions) {
             if (isUsable(cfg.selectedJavaVendor, ver)) return cfg.selectedJavaVendor to ver
         }

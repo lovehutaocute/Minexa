@@ -144,10 +144,11 @@
                 tools:node="remove" />
         </provider>
 
-        <!-- MTDataFilesProvider：免Root读写data目录 -->
+        <!-- MTDataFilesProvider（https://github.com/L-JINBIN/MTDataFilesProvider）：免Root读写data目录 -->
         <provider
             android:name="bin.mt.file.content.MTDataFilesProvider"
             android:authorities="${applicationId}.MTDataFilesProvider"
+            android:enabled="true"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">
@@ -261,6 +262,7 @@
 
         <activity
             android:name="bin.mt.file.content.MTDataFilesWakeUpActivity"
+            android:enabled="true"
             android:taskAffinity="${applicationId}.MTDataFilesWakeUp"
             android:excludeFromRecents="true"
             android:exported="true"

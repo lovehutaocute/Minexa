@@ -345,10 +345,22 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
         /** 规则 -> 证据定位关键词（用于从原文里挑出可回链的行）。 */
         private val EVIDENCE_HINTS: Map<String, List<String>> = mapOf(
             "heap-tag-truncated" to listOf("Pointer tag for", "tagged-pointers"),
-            "native-signal-exit" to listOf("Abort message", "Fatal signal", "backtrace", "EXCEPTION"),
+            "fcl-libinstrument-crash" to listOf("Problematic frame", "libinstrument.so", "appendToClassLoaderSearch0", "SIGSEGV"),
+            "native-signal-exit" to listOf(
+                "A fatal error has been detected",
+                "Problematic frame",
+                "SIGSEGV",
+                "SIGABRT",
+                "SIGBUS",
+                "SIGFPE",
+                "Abort message",
+                "Fatal signal",
+                "backtrace"
+            ),
             "java-cacerts-broken" to listOf("trustAnchors", "PKIX", "InvalidAlgorithmParameterException"),
             "java-class-version" to listOf("UnsupportedClassVersionError", "class file version"),
             "java-version-required" to listOf("requires Java", "or higher"),
+            "java-version-too-high" to listOf("Unsupported Java detected", "Only up to Java", "Java version is too high"),
             "launch-file-missing" to listOf("Could not find or load main class", "Unable to access jarfile", "unix_args.txt"),
             "classpath-mismatch" to listOf("NoSuchMethodError", "NoClassDefFoundError", "ClassNotFoundException"),
             "mod-mismatch" to listOf("mixin", "mod loading has failed"),
@@ -376,6 +388,8 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
             "allow-list" to "allow-list",
             "GLIBC_" to "glibc",
             "libjvm.so" to "libjvm",
+            "libinstrument.so" to "libinstrument",
+            "Unsupported Java detected" to "java-too-high",
             "Pointer tag for" to "heap-tag",
             "Abort message" to "native-abort",
             "OutOfMemoryError" to "oom",
@@ -406,6 +420,18 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
                 appAction = "goto:env/java",
                 risk = "medium",
                 expectedEffect = "区分「注入没生效」和「该 JRE 自身在带标签堆上必崩」"
+            ),
+            "fcl-libinstrument-crash" to InsightFix(
+                id = "switch-java-vendor-libinstrument",
+                title = "改用 Termux JDK 或 PRoot 容器运行",
+                steps = listOf(
+                    "在「运行环境」把 Java 来源从 FCL 切换为 Termux JDK 或 PRoot Linux 容器",
+                    "如果服务端是 MC 1.16 及更早版本（如 Paper 1.14.4），请同时选择 Java 8 或 Java 11",
+                    "切换后重新启动服务端"
+                ),
+                appAction = "goto:env/java",
+                risk = "low",
+                expectedEffect = "绕过 FCL JRE 的 libinstrument.so 原生段错误"
             ),
             "native-signal-exit" to InsightFix(
                 id = "collect-native-abort",
@@ -442,6 +468,18 @@ class CrashInsightEngine(private val caseStore: CrashCaseStore? = null) {
                 steps = listOf("安装日志要求的 Java 版本", "切换后重启服务端"),
                 appAction = "goto:env/java",
                 risk = "low"
+            ),
+            "java-version-too-high" to InsightFix(
+                id = "downgrade-java",
+                title = "切换到较低版本的 Java",
+                steps = listOf(
+                    "在「运行环境」安装核心支持范围内的较低 Java 版本（老版本核心通常使用 Java 8 或 Java 11）",
+                    "FCL 来源仅提供 Java 17/21/25，需要 Java 8/11 时请改用 Termux JDK 或 PRoot Linux 容器",
+                    "切换 Java 版本后重新启动服务端"
+                ),
+                appAction = "goto:env/java",
+                risk = "low",
+                expectedEffect = "满足核心的最高 Java 版本限制，正常启动服务端"
             ),
             "fontconfig-missing" to InsightFix(
                 id = "repair-fonts",

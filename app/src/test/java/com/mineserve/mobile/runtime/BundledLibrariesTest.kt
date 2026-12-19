@@ -171,4 +171,75 @@ class BundledLibrariesTest {
             !Regex("""OUTPUT_NAME\s+"shell"""").containsMatchIn(content)
         )
     }
+
+    /**
+     * 防止 bionic 堆指针标签选项常数回退到错误的 55（正确值为 <malloc.h> 的 -204）。
+     *
+     * 历史事故（Xiaomi 17 Pro / Java 21 / Exit 134）：
+     * `jvm_launcher.c` 与 `heaptagfix.c` 曾误把 `M_BIONIC_SET_HEAP_TAGGING_LEVEL` 写成 55，
+     * 导致 Android 12+ 上 `mallopt(55, 0)` 恒返回 0（失败），JVM 在带标签堆上触发
+     * `Pointer tag for 0x... was truncated` 并 SIGABRT。
+     */
+    @Test
+    fun heapTagFixUsesValidBionicMalloptOption() {
+        val cppCandidates = listOf(File("src/main/cpp"), File("app/src/main/cpp"))
+        val cppDir = cppCandidates.firstOrNull { it.isDirectory }
+            ?: error("找不到 cpp 目录")
+
+        val heapTagFixC = File(cppDir, "heaptagfix.c").readText()
+        assertTrue(
+            "heaptagfix.c 必须定义 M_BIONIC_SET_HEAP_TAGGING_LEVEL 为 (-204)",
+            heapTagFixC.contains("#define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)")
+        )
+        assertTrue(
+            "heaptagfix.c 不得再把 M_BIONIC_SET_HEAP_TAGGING_LEVEL 写成 55",
+            !Regex("""M_BIONIC_SET_HEAP_TAGGING_LEVEL\s+55\b""").containsMatchIn(heapTagFixC)
+        )
+
+        val jvmLauncherC = File(cppDir, "jvm_launcher.c").readText()
+        assertTrue(
+            "jvm_launcher.c 必须使用 M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)",
+            jvmLauncherC.contains("M_BIONIC_SET_HEAP_TAGGING_LEVEL") &&
+                jvmLauncherC.contains("(-204)")
+        )
+        assertTrue(
+            "jvm_launcher.c 不得再传错误常量 55 给 mallopt",
+            !Regex("""mallopt(?:_ptr)?\s*\(\s*55\b""").containsMatchIn(jvmLauncherC)
+        )
+
+        val heapTagSo = File(jniLibsDir(), NativeLibraryBundler.HEAP_TAG_FIX_LIB)
+        assertTrue("${heapTagSo.name} 不存在", heapTagSo.isFile)
+        val needed = NativeLibraryBundler.neededLibrariesOf(heapTagSo)
+        val unexpectedNeeded = needed.filter { it != "libc.so" && it != "libdl.so" }
+        assertEquals(
+            "${heapTagSo.name} 引入了预期外的 NEEDED 依赖（只允许 libc.so / libdl.so）",
+            emptyList<String>(),
+            unexpectedNeeded
+        )
+        // AAPCS64：mallopt(int, int) 首参在 w0；-204 编码为 MOVN W0, #0xcb (0x12801960)，
+        // 历史错误常量 55 编码为 MOVZ W0, #0x37 (0x528006e0)。校验预编译 .so 已同步重编。
+        val bytes = heapTagSo.readBytes()
+        fun containsAArch64Insn(insn: Int): Boolean {
+            val b0 = (insn and 0xff).toByte()
+            val b1 = ((insn ushr 8) and 0xff).toByte()
+            val b2 = ((insn ushr 16) and 0xff).toByte()
+            val b3 = ((insn ushr 24) and 0xff).toByte()
+            var i = 0
+            while (i + 3 < bytes.size) {
+                if (bytes[i] == b0 && bytes[i + 1] == b1 && bytes[i + 2] == b2 && bytes[i + 3] == b3) {
+                    return true
+                }
+                i += 4
+            }
+            return false
+        }
+        assertTrue(
+            "预编译 ${heapTagSo.name} 未包含 mov w0, #-204 指令（请用 NDK 重新编译 heaptagfix.c）",
+            containsAArch64Insn(0x12801960)
+        )
+        assertTrue(
+            "预编译 ${heapTagSo.name} 仍包含旧的错误指令 mov w0, #55（0x528006e0）",
+            !containsAArch64Insn(0x528006e0)
+        )
+    }
 }

@@ -1,6 +1,7 @@
 package com.mineserve.mobile.runtime
 
 import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import com.mineserve.mobile.data.JavaVendor
 import com.mineserve.mobile.data.JavaVersion
 import com.mineserve.mobile.data.JvmFlavor
@@ -21,12 +22,17 @@ import java.io.File
 @Config(sdk = [33])
 class RuntimePathsAndSessionLoggerTest {
 
-    private fun testContext(rootDir: File) = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+    private fun testContext(rootDir: File, nativeLibDir: File? = null) = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
         private val files = File(rootDir, "files").apply { mkdirs() }
         private val cache = File(rootDir, "cache").apply { mkdirs() }
         override fun getFilesDir(): File = files
         override fun getCacheDir(): File = cache
         override fun getApplicationContext() = this
+        override fun getApplicationInfo(): ApplicationInfo = ApplicationInfo(super.getApplicationInfo()).apply {
+            if (nativeLibDir != null) {
+                nativeLibraryDir = nativeLibDir.absolutePath
+            }
+        }
     }
 
     @Test
@@ -127,7 +133,52 @@ class RuntimePathsAndSessionLoggerTest {
             assertTrue(props.contains("-Djava.awt.headless=true"))
             assertTrue(props.contains("-XX:MaxMetaspaceSize=2048m"))
             assertEquals(emptyList<String>(), builder.preloadLibs(JvmFlavor.PatchedJdk, JavaVendor.Fcl))
+            assertEquals(emptyMap<String, String>(), builder.buildHostFclJvmEnv(JvmFlavor.PatchedJdk))
             assertNull(builder.heapTagLibPath())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `fcl host jvm env injects heaptagfix via LD_PRELOAD when library exists`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("rt-fcl-heaptag").toFile()
+        try {
+            val nativeLibDir = File(tempRoot, "nativeLibs").apply { mkdirs() }
+            val heapTagLib = File(nativeLibDir, NativeLibraryBundler.HEAP_TAG_FIX_LIB).apply {
+                writeBytes(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+            }
+            val ctx = testContext(tempRoot, nativeLibDir)
+            val installer = BootstrapInstaller(ctx)
+            val paths = RuntimePaths(ctx, installer, FclJreInstaller(ctx))
+            val executor = CommandExecutor(installer) { paths.bundledLibDir }
+            val logger = RuntimeSessionLogger(paths, executor)
+            val builder = JvmLaunchCommandBuilder(paths, logger)
+
+            val env = builder.buildHostFclJvmEnv(JvmFlavor.PatchedJdk)
+            assertEquals(heapTagLib.absolutePath, env["LD_PRELOAD"])
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `prepareCleanServerTmpDir clears stale native temp libs in private storage`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("rt-jvm-tmp-clean").toFile()
+        try {
+            val ctx = testContext(tempRoot)
+            val installer = BootstrapInstaller(ctx)
+            val paths = RuntimePaths(ctx, installer, FclJreInstaller(ctx))
+            val serverDir = File(tempRoot, "server-pvp").apply { mkdirs() }
+
+            val tmpDir = paths.serverTmpDirFor(serverDir).apply { mkdirs() }
+            val staleSo = File(tmpDir, "sqlite-3.49.1.0-old-libsqlitejdbc.so").apply { writeText("stale") }
+            assertTrue(staleSo.isFile)
+
+            val cleaned = paths.prepareCleanServerTmpDir(serverDir)
+            assertTrue(cleaned.isDirectory)
+            assertFalse(staleSo.exists())
+            assertTrue(cleaned.listFiles().orEmpty().isEmpty())
         } finally {
             tempRoot.deleteRecursively()
         }

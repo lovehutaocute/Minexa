@@ -37,6 +37,17 @@ class LaunchArtifactsTest {
     }
 
     @Test
+    fun `maxSupportedJavaForMinecraft caps legacy Paper Spigot and Forge versions accurately`() {
+        assertEquals(JavaVersion.Java11, maxSupportedJavaForMinecraft("1.14.4", ServerCore.Paper))
+        assertEquals(JavaVersion.Java11, maxSupportedJavaForMinecraft("1.15.2", ServerCore.Paper))
+        assertEquals(JavaVersion.Java11, maxSupportedJavaForMinecraft("1.12.2", ServerCore.Spigot))
+        assertEquals(JavaVersion.Java11, maxSupportedJavaForMinecraft("1.16.5", ServerCore.Forge))
+        assertNull(maxSupportedJavaForMinecraft("1.16.5", ServerCore.Paper))
+        assertNull(maxSupportedJavaForMinecraft("1.17.1", ServerCore.Forge))
+        assertNull(maxSupportedJavaForMinecraft("1.21.4", ServerCore.Paper))
+    }
+
+    @Test
     fun `updatePowerNukkitXProperties sets port and allow-shaded without clobbering existing keys`() {
         val updated = updatePowerNukkitXProperties("motd=Minexa\nserver-port=19132\n", 25570)
         assertTrue(updated.contains("motd=Minexa"))

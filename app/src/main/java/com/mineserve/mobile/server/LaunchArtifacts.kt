@@ -208,6 +208,30 @@ internal fun isLegacyForgeMcVersion(mcVersion: String): Boolean {
     return major == 1 && minor <= 16
 }
 
+/**
+ * 旧版核心支持的最高 Java 主版本（仅针对明确拒绝高版本 Java 的旧版核心）。
+ *
+ * - Forge ≤ 1.16：FML 只支持 Java 8 / 11；
+ * - Paper / Purpur / Spigot / CraftBukkit ≤ 1.15：Paper 1.12–1.14 最高支持到 Java 13，
+ *   1.15 最高支持到 Java 14，使用 Java 17+ 会直接报 `Unsupported Java detected` 退出；
+ *   内置枚举中满足上限的版本为 Java 8 / 11；
+ * - MC 1.16.5 的 Paper/Spigot 较新构建允许 Java 17，因此不在此收紧。
+ */
+internal fun maxSupportedJavaForMinecraft(mcVersion: String, core: ServerCore): JavaVersion? {
+    val parts = mcVersion.trim().removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrNull(0) ?: return null
+    val minor = parts.getOrNull(1) ?: return null
+    if (major != 1) return null
+    return when (core) {
+        ServerCore.Forge -> if (minor <= 16) JavaVersion.Java11 else null
+        ServerCore.Paper,
+        ServerCore.Purpur,
+        ServerCore.Spigot,
+        ServerCore.CraftBukkit -> if (minor <= 15) JavaVersion.Java11 else null
+        else -> null
+    }
+}
+
 internal fun isLegacyPowerNukkitXVersion(version: String): Boolean =
     version.trim().removePrefix("v").removePrefix("V").contains("-r", ignoreCase = true) ||
         version.trim().endsWith("-PNX", ignoreCase = true)

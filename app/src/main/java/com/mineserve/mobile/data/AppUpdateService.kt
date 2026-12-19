@@ -284,42 +284,28 @@ object AppUpdateService {
         }
     }
 
-    private fun defaultReleaseSources(): List<ReleaseSource> = listOf(
-        // 1. GitHub API 直连（权威、无第三方缓存、携带精确资产与完整日志；偶发 SSL EOF 自动快重试一次）
-        ReleaseSource(
-            name = "github-api-direct",
-            authoritative = true,
-            richMetadata = true,
-            fetch = { call -> requestApiRelease(API, call, retryTransientEof = true) }
-        ),
-        // 2. GitHub API 代理（直连受阻时的快速 API 通道）
-        ReleaseSource(
-            name = "cdn-gh-proxy-api",
-            authoritative = false,
-            richMetadata = true,
-            fetch = { call -> requestApiRelease("https://cdn.gh-proxy.com/$API", call, retryTransientEof = false) }
-        ),
-        // 3~5. Releases Atom 通道：不走 api.github.com，不受 60 req/h IP 限流影响，常规 GitHub 代理均可透传
-        // 注意：Atom 不含资产清单且直连也可能短暂滞后于 REST API，故均标为 non-authoritative，避免抢先中止权威 API。
-        ReleaseSource(
-            name = "gh-proxy-atom",
-            authoritative = false,
-            richMetadata = false,
-            fetch = { call -> requestAtomRelease("https://gh-proxy.com/$ATOM_FEED", call) }
-        ),
-        ReleaseSource(
-            name = "ghfast-atom",
-            authoritative = false,
-            richMetadata = false,
-            fetch = { call -> requestAtomRelease("https://ghfast.top/$ATOM_FEED", call) }
-        ),
-        ReleaseSource(
-            name = "github-atom-direct",
-            authoritative = false,
-            richMetadata = false,
-            fetch = { call -> requestAtomRelease(ATOM_FEED, call) }
-        )
-    )
+    private fun defaultReleaseSources(): List<ReleaseSource> {
+        val apiUrls = MirrorUrlResolver.githubApiUrls(API, includeStaticProxiesAsLastResort = false)
+        val apiSources = apiUrls.map { url ->
+            val isDirect = url == API
+            ReleaseSource(
+                name = if (isDirect) "github-api-direct" else "cdn-gh-proxy-api",
+                authoritative = isDirect,
+                richMetadata = true,
+                fetch = { call -> requestApiRelease(url, call, retryTransientEof = isDirect) }
+            )
+        }
+        val atomSources = MirrorUrlResolver.githubUrls(ATOM_FEED).take(4).map { url ->
+            val host = runCatching { java.net.URI(url).host ?: "atom" }.getOrDefault("atom")
+            ReleaseSource(
+                name = if (url == ATOM_FEED) "github-atom-direct" else "$host-atom",
+                authoritative = false,
+                richMetadata = false,
+                fetch = { call -> requestAtomRelease(url, call) }
+            )
+        }
+        return apiSources + atomSources
+    }
 
     private fun requestApiRelease(url: String, call: ActiveHttpCall, retryTransientEof: Boolean): AppRelease {
         var attempt = 0
@@ -504,13 +490,8 @@ object AppUpdateService {
             .trim()
     }
 
-    private fun downloadUrls(url: String) = listOf(
-        "https://ghfast.top/$url",
-        "https://gh-proxy.com/$url",
-        "https://cdn.gh-proxy.com/$url",
-        "https://ghproxy.net/$url",
-        url
-    )
+    private fun downloadUrls(url: String): List<String> =
+        MirrorUrlResolver.githubUrls(url)
 
     /**
      * 校验下载到的 APK 与当前已安装应用的**签名**一致。

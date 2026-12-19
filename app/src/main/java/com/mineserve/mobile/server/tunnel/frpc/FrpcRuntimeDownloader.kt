@@ -61,7 +61,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
 
         // 两阶段：首选地址（写死的最新版本）先试，命中就结束 —— 目录清单只是
         // 「上游升版本后仍能自动跟上」的兜底，不该每次下载都白跑一趟。
-        tryManifest(FrpcEngineConfig.metadataUrls(), errors)?.let { return it }
+        tryManifest(FrpcEngineConfig.resolvedMetadataUrls(), errors)?.let { return it }
         tryManifest(discoverMetadataUrls(), errors)?.let { return it }
 
         // 去重后拼接：同一个错误（比如全是「源返回的不是 JSON」）重复列 3 遍没有信息量。
@@ -96,7 +96,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
      * 把整条回退链再拉长一轮。
      */
     private fun discoverMetadataUrls(): List<String> {
-        for (url in FrpcEngineConfig.catalogUrls()) {
+        for (url in FrpcEngineConfig.resolvedCatalogUrls()) {
             val text = runCatching { readText(url) }.getOrNull() ?: continue
             val found = EngineManifestParser.frpcMetadataUrls(text)
             if (found.isNotEmpty()) return found
@@ -127,9 +127,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
             // 每个直链各自展开成一组镜像地址，按顺序整体回退。
             // 再把 Gitee 这类国内源提到前面：元数据里 GitHub 排第一，而 GitHub 直连
             // 在部分网络下是静默超时，白等 15 秒才轮到那个本来能秒下的源。
-            val candidates = FrpcEngineConfig.preferDomesticFirst(
-                pkg.directUrls.flatMap { FrpcEngineConfig.downloadUrls(it) }
-            )
+            val candidates = FrpcEngineConfig.orderedDownloadCandidates(pkg.directUrls)
             for (url in candidates) {
                 try {
                     downloadTo(url, tmp, pkg.size, progress)

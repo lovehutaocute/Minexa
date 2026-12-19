@@ -2,6 +2,7 @@ package com.mineserve.mobile.server.tunnel.easytier
 
 import android.content.Context
 import com.mineserve.mobile.McApplication
+import com.mineserve.mobile.data.MirrorUrlResolver
 import com.mineserve.mobile.data.MultiThreadDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,8 +43,7 @@ object EasyTierEngineStore {
     const val EXPECTED_SIZE_BYTES = 16_411_848L
     const val EXPECTED_SHA256 = "7fb3e098d55b93c80fc19e15b364d69d69ba16ba998c53fcfd772366ad176d81"
 
-    private const val RELEASE_BASE =
-        "https://github.com/lovehutaocute/EasyTierEngine/releases/download/v$ENGINE_VERSION"
+    private const val RELEASE_TAG = "easytier-$ENGINE_VERSION"
     private const val LIB_NAME = "libeasytier_android_jni.so"
 
     /**
@@ -53,14 +53,12 @@ object EasyTierEngineStore {
      * Release 页手动取一份 .so 再走「导入引擎」。这是下载链路的最后一根救命绳，
      * 所以和 [DOWNLOAD_URLS] 里的直链分开定义 —— 直链会随版本号变，页面地址不会。
      */
-    const val RELEASE_PAGE_URL = "https://github.com/lovehutaocute/EasyTierEngine/releases"
+    const val RELEASE_PAGE_URL =
+        "https://gitee.com/minexa-assets/runtime-assets/releases/tag/$RELEASE_TAG"
 
-    /** 下载候选，按序尝试。GitHub 直连在很多网络下不通，镜像放前面。 */
-    val DOWNLOAD_URLS: List<String> = listOf(
-        "https://ghfast.top/$RELEASE_BASE/$LIB_NAME",
-        "https://gh-proxy.com/$RELEASE_BASE/$LIB_NAME",
-        "$RELEASE_BASE/$LIB_NAME"
-    )
+    /** 下载候选，按当前「设置 -> 下载源」动态排序。 */
+    val DOWNLOAD_URLS: List<String>
+        get() = MirrorUrlResolver.runtimeAssetUrls(RELEASE_TAG, LIB_NAME)
 
     /** 引擎安装目录（应用私有数据目录，卸载应用即清空）。 */
     fun installDir(context: Context = McApplication.get()): File =

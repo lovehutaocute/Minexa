@@ -54,6 +54,10 @@ class McApplication : Application(), Configuration.Provider {
     lateinit var aiAgentManager: AiAgentManager
         private set
 
+    /** 应用外 AI 智能体系统悬浮窗协调器（仅在退后台且用户开启开关时按需挂载） */
+    lateinit var aiOverlayCoordinator: com.mineserve.mobile.service.AiAgentOverlayCoordinator
+        private set
+
     /** 应用级内网穿透管理器（供 UI 与后台自动化共同复用同一通道状态） */
     lateinit var tunnelManager: com.mineserve.mobile.server.TunnelManager
         private set
@@ -131,6 +135,22 @@ class McApplication : Application(), Configuration.Provider {
     fun consumeOpenUpdateRequest() {
         _openUpdateRequest.value = false
     }
+
+    /** 应用外 AI 悬浮窗点击「打开对话」后置 true，McApp 观察到后直达 AI 智能体页 */
+    private val _openAiAgentRequest = MutableStateFlow(false)
+    val openAiAgentRequest: StateFlow<Boolean> = _openAiAgentRequest.asStateFlow()
+
+    fun requestOpenAiAgent() {
+        _openAiAgentRequest.value = true
+    }
+
+    fun consumeOpenAiAgentRequest() {
+        _openAiAgentRequest.value = false
+    }
+
+    /** 当前 App 是否有可见 Activity 处于前台（驱动应用外 AI 悬浮窗在退后台时精准挂载）。 */
+    private val _isAppForeground = MutableStateFlow(false)
+    val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var bootstrapInitializationInFlight = false
@@ -275,10 +295,13 @@ class McApplication : Application(), Configuration.Provider {
         container = AppContainer(this)
         mcpServerManager = McpServerManager(this, repository)
         aiAgentManager = AiAgentManager(this, repository, mcpServerManager)
+        aiOverlayCoordinator = com.mineserve.mobile.service.AiAgentOverlayCoordinator(this, aiAgentManager, appScope)
+        aiOverlayCoordinator.start()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
             override fun onActivityStarted(activity: android.app.Activity) {
-                startedActivityCount.incrementAndGet()
+                val count = startedActivityCount.incrementAndGet()
+                if (count > 0) _isAppForeground.value = true
                 cancelDelayedImageCacheTrim()
             }
             override fun onActivityResumed(activity: android.app.Activity) {
@@ -289,7 +312,8 @@ class McApplication : Application(), Configuration.Provider {
                 aiAgentManager.uiController.onActivityPaused(activity)
             }
             override fun onActivityStopped(activity: android.app.Activity) {
-                startedActivityCount.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
+                val count = startedActivityCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
+                if (count == 0) _isAppForeground.value = false
             }
             override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
             override fun onActivityDestroyed(activity: android.app.Activity) {
@@ -310,6 +334,7 @@ class McApplication : Application(), Configuration.Provider {
             runCatching {
                 com.mineserve.mobile.data.AutomationHistoryStore.ensureLoaded(this@McApplication)
                 val current = repository.currentConfig()
+                termuxRuntime.setDownloadMirror(current.downloadMirror)
                 termuxRuntime.setAptMirror(current.aptMirror)
                 val migrated = com.mineserve.mobile.data.AutomationMigration.migrate(current)
                 val assignedTasks = com.mineserve.mobile.data.AutomationScheduler.withNextRunsAssigned(migrated.automationTasks)

@@ -8,6 +8,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * 一个下载源：给人看的名字 + 可直接 GET 的地址。
@@ -256,8 +257,7 @@ object MultiSourceDownload {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * 单个源的默认时限。
+    /** 单个源的默认时限。
      *
      * 索引这类文本只有 20KB 出头，15 秒下不完就说明这个入口对当前网络不通；
      * 二进制包（box64 的 .deb 10MB、rootfs 32MB）给 3 分钟 —— 相当于要求
@@ -268,4 +268,185 @@ object MultiSourceDownload {
 
     /** 单次多源下载的总预算：超过就判失败，不再无限换源 */
     const val OVERALL_TIMEOUT_MS = 600_000L
+}
+
+/**
+ * 统一的下载源排序工具：将「设置 -> 下载源 ([DownloadMirror])」的选择应用到所有托管包、
+ * GitHub Release / Raw 地址及扩展多源候选列表中，避免各下载器各自硬编码一套互不响应的顺序。
+ */
+object MirrorUrlResolver {
+
+    const val GITHUB_ASSETS_REPO = "Minexa-Assets/runtime-assets"
+    const val GITEE_ASSETS_REPO = "minexa-assets/runtime-assets"
+    const val GITHUB_RELEASE_BASE = "https://github.com/$GITHUB_ASSETS_REPO/releases/download"
+    const val GITEE_RELEASE_BASE = "https://gitee.com/$GITEE_ASSETS_REPO/releases/download"
+
+    private val DEFAULT_GITHUB_PROXIES = listOf(
+        "https://ghfast.top/",
+        "https://gh-proxy.com/",
+        "https://ghproxy.net/",
+        "https://gh.nxnow.top/",
+        "https://gh-proxy.eu.org/",
+        "https://g.blfrp.cn/"
+    )
+
+    private val DOMESTIC_HOSTS = listOf("gitcode.com", "gitee.com", "gitee.io")
+
+    fun isChineseLocale(locale: Locale = Locale.getDefault()): Boolean =
+        locale.language.equals("zh", ignoreCase = true)
+
+    fun effectiveMirror(
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        isChinese: Boolean = isChineseLocale()
+    ): DownloadMirror = when {
+        mirror == DownloadMirror.Auto && isChinese -> DownloadMirror.Gitee
+        mirror == DownloadMirror.Auto -> DownloadMirror.GitHub
+        else -> mirror
+    }
+
+    fun isGithubDirectUrl(url: String): Boolean =
+        url.startsWith("https://github.com/") || url.startsWith("https://raw.githubusercontent.com/")
+
+    fun isDomesticUrl(url: String): Boolean =
+        DOMESTIC_HOSTS.any { host -> url.contains("://$host/") || url.contains(".$host/") }
+
+    fun giteeReleaseAssetUrl(tag: String, fileName: String): String =
+        "$GITEE_RELEASE_BASE/$tag/$fileName"
+
+    fun githubReleaseAssetUrl(tag: String, fileName: String): String =
+        "$GITHUB_RELEASE_BASE/$tag/$fileName"
+
+    /**
+     * 为同时发布在 Gitee (`minexa-assets/runtime-assets`) 与 GitHub (`Minexa-Assets/runtime-assets`)
+     * 的运行库资产生成按当前 [DownloadMirror]（自动档按系统语言：中文默认 Gitee 优先，非中文 GitHub 优先）
+     * 排序的完整候选列表。
+     */
+    fun runtimeAssetUrls(
+        tag: String,
+        fileName: String,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        extraFallbacks: List<String> = emptyList(),
+        isChinese: Boolean = isChineseLocale()
+    ): List<String> {
+        val giteeUrl = giteeReleaseAssetUrl(tag, fileName)
+        val githubUrl = githubReleaseAssetUrl(tag, fileName)
+        val effective = effectiveMirror(mirror, isChinese)
+        val proxiedGithub = orderedProxyUrls(githubUrl, effective, includeDirect = false, isChinese = isChinese)
+        val (domesticExtras, otherExtras) = extraFallbacks.partition { isDomesticUrl(it) }
+        val ordered = when {
+            effective == DownloadMirror.GitHub ->
+                listOf(githubUrl) + proxiedGithub + giteeUrl + otherExtras + domesticExtras
+            effective == DownloadMirror.Gitee ->
+                listOf(giteeUrl) + domesticExtras + proxiedGithub + githubUrl + otherExtras
+            effective.proxyPrefix.isNotEmpty() ->
+                proxiedGithub + giteeUrl + domesticExtras + githubUrl + otherExtras
+            else ->
+                listOf(giteeUrl) + domesticExtras + proxiedGithub + githubUrl + otherExtras
+        }
+        return ordered.distinct()
+    }
+
+    /**
+     * 为 `api.github.com` 端点生成按当前设置排序的候选地址。
+     * 注意常规静态反代（`ghfast.top` / `gh-proxy.com` / `ghproxy.net`）大多会拦截 REST API，
+     * 仅 `cdn.gh-proxy.com` 可稳定透传 API，故仅在 `cdn.gh-proxy.com` 与直连间按策略调序，
+     * 其余反代仅作最后兜底。
+     */
+    fun githubApiUrls(
+        apiUrl: String,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        isChinese: Boolean = isChineseLocale(),
+        includeStaticProxiesAsLastResort: Boolean = true
+    ): List<String> {
+        val effective = effectiveMirror(mirror, isChinese)
+        val proxyApi = "https://cdn.gh-proxy.com/$apiUrl"
+        val primary = if (effective == DownloadMirror.GitHub) {
+            listOf(apiUrl, proxyApi)
+        } else {
+            listOf(proxyApi, apiUrl)
+        }
+        if (!includeStaticProxiesAsLastResort) return primary.distinct()
+        val extra = if (effective.proxyPrefix.isNotEmpty()) {
+            listOf(effective.proxyPrefix + apiUrl)
+        } else {
+            emptyList()
+        } + listOf(
+            "https://ghfast.top/$apiUrl",
+            "https://gh-proxy.com/$apiUrl",
+            "https://ghproxy.net/$apiUrl"
+        )
+        return (primary + extra).distinct()
+    }
+
+    /**
+     * 对任意 URL 展开/重排 GitHub 反代候选：
+     * - 非 GitHub 直连 URL 原样返回；
+     * - 有效策略为 [DownloadMirror.GitHub] 时把直连放最前；
+     * - 选定单个反代时该反代排最前，其余反代与直连顺延兜底；
+     * - 有效策略为 [DownloadMirror.Gitee]（含中文环境自动档）以国内最快反代排前、直连垫后。
+     */
+    fun githubUrls(
+        url: String,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        includeDirect: Boolean = true,
+        isChinese: Boolean = isChineseLocale()
+    ): List<String> {
+        if (!isGithubDirectUrl(url)) return listOf(url)
+        val effective = effectiveMirror(mirror, isChinese)
+        return orderedProxyUrls(url, effective, includeDirect = includeDirect, isChinese = isChinese)
+    }
+
+    /**
+     * 对外部已展开或混合（Gitee / GitCode / jsDelivr / GitHub / 反代）的候选列表按当前设置重排，
+     * 不增删条目：
+     * - 有效策略为 [DownloadMirror.GitHub]：GitHub 直连提前；
+     * - 选定具体反代：命中的反代提前，国内源与其余地址顺延；
+     * - 有效策略为 [DownloadMirror.Gitee]（含中文环境自动档）：国内直连（Gitee/GitCode）提前。
+     */
+    fun orderCandidates(
+        urls: List<String>,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        isChinese: Boolean = isChineseLocale()
+    ): List<String> {
+        val unique = urls.distinct()
+        if (unique.size <= 1) return unique
+        val effective = effectiveMirror(mirror, isChinese)
+        return when {
+            effective == DownloadMirror.GitHub -> {
+                val (directGithub, rest) = unique.partition { isGithubDirectUrl(it) }
+                directGithub + rest
+            }
+            effective.proxyPrefix.isNotEmpty() -> {
+                val prefix = effective.proxyPrefix
+                val (picked, rest) = unique.partition { it.startsWith(prefix) }
+                val (domestic, others) = rest.partition { isDomesticUrl(it) }
+                picked + domestic + others
+            }
+            else -> {
+                val (domestic, rest) = unique.partition { isDomesticUrl(it) }
+                domestic + rest
+            }
+        }
+    }
+
+    private fun orderedProxyUrls(
+        rawGithubUrl: String,
+        mirror: DownloadMirror,
+        includeDirect: Boolean,
+        isChinese: Boolean = isChineseLocale()
+    ): List<String> {
+        val effective = effectiveMirror(mirror, isChinese)
+        val selectedPrefix = effective.proxyPrefix
+        val prefixes = if (selectedPrefix.isNotEmpty()) {
+            listOf(selectedPrefix) + DEFAULT_GITHUB_PROXIES.filterNot { it == selectedPrefix }
+        } else {
+            DEFAULT_GITHUB_PROXIES
+        }
+        val proxied = prefixes.map { it + rawGithubUrl }
+        return when {
+            !includeDirect -> proxied.distinct()
+            effective == DownloadMirror.GitHub -> (listOf(rawGithubUrl) + proxied).distinct()
+            else -> (proxied + rawGithubUrl).distinct()
+        }
+    }
 }

@@ -1,5 +1,9 @@
 package com.mineserve.mobile.server.tunnel.frpc
 
+import com.mineserve.mobile.data.DownloadMirror
+import com.mineserve.mobile.data.DownloadPrefs
+import com.mineserve.mobile.data.MirrorUrlResolver
+
 /**
  * frpc 引擎的下载源配置。
  *
@@ -73,7 +77,21 @@ object FrpcEngineConfig {
      * 而失败最常见的原因正是 GitHub 不可达。页面上 `frpc*-aarch64.ecpkg`
      * 可以直接下载导入 —— [FrpcRuntime.install] 认这个容器格式。
      */
-    const val RELEASE_PAGE = "https://gitee.com/venti1112/EdgeCubePackage-Frpc/releases"
+    const val RELEASE_PAGE = "https://gitee.com/minexa-assets/runtime-assets/releases"
+
+    private const val MINEXA_METADATA_JSDELIVR_CDN =
+        "https://cdn.jsdelivr.net/gh/${MirrorUrlResolver.GITHUB_ASSETS_REPO}@main/metadata/frp/frpc0.70.1.json"
+    private const val MINEXA_METADATA_JSDELIVR_FASTLY =
+        "https://fastly.jsdelivr.net/gh/${MirrorUrlResolver.GITHUB_ASSETS_REPO}@main/metadata/frp/frpc0.70.1.json"
+    private const val MINEXA_METADATA_RAW =
+        "https://raw.githubusercontent.com/${MirrorUrlResolver.GITHUB_ASSETS_REPO}/main/metadata/frp/frpc0.70.1.json"
+
+    private const val MINEXA_CATALOG_JSDELIVR_CDN =
+        "https://cdn.jsdelivr.net/gh/${MirrorUrlResolver.GITHUB_ASSETS_REPO}@main/metadata/list.json"
+    private const val MINEXA_CATALOG_JSDELIVR_FASTLY =
+        "https://fastly.jsdelivr.net/gh/${MirrorUrlResolver.GITHUB_ASSETS_REPO}@main/metadata/list.json"
+    private const val MINEXA_CATALOG_RAW =
+        "https://raw.githubusercontent.com/${MirrorUrlResolver.GITHUB_ASSETS_REPO}/main/metadata/list.json"
 
     /**
      * 元数据里本应用对应的 package key。
@@ -114,8 +132,42 @@ object FrpcEngineConfig {
      */
     fun metadataUrls(): List<String> = downloadUrls(METADATA_URL)
 
+    /** 实际下载元数据使用的候选序：优先 Minexa 自有仓库镜像，[METADATA_URL] 兜底，并遵循下载源设置。 */
+    fun resolvedMetadataUrls(mirror: DownloadMirror = DownloadPrefs.downloadMirror()): List<String> =
+        orderMetaCandidates(
+            cdnUrls = listOf(MINEXA_METADATA_JSDELIVR_CDN, MINEXA_METADATA_JSDELIVR_FASTLY),
+            rawUrl = MINEXA_METADATA_RAW,
+            fallbackUrl = METADATA_URL,
+            mirror = mirror
+        )
+
     /** 目录清单的候选地址（同样只对 GitHub 地址套反代）。 */
     fun catalogUrls(): List<String> = downloadUrls(CATALOG_URL)
+
+    /** 实际下载目录清单使用的候选序：优先 Minexa 自有仓库镜像，[CATALOG_URL] 兜底。 */
+    fun resolvedCatalogUrls(mirror: DownloadMirror = DownloadPrefs.downloadMirror()): List<String> =
+        orderMetaCandidates(
+            cdnUrls = listOf(MINEXA_CATALOG_JSDELIVR_CDN, MINEXA_CATALOG_JSDELIVR_FASTLY),
+            rawUrl = MINEXA_CATALOG_RAW,
+            fallbackUrl = CATALOG_URL,
+            mirror = mirror
+        )
+
+    private fun orderMetaCandidates(
+        cdnUrls: List<String>,
+        rawUrl: String,
+        fallbackUrl: String,
+        mirror: DownloadMirror
+    ): List<String> {
+        val effective = MirrorUrlResolver.effectiveMirror(mirror)
+        val githubExpanded = MirrorUrlResolver.githubUrls(rawUrl, mirror)
+        val combined = when {
+            effective == DownloadMirror.GitHub -> listOf(rawUrl) + cdnUrls + githubExpanded
+            effective.proxyPrefix.isNotEmpty() -> githubExpanded + cdnUrls
+            else -> cdnUrls + githubExpanded
+        }
+        return (combined + downloadUrls(fallbackUrl)).distinct()
+    }
 
     /**
      * 包直链的镜像前缀，按顺序回退。
@@ -136,9 +188,6 @@ object FrpcEngineConfig {
         )
     }
 
-    /** 国内直连通常比「GitHub 原始地址 + 反代」更快的域名。 */
-    private val DOMESTIC_HOSTS = listOf("gitcode.com", "gitee.com", "gitee.io")
-
     /**
      * 把国内可达的源提到前面（Gitee）。
      *
@@ -149,11 +198,16 @@ object FrpcEngineConfig {
      * 用稳定排序（`sortedBy` 保序），同档内维持元数据给的优先级；
      * Gitee 万一也挂了，后面的 GitHub + 反代仍会照常回退。
      */
-    fun preferDomesticFirst(urls: List<String>): List<String> =
-        urls.sortedBy { url ->
-            when {
-                DOMESTIC_HOSTS.any { url.contains(it) } -> 0
-                else -> 1
-            }
-        }
+    fun preferDomesticFirst(
+        urls: List<String>,
+        mirror: DownloadMirror = DownloadMirror.Auto
+    ): List<String> = MirrorUrlResolver.orderCandidates(urls, mirror)
+
+    fun orderedDownloadCandidates(
+        directUrls: List<String>,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror()
+    ): List<String> = MirrorUrlResolver.orderCandidates(
+        urls = directUrls.flatMap { MirrorUrlResolver.githubUrls(it, mirror) },
+        mirror = mirror
+    )
 }

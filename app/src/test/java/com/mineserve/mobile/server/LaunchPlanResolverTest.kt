@@ -102,4 +102,57 @@ class LaunchPlanResolverTest {
             cleanup()
         }
     }
+
+    @Test
+    fun `resolveLaunchJava rejects FCL Java 17 on Paper 1_14_4 without switching vendor`() {
+        val (resolver, _, cleanup) = newResolver("paper-legacy-fcl")
+        try {
+            val cfg = McConfig(
+                selectedJavaVendor = JavaVendor.Fcl,
+                selectedJavaVersion = com.mineserve.mobile.data.JavaVersion.Java17
+            )
+            val err = runCatching {
+                resolver.resolveLaunchJava(cfg, ServerCore.Paper, "1.14.4")
+            }.exceptionOrNull()
+            assertTrue("应拒绝 FCL Java 17 启动 Paper 1.14.4", err is RuntimeException)
+            assertTrue("报错应说明来源不提供 Java 8/11：${err?.message}", err?.message?.contains("不提供") == true)
+            assertTrue("报错应说明不会自动切换来源：${err?.message}", err?.message?.contains("不会自动切换来源") == true)
+        } finally {
+            cleanup()
+        }
+    }
+
+    @Test
+    fun `resolveLaunchJava rejects Termux Java 17 on Paper 1_14_4 when Java 11 is not installed`() {
+        val (resolver, _, cleanup) = newResolver("paper-legacy-termux")
+        try {
+            val cfg = McConfig(
+                selectedJavaVendor = JavaVendor.Termux,
+                selectedJavaVersion = com.mineserve.mobile.data.JavaVersion.Java17
+            )
+            val err = runCatching {
+                resolver.resolveLaunchJava(cfg, ServerCore.Paper, "1.14.4")
+            }.exceptionOrNull()
+            assertTrue("未安装 Java 11 时应明确拒绝而非放行 Java 17", err is RuntimeException)
+            assertTrue("报错应提示安装 Java 11：${err?.message}", err?.message?.contains("Java 11") == true)
+        } finally {
+            cleanup()
+        }
+    }
+
+    @Test
+    fun `resolveLaunchJava keeps Java 17 on Paper 1_16_5`() {
+        val (resolver, _, cleanup) = newResolver("paper-1165-java17")
+        try {
+            val cfg = McConfig(
+                selectedJavaVendor = JavaVendor.Fcl,
+                selectedJavaVersion = com.mineserve.mobile.data.JavaVersion.Java17
+            )
+            val (effective, finalJava) = resolver.resolveLaunchJava(cfg, ServerCore.Paper, "1.16.5")
+            assertEquals(com.mineserve.mobile.data.JavaVersion.Java17, effective)
+            assertEquals(com.mineserve.mobile.data.JavaVersion.Java17, finalJava)
+        } finally {
+            cleanup()
+        }
+    }
 }

@@ -216,21 +216,46 @@ class BdsVersionsTest {
         assertFalse("有直链时不该再穷举构建号：$authoritative", authoritative.any { it.endsWith("1.26.60.3.zip") })
     }
 
-    /** 远端清单/元数据要能绕过被墙的 raw.githubusercontent.com */
+    /** 远端清单/元数据要能按全局下载源与系统语言切换，并绕过被墙的 raw.githubusercontent.com */
     @Test
-    fun remoteMirrorsFallBackToProxyAndGithubApi() {
+    fun remoteMirrorsFollowDownloadMirrorAndFallbackToProxyAndGithubApi() {
         val raw = "https://raw.githubusercontent.com/EndstoneMC/bedrock-server-data" +
             "/v2/release/1.26.60/metadata.json"
-        val mirrors = BdsVersionCatalogLoader.mirrorUrls(raw)
-        assertEquals(raw, mirrors.first())
-        assertTrue(mirrors.any { it.startsWith("https://gh-proxy.com/") })
-        assertTrue(
-            "缺 GitHub 内容接口兜底：$mirrors",
-            mirrors.contains(
-                "https://api.github.com/repos/EndstoneMC/bedrock-server-data" +
-                    "/contents/release/1.26.60/metadata.json?ref=v2"
-            )
+        val api = "https://api.github.com/repos/EndstoneMC/bedrock-server-data" +
+            "/contents/release/1.26.60/metadata.json?ref=v2"
+
+        val githubDirect = BdsVersionCatalogLoader.mirrorUrls(
+            url = raw,
+            mirror = DownloadMirror.GitHub,
+            isChinese = true
         )
+        assertEquals(raw, githubDirect.first())
+        assertTrue(githubDirect.any { it.startsWith("https://gh-proxy.com/") })
+        assertTrue("缺 GitHub 内容接口兜底：$githubDirect", githubDirect.contains(api))
+
+        val cnAuto = BdsVersionCatalogLoader.mirrorUrls(
+            url = raw,
+            mirror = DownloadMirror.Auto,
+            isChinese = true
+        )
+        assertTrue("中文自动档应优先走反代而非阻塞在直连 raw：$cnAuto", cnAuto.first().startsWith("https://ghfast.top/"))
+        assertTrue(cnAuto.contains("https://cdn.gh-proxy.com/$api"))
+        assertEquals(raw, cnAuto.last())
+
+        val ghProxy = BdsVersionCatalogLoader.mirrorUrls(
+            url = raw,
+            mirror = DownloadMirror.GhProxy,
+            isChinese = true
+        )
+        assertEquals("https://gh-proxy.com/$raw", ghProxy.first())
+
+        val globalAuto = BdsVersionCatalogLoader.mirrorUrls(
+            url = raw,
+            mirror = DownloadMirror.Auto,
+            isChinese = false
+        )
+        assertEquals(raw, globalAuto.first())
+
         // 非 raw 地址（官方 CDN / links 接口）没有等价镜像，保持单条
         assertEquals(1, BdsVersionCatalogLoader.mirrorUrls("https://www.minecraft.net/x.zip").size)
     }

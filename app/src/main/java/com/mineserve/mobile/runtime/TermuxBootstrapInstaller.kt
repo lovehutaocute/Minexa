@@ -120,9 +120,8 @@ class TermuxBootstrapInstaller(private val context: Context) {
 
     private fun orderedMirrorIndices(): List<Int> {
         val all = mirrorEntries.indices.toList()
-        val pref = preferredMirror
-        if (pref == DownloadMirror.Auto) return all
-        val p = mirrorEntries.indexOfFirst { it == pref }
+        val effective = com.mineserve.mobile.data.MirrorUrlResolver.effectiveMirror(preferredMirror)
+        val p = mirrorEntries.indexOfFirst { it == effective }
         return if (p <= 0) all else listOf(p) + all.filter { it != p }
     }
 
@@ -151,7 +150,8 @@ class TermuxBootstrapInstaller(private val context: Context) {
     private suspend fun racingOrder(): List<Int> {
         val base = orderedMirrorIndices()
         if (base.size <= 1) return base
-        val preferFirst = preferredMirror != DownloadMirror.Auto
+        val preferFirst = preferredMirror != DownloadMirror.Auto ||
+            com.mineserve.mobile.data.MirrorUrlResolver.isChineseLocale()
         val head = if (preferFirst) listOf(base.first()) else emptyList()
         val rest = if (preferFirst) base.drop(1) else base
         if (rest.isEmpty()) return base
@@ -667,6 +667,7 @@ class TermuxBootstrapInstaller(private val context: Context) {
         private const val USER_AGENT = "Minexa/1.0 (Android)"
 
         const val BOOTSTRAP_VERSION = "bootstrap-2026.05.24-r1%2Bapt.android-7"
+        const val BOOTSTRAP_RELEASE_TAG = "termux-bootstrap-2026.05.24"
         const val TERMUX_GUEST_USR = "/data/data/com.termux/files/usr"
         const val TERMUX_GUEST_HOME = "/data/data/com.termux/files/home"
 
@@ -677,7 +678,13 @@ class TermuxBootstrapInstaller(private val context: Context) {
             "x86_64" to "2addf378b964f4258504eb0ac439248b7d261b57efedfbdd6a9a26f82c294875"
         )
 
-        fun bootstrapUrl(mirror: DownloadMirror, arch: String = "aarch64"): String =
-            "${mirror.proxyPrefix}https://github.com/termux/termux-packages/releases/download/$BOOTSTRAP_VERSION/bootstrap-$arch.zip"
+        fun bootstrapUrl(mirror: DownloadMirror, arch: String = "aarch64"): String = when {
+            mirror == DownloadMirror.Gitee && arch == "aarch64" ->
+                "https://gitee.com/minexa-assets/runtime-assets/releases/download/$BOOTSTRAP_RELEASE_TAG/bootstrap-$arch.zip"
+            mirror == DownloadMirror.Gitee ->
+                "https://ghfast.top/https://github.com/Minexa-Assets/runtime-assets/releases/download/$BOOTSTRAP_RELEASE_TAG/bootstrap-$arch.zip"
+            else ->
+                "${mirror.proxyPrefix}https://github.com/Minexa-Assets/runtime-assets/releases/download/$BOOTSTRAP_RELEASE_TAG/bootstrap-$arch.zip"
+        }
     }
 }
