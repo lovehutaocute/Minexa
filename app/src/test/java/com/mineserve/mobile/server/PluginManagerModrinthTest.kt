@@ -97,7 +97,8 @@ class PluginManagerModrinthTest {
                     PluginManager.ModrinthFile(
                         url = "https://cdn.modrinth.com/lithium-0.14.0.jar",
                         filename = "lithium-0.14.0.jar",
-                        primary = true
+                        primary = true,
+                        hashes = mapOf("sha1" to "0123456789abcdef0123456789abcdef01234567")
                     )
                 )
             ),
@@ -131,9 +132,30 @@ class PluginManagerModrinthTest {
         assertEquals("0.14.0", lithium.latestVersionNumber)
         assertEquals("lithium-0.14.0.jar", lithium.targetFileName)
         assertEquals("Fixed entity AI lag", lithium.changelog)
+        assertEquals("0123456789abcdef0123456789abcdef01234567", lithium.latestFileSha1)
 
         val krypton = items.first { it.slug == "krypton" }
         assertFalse(krypton.hasUpdate)
+        assertEquals(null, krypton.latestFileSha1)
+    }
+
+    @Test
+    fun `verifyExpectedSha1 accepts matching hash and rejects mismatch`() {
+        val fakePm = createPluginManagerForPureTests()
+        val file = tmp.newFile("verified.jar").apply { writeText("mod payload bytes", Charsets.UTF_8) }
+        val actual = PluginManager.computeSha1Hex(file)
+
+        // 空/null 期望值跳过校验；大小写不敏感匹配通过
+        fakePm.verifyExpectedSha1(file, null, "verified.jar")
+        fakePm.verifyExpectedSha1(file, "   ", "verified.jar")
+        fakePm.verifyExpectedSha1(file, actual.uppercase(), "verified.jar")
+
+        // 不匹配必须抛出异常拦截安装
+        val err = runCatching {
+            fakePm.verifyExpectedSha1(file, "0000000000000000000000000000000000000000", "verified.jar")
+        }.exceptionOrNull()
+        assertNotNull(err)
+        assertTrue(err!!.message!!.contains("SHA-1"))
     }
 
     @Test

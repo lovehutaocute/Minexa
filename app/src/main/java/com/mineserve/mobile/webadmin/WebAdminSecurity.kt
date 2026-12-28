@@ -339,7 +339,9 @@ class WebAdminSecurity(
 
         /**
          * 判断请求是否属于非局域网远程来源（如经由 frp/playit 隧道或反向代理进入）。
-         * 注意：无论是否远程，所有访问均强制 PIN + 会话 Cookie。
+         * 注意：无论是否远程，所有访问均强制 PIN + 会话 Cookie；
+         * `Host` / `X-Forwarded-*` 头可由上游代理或客户端构造，本方法仅用于会话 TTL 缩短与审计标签，
+         * **严禁**将其作为放宽鉴权或权限边界的判据。
          */
         fun isRemoteAccess(
             remoteAddress: InetAddress?,

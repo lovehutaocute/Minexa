@@ -1215,8 +1215,11 @@ internal class McpToolRunner(
                     "'github_repo' (owner/repo), or 'url' (direct .jar link). Use search_plugins to discover slugs."
             )
         }
-        if (rawUrl != null && !rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
-            return bad("Only http/https URLs are supported.")
+        if (rawUrl != null) {
+            val urlCheck = withContext(Dispatchers.IO) {
+                McpFileUtils.validatePublicHttpsDownloadUrl(rawUrl)
+            }
+            urlCheck.exceptionOrNull()?.let { return bad(it.message ?: "Invalid plugin download URL.") }
         }
         val (config, core) = McpServers.resolve(repo, args)
         if (!core.core.supportsPlugins) {
@@ -1255,17 +1258,17 @@ internal class McpToolRunner(
         val jobLabel = slug ?: hangar ?: githubRepo ?: core.name
 
         return runJob(args, "install_plugin:$jobLabel") { job ->
-            val (resolvedUrl, resolvedFileName, sourceNote) = when {
+            val (resolvedUrl, resolvedFileName, sourceNote, expectedSha1) = when {
                 slug != null -> {
                     job.log("Resolving Modrinth plugin '$slug' (mc=$mcVersion, loader=$loader)...")
-                    val dlUrl = withContext(Dispatchers.IO) {
-                        pluginManager.resolveModrinthDownload(slug, mcVersion, loader)
+                    val resolved = withContext(Dispatchers.IO) {
+                        pluginManager.resolveModrinthVersion(slug, mcVersion, loader, strictMcVersion = false)
                     } ?: throw IllegalStateException(
                         "No compatible $loader plugin release found on Modrinth for '$slug' (mc=$mcVersion). " +
                             "Use search_plugins to verify the slug or try Hangar/GitHub."
                     )
-                    val derived = customName ?: McpFileUtils.safeRemoteFileName(dlUrl, "$slug.jar")
-                    Triple(dlUrl, derived, "modrinth:$slug")
+                    val derived = customName ?: McpFileUtils.safeRemoteFileName(resolved.fileName.ifBlank { resolved.downloadUrl }, "$slug.jar")
+                    Quad(resolved.downloadUrl, derived, "modrinth:$slug", resolved.sha1)
                 }
                 hangar != null -> {
                     job.log("Resolving Hangar plugin '$hangar' (platform=$hangarPlatform, mc=$mcVersion)...")
@@ -1276,7 +1279,7 @@ internal class McpToolRunner(
                             "Check owner/slug via search_plugins(source='hangar') or try Modrinth/GitHub."
                     )
                     val derived = customName ?: McpFileUtils.safeRemoteFileName(dl.fileName, "${hangar.substringAfter('/')}.jar")
-                    Triple(dl.downloadUrl, derived, "hangar:$hangar@${dl.version}")
+                    Quad(dl.downloadUrl, derived, "hangar:$hangar@${dl.version}", null)
                 }
                 githubRepo != null -> {
                     job.log("Resolving latest GitHub release for '$githubRepo'${if (assetPattern.isNotEmpty()) " (pattern=$assetPattern)" else ""}...")
@@ -1295,18 +1298,23 @@ internal class McpToolRunner(
                         )
                     }
                     val derived = customName ?: McpFileUtils.safeRemoteFileName(res.fileName ?: dlUrl, "${githubRepo.substringAfter('/')}.jar")
-                    Triple(dlUrl, derived, "github:$githubRepo@${res.tagName}")
+                    Quad(dlUrl, derived, "github:$githubRepo@${res.tagName}", null)
                 }
                 else -> {
                     val directUrl = rawUrl!!
                     val derived = customName ?: McpFileUtils.safeRemoteFileName(directUrl, "plugin.jar")
-                    Triple(directUrl, derived, "url")
+                    Quad(directUrl, derived, "url", null)
                 }
             }
 
             job.log("Downloading $resolvedUrl -> plugins/$resolvedFileName")
             val lastPct = AtomicInteger(-10)
-            val installed = pluginManager.installFromUrl(resolvedUrl, resolvedFileName, core.dirName) { done, total, _ ->
+            val installed = pluginManager.installFromUrl(
+                url = resolvedUrl,
+                targetFileName = resolvedFileName,
+                dirName = core.dirName,
+                expectedSha1 = expectedSha1
+            ) { done, total, _ ->
                 val pct = if (total > 0) ((done * 100) / total).toInt() else -1
                 if (pct >= 0 && pct / 10 != lastPct.get() / 10) {
                     lastPct.set(pct)
@@ -2221,13 +2229,18 @@ internal class McpToolRunner(
                 }
             }
             job.log("Resolving Modrinth project '$slug' (mc=$mcVersion, loader=${loader.ifEmpty { "any" }})...")
-            val url = withContext(Dispatchers.IO) {
-                pluginManager.resolveModrinthDownload(slug, mcVersion, loader)
+            val resolved = withContext(Dispatchers.IO) {
+                pluginManager.resolveModrinthVersion(slug, mcVersion, loader, strictMcVersion = false)
             } ?: throw IllegalStateException("No matching release found on Modrinth for '$slug' (mc=$mcVersion, loader=$loader)")
-            val fileName = McpFileUtils.safeRemoteFileName(url, "$slug.jar")
-            job.log("Downloading $url -> mods/$fileName")
+            val fileName = McpFileUtils.safeRemoteFileName(resolved.fileName.ifBlank { resolved.downloadUrl }, "$slug.jar")
+            job.log("Downloading ${resolved.downloadUrl} -> mods/$fileName")
             val lastPct = AtomicInteger(-10)
-            val dest = pluginManager.installModFromUrl(url, fileName, core.dirName) { done, total, _ ->
+            val dest = pluginManager.installModFromUrl(
+                url = resolved.downloadUrl,
+                targetFileName = fileName,
+                dirName = core.dirName,
+                expectedSha1 = resolved.sha1
+            ) { done, total, _ ->
                 val pct = if (total > 0) ((done * 100) / total).toInt() else -1
                 if (pct >= 0 && pct / 10 != lastPct.get() / 10) {
                     lastPct.set(pct)

@@ -166,6 +166,95 @@ class AiRuntimeEngineTest {
     }
 
     @Test
+    fun permissionGateClassifiesAutomationTasksExplicitly() {
+        val bridge = FakeBridge()
+
+        // create_automation_task: CustomCommand / StopServer / OptimizeChunks 均需人工审批
+        val createCustomCmd = ToolPermissionGate.assess(
+            toolName = "create_automation_task",
+            rawArgumentsJson = """{"name":"auto-op","type":"CustomCommand","command":"op alice"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, createCustomCmd.riskLevel)
+        assertTrue(createCustomCmd.needsApproval)
+        assertTrue(createCustomCmd.allowSessionTrust)
+
+        val createStop = ToolPermissionGate.assess(
+            toolName = "create_automation_task",
+            rawArgumentsJson = """{"name":"night-stop","type":"StopServer"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, createStop.riskLevel)
+        assertTrue(createStop.needsApproval)
+
+        val createBackup = ToolPermissionGate.assess(
+            toolName = "create_automation_task",
+            rawArgumentsJson = """{"name":"nightly-backup","type":"WorldBackup"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.SafeWrite, createBackup.riskLevel)
+        assertFalse(createBackup.needsApproval)
+
+        // update_automation_task: 即使省略 type，仅改 command 也必须判 Dangerous（防止改写已有 CustomCommand 任务）
+        val updateCmdNoType = ToolPermissionGate.assess(
+            toolName = "update_automation_task",
+            rawArgumentsJson = """{"task_id":"t1","command":"op bob"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, updateCmdNoType.riskLevel)
+        assertTrue(updateCmdNoType.needsApproval)
+
+        // update_automation_task: 显式指定安全类型（如 BroadcastMessage）改文本为 SafeWrite
+        val updateBroadcast = ToolPermissionGate.assess(
+            toolName = "update_automation_task",
+            rawArgumentsJson = """{"task_id":"t2","type":"BroadcastMessage","command":"欢迎游玩"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.SafeWrite, updateBroadcast.riskLevel)
+        assertFalse(updateBroadcast.needsApproval)
+
+        // run_automation_task: 立即触发已有任务必须判 Dangerous
+        val runTask = ToolPermissionGate.assess(
+            toolName = "run_automation_task",
+            rawArgumentsJson = """{"task_id":"t1"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, runTask.riskLevel)
+        assertTrue(runTask.needsApproval)
+
+        // toggle_automation_task: 显式归类为 SafeWrite（Standard 自动放行，Strict 需确认）
+        val toggleStd = ToolPermissionGate.assess(
+            toolName = "toggle_automation_task",
+            rawArgumentsJson = """{"task_id":"t1","enabled":true}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.SafeWrite, toggleStd.riskLevel)
+        assertFalse(toggleStd.needsApproval)
+        val toggleStrict = ToolPermissionGate.assess(
+            toolName = "toggle_automation_task",
+            rawArgumentsJson = """{"task_id":"t1","enabled":true}""",
+            permissionMode = AiPermissionMode.Strict,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertTrue(toggleStrict.needsApproval)
+    }
+
+    @Test
     fun openAiMultiStepFlowWithDynamicGroupApprovalAndJobTracking() = runBlocking {
         val turnIdx = AtomicInteger(0)
         val server = startMockHttpServer { _ ->

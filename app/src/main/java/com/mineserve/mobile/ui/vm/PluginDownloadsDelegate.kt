@@ -145,8 +145,8 @@ internal class PluginDownloadsDelegate(
         val loader = currentModrinthLoader()
         scope.launch {
             try {
-                val url = withContext(Dispatchers.IO) {
-                    pluginManager.resolveModrinthDownload(hit.slug, mcVersion, loader)
+                val resolved = withContext(Dispatchers.IO) {
+                    pluginManager.resolveModrinthVersion(hit.slug, mcVersion, loader, strictMcVersion = false)
                 } ?: throw RuntimeException(str(R.string.err_mod_incompatible))
                 val fileName = "${hit.slug}.jar"
                 withContext(Dispatchers.IO) {
@@ -154,7 +154,12 @@ internal class PluginDownloadsDelegate(
                     _pluginDownloadProgress.update { it + (hit.slug to PluginDownloadProgress(
                         pluginId = hit.slug, downloadedBytes = 0, totalBytes = 0, speedBytesPerSec = 0
                     )) }
-                    pluginManager.installModFromUrl(url, fileName, dirName) { d, t, s ->
+                    pluginManager.installModFromUrl(
+                        url = resolved.downloadUrl,
+                        targetFileName = fileName,
+                        dirName = dirName,
+                        expectedSha1 = resolved.sha1
+                    ) { d, t, s ->
                         _pluginDownloadProgress.update { it + (hit.slug to PluginDownloadProgress(
                             pluginId = hit.slug, downloadedBytes = d, totalBytes = t, speedBytesPerSec = s
                         )) }
@@ -178,8 +183,8 @@ internal class PluginDownloadsDelegate(
         val loader = "bukkit"
         scope.launch {
             try {
-                val url = withContext(Dispatchers.IO) {
-                    pluginManager.resolveModrinthDownload(hit.slug, mcVersion, loader)
+                val resolved = withContext(Dispatchers.IO) {
+                    pluginManager.resolveModrinthVersion(hit.slug, mcVersion, loader, strictMcVersion = false)
                 } ?: throw RuntimeException(str(R.string.err_plugin_incompatible))
                 val fileName = "${hit.slug}.jar"
                 withContext(Dispatchers.IO) {
@@ -187,7 +192,12 @@ internal class PluginDownloadsDelegate(
                     _pluginDownloadProgress.update { it + (hit.slug to PluginDownloadProgress(
                         pluginId = hit.slug, downloadedBytes = 0, totalBytes = 0, speedBytesPerSec = 0
                     )) }
-                    pluginManager.installFromUrl(url, fileName, dirName) { d, t, s ->
+                    pluginManager.installFromUrl(
+                        url = resolved.downloadUrl,
+                        targetFileName = fileName,
+                        dirName = dirName,
+                        expectedSha1 = resolved.sha1
+                    ) { d, t, s ->
                         _pluginDownloadProgress.update { it + (hit.slug to PluginDownloadProgress(
                             pluginId = hit.slug, downloadedBytes = d, totalBytes = t, speedBytesPerSec = s
                         )) }

@@ -480,6 +480,31 @@ class WebAdminServerManager(
                         check.normalizedCommand to "确认执行高风险指令：${check.normalizedCommand}"
                 }
             }
+            ACTION_CORE_SELECT -> {
+                if (repo.serverState.value.isRunning) {
+                    return McpHttpServer.Response.json(409, jsonError("服务器运行中无法切换核心，请先停服"), SECURITY_HEADERS)
+                }
+                val coreName = bodyJson?.get("coreName")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (coreName.isEmpty()) {
+                    return McpHttpServer.Response.json(400, jsonError("缺少目标核心名称"), SECURITY_HEADERS)
+                }
+                val target = repo.currentConfig().installedCores.firstOrNull {
+                    it.name == coreName && it.location == StorageLocation.Internal
+                } ?: return McpHttpServer.Response.json(400, jsonError("未找到可用的已安装核心：$coreName"), SECURITY_HEADERS)
+                target.name to "确认切换服务器核心为「${target.name}」（${target.core.displayName} ${target.version}）？"
+            }
+            ACTION_RUNTIME_SELECT -> {
+                if (repo.serverState.value.isRunning) {
+                    return McpHttpServer.Response.json(409, jsonError("服务器运行中无法切换运行依赖，请先停服"), SECURITY_HEADERS)
+                }
+                val matched = resolveRequestedRuntime(bodyJson, repo.currentConfig())
+                    ?: return McpHttpServer.Response.json(
+                        400,
+                        jsonError("所选运行依赖尚未安装，请先在 App「依赖与环境管理」中安装"),
+                        SECURITY_HEADERS
+                    )
+                matched.id to "确认切换运行依赖为「${matched.label}」？"
+            }
             else -> return McpHttpServer.Response.json(400, jsonError("不支持的确认操作类型"), SECURITY_HEADERS)
         }
         val challenge = security.issueConfirmation(session, action, payloadKey, summary)
@@ -492,7 +517,30 @@ class WebAdminServerManager(
         return McpHttpServer.Response.json(200, resp.toString(), SECURITY_HEADERS)
     }
 
-    // ── ① 看状态（在线玩家 / TPS / 内存 / 核心与已安装依赖概览） ────
+    private fun resolveRequestedRuntime(bodyJson: JsonObject?, config: McConfig): InstalledRuntimeOption? {
+        val requestedId = bodyJson?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reqKind = bodyJson?.get("runtimeKind")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reqVendor = bodyJson?.get("vendor")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reqVersion = bodyJson?.get("version")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val reqDistro = bodyJson?.get("prootDistro")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val installed = collectInstalledRuntimes(config)
+        return installed.firstOrNull { opt ->
+            if (requestedId.isNotEmpty()) {
+                opt.id == requestedId
+            } else {
+                val kindOk = opt.runtimeKind.name.equals(reqKind, ignoreCase = true)
+                when (opt.runtimeKind) {
+                    RuntimeKind.Php -> kindOk && opt.phpVersion?.name.equals(reqVersion, ignoreCase = true)
+                    RuntimeKind.Java -> kindOk &&
+                        opt.vendor?.name.equals(reqVendor, ignoreCase = true) &&
+                        opt.javaVersion?.name.equals(reqVersion, ignoreCase = true) &&
+                        (opt.vendor != JavaVendor.Proot || opt.prootDistro?.name.equals(reqDistro, ignoreCase = true))
+                }
+            }
+        }
+    }
+
+    // ── ① 看状态（在线玩家 / TPS / 内存；核心与已安装依赖清单仅登录后返回） ────
 
     private fun handleStatus(
         session: WebAdminSession?,
@@ -500,42 +548,18 @@ class WebAdminServerManager(
     ): McpHttpServer.Response {
         val config = repo.currentConfig()
         val state = repo.serverState.value
-        val selectableCores = config.installedCores.filter { it.location == StorageLocation.Internal }
-        val active = selectableCores.firstOrNull { it.name == config.activeCoreName }
-            ?: config.installedCores.firstOrNull { it.name == config.activeCoreName }
-            ?: selectableCores.firstOrNull()
-        val configuredPort = active?.let { core ->
-            val props = runCatching {
-                if (core.core == ServerCore.PowerNukkitX) {
-                    PowerNukkitXConfigManager(app.termuxRuntime).read(core.dirName)
-                } else {
-                    ServerPropertiesManager(app.termuxRuntime).readProperties(core.dirName)
-                }
-            }.getOrDefault(emptyMap())
-            ServerPort.resolve(props["server-port"], core.core, config.localPort)
-        } ?: config.localPort
+        val isAdmin = session != null
 
         val uptimeSec = if (state.isRunning && state.runningSinceMs > 0L) {
             ((SystemClock.elapsedRealtime() - state.runningSinceMs) / 1000L).coerceAtLeast(0L)
         } else 0L
 
-        val isBds = active?.core == ServerCore.Bds
-        val bdsReady = isBdsEnvReady()
-        val installedRuntimes = collectInstalledRuntimes(config)
-        val runtimeLabel = when {
-            isBds -> if (bdsReady) "BDS 专属运行环境（已就绪）" else "BDS 专属运行环境（未初始化）"
-            active?.core == ServerCore.PocketMine || config.runtimeKind == RuntimeKind.Php ->
-                config.selectedPhpVersion.displayName
-            config.selectedJavaVendor == JavaVendor.Proot ->
-                "PRoot (${config.prootDistro.shortName}) · ${config.selectedJavaVersion.displayName}"
-            else -> "${vendorLabel(config.selectedJavaVendor)} · ${config.selectedJavaVersion.displayName}"
-        }
         val isRemote = session?.isRemote
             ?: WebAdminSecurity.isRemoteAccess(request.remoteAddress, request.headers, isPanelExposedByTunnel())
 
         val json = buildJsonObject {
-            put("readOnly", session == null)
-            put("accessMode", if (session != null) "admin" else "guest")
+            put("readOnly", !isAdmin)
+            put("accessMode", if (isAdmin) "admin" else "guest")
             put("isRunning", state.isRunning)
             put("startupPhase", state.startupPhase.name)
             put("startupPhaseLabel", state.startupPhase.label)
@@ -547,52 +571,84 @@ class WebAdminServerManager(
             put("maxMemoryMb", state.maxMemoryMb)
             state.cpuPercent?.let { put("cpuPercent", it) }
             put("uptimeSeconds", uptimeSec)
-            put("serverPort", configuredPort)
             put("remoteAccess", isRemote)
-            put("activeCoreName", active?.name ?: "")
-            put("serverName", active?.name ?: "未选择核心")
-            put("coreName", active?.core?.displayName ?: "--")
-            put("mcVersion", active?.version ?: config.mcVersion)
-            put("installedCores", buildJsonArray {
-                selectableCores.forEach { core ->
-                    add(buildJsonObject {
-                        put("name", core.name)
-                        put("core", core.core.name)
-                        put("coreDisplayName", core.core.displayName)
-                        put("version", core.version)
-                        put("isBedrock", core.core.isBedrock)
-                        put("active", core.name == active?.name)
-                    })
+
+            // 免 PIN 访客模式仅暴露基础运行指标（运行状态/在线人数/TPS/内存/运行时长），
+            // 已安装核心列表、运行依赖清单与端口等环境指纹仅在 PIN 登录后返回。
+            if (isAdmin) {
+                val selectableCores = config.installedCores.filter { it.location == StorageLocation.Internal }
+                val active = selectableCores.firstOrNull { it.name == config.activeCoreName }
+                    ?: config.installedCores.firstOrNull { it.name == config.activeCoreName }
+                    ?: selectableCores.firstOrNull()
+                val configuredPort = active?.let { core ->
+                    val props = runCatching {
+                        if (core.core == ServerCore.PowerNukkitX) {
+                            PowerNukkitXConfigManager(app.termuxRuntime).read(core.dirName)
+                        } else {
+                            ServerPropertiesManager(app.termuxRuntime).readProperties(core.dirName)
+                        }
+                    }.getOrDefault(emptyMap())
+                    ServerPort.resolve(props["server-port"], core.core, config.localPort)
+                } ?: config.localPort
+
+                val isBds = active?.core == ServerCore.Bds
+                val bdsReady = isBdsEnvReady()
+                val installedRuntimes = collectInstalledRuntimes(config)
+                val runtimeLabel = when {
+                    isBds -> if (bdsReady) "BDS 专属运行环境（已就绪）" else "BDS 专属运行环境（未初始化）"
+                    active?.core == ServerCore.PocketMine || config.runtimeKind == RuntimeKind.Php ->
+                        config.selectedPhpVersion.displayName
+                    config.selectedJavaVendor == JavaVendor.Proot ->
+                        "PRoot (${config.prootDistro.shortName}) · ${config.selectedJavaVersion.displayName}"
+                    else -> "${vendorLabel(config.selectedJavaVendor)} · ${config.selectedJavaVersion.displayName}"
                 }
-            })
-            put("currentRuntime", buildJsonObject {
-                put("runtimeKind", config.runtimeKind.name)
-                put("javaVendor", config.selectedJavaVendor.name)
-                put("javaVersion", config.selectedJavaVersion.name)
-                put("prootDistro", config.prootDistro.name)
-                put("phpVersion", config.selectedPhpVersion.name)
-                put("displayLabel", runtimeLabel)
-                put("isBds", isBds)
-                put("bdsReady", bdsReady)
-            })
-            put("installedRuntimes", buildJsonArray {
-                installedRuntimes.forEach { opt ->
-                    add(buildJsonObject {
-                        put("id", opt.id)
-                        put("runtimeKind", opt.runtimeKind.name)
-                        opt.vendor?.let { put("vendor", it.name) }
-                        put("version", opt.javaVersion?.name ?: opt.phpVersion?.name ?: "")
-                        opt.prootDistro?.let { put("prootDistro", it.name) }
-                        put("label", opt.label)
-                        put("selected", opt.selected)
-                    })
-                }
-            })
+
+                put("serverPort", configuredPort)
+                put("activeCoreName", active?.name ?: "")
+                put("serverName", active?.name ?: "未选择核心")
+                put("coreName", active?.core?.displayName ?: "--")
+                put("mcVersion", active?.version ?: config.mcVersion)
+                put("installedCores", buildJsonArray {
+                    selectableCores.forEach { core ->
+                        add(buildJsonObject {
+                            put("name", core.name)
+                            put("core", core.core.name)
+                            put("coreDisplayName", core.core.displayName)
+                            put("version", core.version)
+                            put("isBedrock", core.core.isBedrock)
+                            put("active", core.name == active?.name)
+                        })
+                    }
+                })
+                put("currentRuntime", buildJsonObject {
+                    put("runtimeKind", config.runtimeKind.name)
+                    put("javaVendor", config.selectedJavaVendor.name)
+                    put("javaVersion", config.selectedJavaVersion.name)
+                    put("prootDistro", config.prootDistro.name)
+                    put("phpVersion", config.selectedPhpVersion.name)
+                    put("displayLabel", runtimeLabel)
+                    put("isBds", isBds)
+                    put("bdsReady", bdsReady)
+                })
+                put("installedRuntimes", buildJsonArray {
+                    installedRuntimes.forEach { opt ->
+                        add(buildJsonObject {
+                            put("id", opt.id)
+                            put("runtimeKind", opt.runtimeKind.name)
+                            opt.vendor?.let { put("vendor", it.name) }
+                            put("version", opt.javaVersion?.name ?: opt.phpVersion?.name ?: "")
+                            opt.prootDistro?.let { put("prootDistro", it.name) }
+                            put("label", opt.label)
+                            put("selected", opt.selected)
+                        })
+                    }
+                })
+            }
         }
         return McpHttpServer.Response.json(200, json.toString(), SECURITY_HEADERS)
     }
 
-    // ── ①b 切换服务器核心与已安装运行依赖（仅管理员、仅停服状态） ───
+    // ── ①b 切换服务器核心与已安装运行依赖（仅管理员、仅停服状态、强制二次确认） ───
 
     private fun handleCoreSelect(request: McpHttpServer.Request, session: WebAdminSession): McpHttpServer.Response {
         if (repo.serverState.value.isRunning) {
@@ -604,6 +660,7 @@ class WebAdminServerManager(
         }
         val bodyJson = parseJsonObject(request.body)
         val coreName = bodyJson?.get("coreName")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val confirmToken = bodyJson?.get("confirmToken")?.jsonPrimitive?.contentOrNull
         if (coreName.isEmpty()) {
             return McpHttpServer.Response.json(400, jsonError("缺少目标核心名称"), SECURITY_HEADERS)
         }
@@ -611,6 +668,14 @@ class WebAdminServerManager(
         val target = config.installedCores.firstOrNull {
             it.name == coreName && it.location == StorageLocation.Internal
         } ?: return McpHttpServer.Response.json(400, jsonError("未找到可用的已安装核心：$coreName"), SECURITY_HEADERS)
+
+        if (!security.consumeConfirmation(session, confirmToken, ACTION_CORE_SELECT, target.name)) {
+            return McpHttpServer.Response.json(
+                409,
+                """{"error":"切换服务器核心需二次确认","confirmationRequired":true}""",
+                SECURITY_HEADERS
+            )
+        }
 
         repo.updateAndSaveConfig { cur ->
             val prevCore = cur.installedCores.firstOrNull { it.name == cur.activeCoreName }?.core
@@ -646,32 +711,21 @@ class WebAdminServerManager(
             )
         }
         val bodyJson = parseJsonObject(request.body)
-        val requestedId = bodyJson?.get("id")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val reqKind = bodyJson?.get("runtimeKind")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val reqVendor = bodyJson?.get("vendor")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val reqVersion = bodyJson?.get("version")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val reqDistro = bodyJson?.get("prootDistro")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-
+        val confirmToken = bodyJson?.get("confirmToken")?.jsonPrimitive?.contentOrNull
         val config = repo.currentConfig()
-        val installed = collectInstalledRuntimes(config)
-        val matched = installed.firstOrNull { opt ->
-            if (requestedId.isNotEmpty()) {
-                opt.id == requestedId
-            } else {
-                val kindOk = opt.runtimeKind.name.equals(reqKind, ignoreCase = true)
-                when (opt.runtimeKind) {
-                    RuntimeKind.Php -> kindOk && opt.phpVersion?.name.equals(reqVersion, ignoreCase = true)
-                    RuntimeKind.Java -> kindOk &&
-                        opt.vendor?.name.equals(reqVendor, ignoreCase = true) &&
-                        opt.javaVersion?.name.equals(reqVersion, ignoreCase = true) &&
-                        (opt.vendor != JavaVendor.Proot || opt.prootDistro?.name.equals(reqDistro, ignoreCase = true))
-                }
-            }
-        } ?: return McpHttpServer.Response.json(
+        val matched = resolveRequestedRuntime(bodyJson, config) ?: return McpHttpServer.Response.json(
             400,
             jsonError("所选运行依赖尚未安装，请先在 App「依赖与环境管理」中安装"),
             SECURITY_HEADERS
         )
+
+        if (!security.consumeConfirmation(session, confirmToken, ACTION_RUNTIME_SELECT, matched.id)) {
+            return McpHttpServer.Response.json(
+                409,
+                """{"error":"切换运行依赖需二次确认","confirmationRequired":true}""",
+                SECURITY_HEADERS
+            )
+        }
 
         val updated = repo.updateAndSaveConfig { cur ->
             when (matched.runtimeKind) {
@@ -948,6 +1002,8 @@ class WebAdminServerManager(
         const val ACTION_STOP = "server_stop"
         const val ACTION_RESTART = "server_restart"
         const val ACTION_COMMAND = "console_command"
+        const val ACTION_CORE_SELECT = "core_select"
+        const val ACTION_RUNTIME_SELECT = "runtime_select"
 
         private val SECURITY_HEADERS = listOf(
             "X-Content-Type-Options" to "nosniff",

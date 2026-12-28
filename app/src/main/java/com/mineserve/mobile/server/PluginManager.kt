@@ -401,13 +401,27 @@ class PluginManager(
     }
 
     /**
+     * 校验下载临时文件的 SHA-1 摘要（当上游如 Modrinth 提供期望哈希时强制比对，防止 CDN/镜像陈旧或被篡改）。
+     */
+    internal fun verifyExpectedSha1(file: File, expectedSha1: String?, displayName: String) {
+        val expected = expectedSha1?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (expected.isEmpty()) return
+        val actual = computeSha1Hex(file).lowercase(Locale.ROOT)
+        if (actual != expected) {
+            throw RuntimeException("SHA-1 完整性校验失败（$displayName）：期望 $expected，实际 $actual")
+        }
+    }
+
+    /**
      * 从 URL 下载插件到指定核心的 plugins/ 目录
+     * @param expectedSha1 可选：上游提供的 SHA-1 摘要，非空时下载后强制校验，不匹配即拒绝落盘并删除临时文件
      * @param onProgress (已下载字节, 总字节, 速度 bytes/s)
      */
     suspend fun installFromUrl(
         url: String,
         targetFileName: String,
         dirName: String,
+        expectedSha1: String? = null,
         onProgress: (Long, Long, Long) -> Unit = { _, _, _ -> }
     ): File = withContext(Dispatchers.IO) {
         val pluginsDir = pluginsDirOf(dirName).apply { mkdirs() }
@@ -423,6 +437,7 @@ class PluginManager(
             if (!tmp.exists() || tmp.length() < 1024) {
                 throw RuntimeException(context.getString(R.string.s128, tmp.length()))
             }
+            verifyExpectedSha1(tmp, expectedSha1, target.name)
             validatePluginArchive(tmp, target.name)
             if (backup != null) {
                 if (backup.exists()) backup.delete()
@@ -998,11 +1013,12 @@ class PluginManager(
         file.delete() || run { termux.execOnce("rm", "-f", file.absolutePath); !file.exists() }
     }
 
-    /** 从 URL 下载安装模组到 mods/ 目录（先写入 .tmp 并校验 JAR/ZIP 完整性后再原子落盘） */
+    /** 从 URL 下载安装模组到 mods/ 目录（先写入 .tmp 并校验可选 SHA-1 与 JAR/ZIP 完整性后再原子落盘） */
     suspend fun installModFromUrl(
         url: String,
         targetFileName: String,
         dirName: String,
+        expectedSha1: String? = null,
         onProgress: (Long, Long, Long) -> Unit = { _, _, _ -> }
     ): File = withContext(Dispatchers.IO) {
         val dir = modsDirOf(dirName).apply { mkdirs() }
@@ -1015,6 +1031,7 @@ class PluginManager(
             if (!tmp.exists() || tmp.length() < 1024) {
                 throw RuntimeException(context.getString(R.string.s128, tmp.length()))
             }
+            verifyExpectedSha1(tmp, expectedSha1, target.name)
             val validArchive = runCatching {
                 JarFile(tmp).use { it.entries().hasMoreElements() }
             }.getOrDefault(false)
@@ -1202,7 +1219,8 @@ class PluginManager(
         val changelog: String,
         val downloadUrl: String,
         val targetFileName: String,
-        val hasUpdate: Boolean
+        val hasUpdate: Boolean,
+        val latestFileSha1: String? = null
     )
 
     data class AddonBackupEntry(
@@ -1495,7 +1513,12 @@ class PluginManager(
             }
             val resolved = resolveModrinthVersion(depProjectId, mcVersion, loader, strictMcVersion = true) ?: return
             runCatching {
-                val saved = installModFromUrl(resolved.downloadUrl, resolved.fileName, dirName)
+                val saved = installModFromUrl(
+                    url = resolved.downloadUrl,
+                    targetFileName = resolved.fileName,
+                    dirName = dirName,
+                    expectedSha1 = resolved.sha1
+                )
                 existingNames += saved.name
                 installedProjectIds += depProjectId
                 if (depSlug.isNotEmpty()) installedSlugs += depSlug
@@ -1526,7 +1549,12 @@ class PluginManager(
                     return@forEachIndexed
                 }
                 onItemProgress(idx + 1, specs.size, spec, 0L, 0L, 0L)
-                val saved = installModFromUrl(resolved.downloadUrl, resolved.fileName, dirName) { d, t, s ->
+                val saved = installModFromUrl(
+                    url = resolved.downloadUrl,
+                    targetFileName = resolved.fileName,
+                    dirName = dirName,
+                    expectedSha1 = resolved.sha1
+                ) { d, t, s ->
                     onItemProgress(idx + 1, specs.size, spec, d, t, s)
                 }
                 existingNames += saved.name
@@ -1623,7 +1651,8 @@ class PluginManager(
                 changelog = if (hasUpdate) latest!!.changelog.trim() else "",
                 downloadUrl = if (hasUpdate) latestFile!!.url else "",
                 targetFileName = if (hasUpdate) validTargetName!! else fileName,
-                hasUpdate = hasUpdate
+                hasUpdate = hasUpdate,
+                latestFileSha1 = if (hasUpdate) latestFile?.hashes?.get("sha1")?.trim()?.takeIf { it.isNotEmpty() } else null
             )
         }.sortedWith(compareByDescending<AddonUpdateItem> { it.hasUpdate }.thenBy { it.title.lowercase(Locale.ROOT) })
     }
@@ -1764,11 +1793,11 @@ class PluginManager(
         val targetName = sanitizeFileName(item.targetFileName, item.fileName)
         try {
             val installedFile = if (targetName.endsWith(PMOD_EXT, ignoreCase = true)) {
-                installAddonRawUrl(item.downloadUrl, targetName, dir, item.kind, onProgress)
+                installAddonRawUrl(item.downloadUrl, targetName, dir, item.kind, item.latestFileSha1, onProgress)
             } else {
                 when (item.kind) {
-                    AddonTargetKind.Mod -> installModFromUrl(item.downloadUrl, targetName, dirName, onProgress)
-                    AddonTargetKind.Plugin -> installFromUrl(item.downloadUrl, targetName, dirName, onProgress)
+                    AddonTargetKind.Mod -> installModFromUrl(item.downloadUrl, targetName, dirName, item.latestFileSha1, onProgress)
+                    AddonTargetKind.Plugin -> installFromUrl(item.downloadUrl, targetName, dirName, item.latestFileSha1, onProgress)
                 }
             }
             if (!installedFile.name.equals(oldFile.name, ignoreCase = true) && oldFile.exists()) {
@@ -1804,12 +1833,13 @@ class PluginManager(
         }
     }
 
-    /** 保留 .pmod 后缀的原子安装（与 installModFromUrl 共用同一 downloadTo 与 ZIP 校验逻辑）。 */
+    /** 保留 .pmod 后缀的原子安装（与 installModFromUrl 共用同一 downloadTo、SHA-1 与 ZIP 校验逻辑）。 */
     private suspend fun installAddonRawUrl(
         url: String,
         targetFileName: String,
         dir: File,
         kind: AddonTargetKind,
+        expectedSha1: String? = null,
         onProgress: (Long, Long, Long) -> Unit
     ): File {
         val target = File(dir, sanitizeFileName(targetFileName, "addon$PMOD_EXT"))
@@ -1821,6 +1851,7 @@ class PluginManager(
             if (!tmp.exists() || tmp.length() < 1024) {
                 throw RuntimeException(context.getString(R.string.s128, tmp.length()))
             }
+            verifyExpectedSha1(tmp, expectedSha1, target.name)
             if (kind == AddonTargetKind.Plugin) {
                 validatePluginArchive(tmp, target.name)
             } else {

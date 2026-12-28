@@ -1775,6 +1775,31 @@ private fun WebDavCloudTab(vm: McViewModel) {
                     shape = McShape.ControlCompact,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (url.trim().startsWith("http://", ignoreCase = true)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(McShape.Small)
+                            .background(CoralSoft.copy(alpha = 0.72f))
+                            .border(1.dp, Coral.copy(alpha = 0.35f), McShape.Small)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Warning,
+                            contentDescription = null,
+                            tint = Coral,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            "当前使用明文 HTTP 协议，WebDAV 账号密码将在网络中明文传输；仅建议在受信任的局域网内使用，公网请务必改用 HTTPS。",
+                            color = Coral,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.5.sp
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },

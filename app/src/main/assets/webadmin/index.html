@@ -75,7 +75,7 @@ select.field:disabled{opacity:.5;cursor:not-allowed}
 
 <div id="appView" class="wrap hide">
   <div id="guestBanner" class="banner row between hide">
-    <span>当前处于<strong>免 PIN 只读状态模式</strong>，仅可查看服务器运行状态与环境概览，无法执行管理操作或查看控制台日志。</span>
+    <span>当前处于<strong>免 PIN 只读状态模式</strong>，仅展示服务器运行状态（在线人数、TPS、内存与运行时长），已隐藏核心/依赖清单、控制台日志与管理操作。</span>
     <button id="btnBannerLogin" class="btn small primary" type="button">输入 PIN 解锁管理</button>
   </div>
 
@@ -255,7 +255,8 @@ function applyMode(mode,isRemote){
   $("#adminPowerRow").classList.toggle("hide",!isAdmin);
   $("#cmdCard").classList.toggle("hide",!isAdmin);
   $("#logCard").classList.toggle("hide",!isAdmin);
-  $("#envReadOnlySummary").classList.toggle("hide",isAdmin);
+  $("#envSection").classList.toggle("hide",!isAdmin);
+  $("#envReadOnlySummary").classList.add("hide");
   $("#envAdminControls").classList.toggle("hide",!isAdmin);
   refreshAll();
   pollTimer=setInterval(()=>{refreshStatus();if(accessMode==="admin"&&autoLog)refreshLogs()},3000);
@@ -293,23 +294,14 @@ async function submitPin(pin,errEl,btnEl){
 }
 
 function renderEnvSection(data){
+  const isAdmin=(accessMode==="admin"&&!data.readOnly);
+  if(!isAdmin){return}
   const running=!!data.isRunning;
   const cores=data.installedCores||[];
   const runtimes=data.installedRuntimes||[];
   const curRt=data.currentRuntime||{};
-  const isAdmin=(accessMode==="admin"&&!data.readOnly);
 
-  $("#envHint").textContent=isAdmin?(running?"服务器运行中，停服后可切换核心或依赖":"停服状态可直接切换核心与已安装依赖"):"只读展示当前核心与已安装运行依赖";
-
-  if(!isAdmin){
-    const coreNames=cores.length?cores.map(c=>`${c.name} (${c.coreDisplayName} ${c.version})`).join("、"):"暂无已安装核心";
-    const rtNames=runtimes.length?runtimes.map(r=>r.label).join("、"):"暂无已安装 Java/PHP 依赖";
-    $("#envReadOnlySummary").innerHTML=
-      `<div>当前运行依赖：<strong>${escapeHtml(curRt.displayLabel||"--")}</strong></div>`+
-      `<div>已安装核心（${cores.length}）：${escapeHtml(coreNames)}</div>`+
-      `<div>已安装依赖（${runtimes.length}）：${escapeHtml(rtNames)}</div>`;
-    return;
-  }
+  $("#envHint").textContent=running?"服务器运行中，停服后可切换核心或依赖":"停服状态可切换核心与已安装依赖（需二次确认）";
 
   const coreSig=JSON.stringify(cores.map(c=>[c.name,c.active,c.coreDisplayName,c.version]));
   const coreSel=$("#coreSelect");
@@ -347,9 +339,14 @@ function renderEnvSection(data){
 async function refreshStatus(){
   try{
     const {ok,data}=await api("/api/status");if(!ok)return;
-    $("#srvName").textContent=data.serverName||"Minexa";
-    const rtShort=data.currentRuntime&&data.currentRuntime.displayLabel?` · ${data.currentRuntime.displayLabel}`:"";
-    $("#srvMeta").textContent=`${data.coreName||"--"} ${data.mcVersion||""} · 端口 ${data.serverPort||25565}${rtShort}`;
+    const isAdmin=(accessMode==="admin"&&!data.readOnly);
+    $("#srvName").textContent=isAdmin?(data.serverName||"Minexa"):"Minexa 服务器";
+    if(isAdmin){
+      const rtShort=data.currentRuntime&&data.currentRuntime.displayLabel?` · ${data.currentRuntime.displayLabel}`:"";
+      $("#srvMeta").textContent=`${data.coreName||"--"} ${data.mcVersion||""} · 端口 ${data.serverPort||25565}${rtShort}`;
+    }else{
+      $("#srvMeta").textContent="免 PIN 只读状态 · 登录后可查看核心与运行环境详情";
+    }
     $("#appRemoteBadge").classList.toggle("hide",!data.remoteAccess);
     const running=!!data.isRunning;
     $("#statusDot").classList.toggle("on",running);
@@ -392,8 +389,9 @@ async function refreshLogs(){
 
 function refreshAll(){refreshStatus();if(accessMode==="admin")refreshLogs()}
 
-async function askDoubleConfirm(action,command,onConfirmed){
-  const {ok,data}=await api("/api/confirm",{method:"POST",body:{action,command:command||""}});
+async function askDoubleConfirm(action,extraPayload,onConfirmed){
+  const body=Object.assign({action},extraPayload||{});
+  const {ok,data}=await api("/api/confirm",{method:"POST",body});
   if(!ok){toast(data.error||"操作被拒绝");return}
   pendingConfirm={token:data.confirmToken,fn:onConfirmed};
   $("#confirmDesc").textContent=data.summary||"请再次确认执行此高风险操作";
@@ -404,7 +402,7 @@ async function sendCommand(raw,confirmToken){
   const cmd=(raw||"").trim();if(!cmd)return;
   const {ok,status,data}=await api("/api/command",{method:"POST",body:{command:cmd,confirmToken:confirmToken||""}});
   if(status===409&&data.confirmationRequired){
-    askDoubleConfirm("console_command",cmd,tok=>sendCommand(cmd,tok));return;
+    askDoubleConfirm("console_command",{command:cmd},tok=>sendCommand(cmd,tok));return;
   }
   if(!ok){toast(data.error||"指令执行失败");return}
   toast("已发送："+data.command);
@@ -436,23 +434,27 @@ $("#btnLogout").onclick=async()=>{
   toast("已退出管理会话");
 };
 
-$("#btnApplyCore").onclick=async()=>{
+$("#btnApplyCore").onclick=()=>{
   const coreName=$("#coreSelect").value;if(!coreName)return;
-  const {ok,data}=await api("/api/core/select",{method:"POST",body:{coreName}});
-  toast(data.message||data.error||(ok?"已切换核心":"切换失败"));
-  if(ok){lastCoreSignature="";lastRuntimeSignature="";refreshStatus()}
+  askDoubleConfirm("core_select",{coreName},async tok=>{
+    const {ok,data}=await api("/api/core/select",{method:"POST",body:{coreName,confirmToken:tok}});
+    toast(data.message||data.error||(ok?"已切换核心":"切换失败"));
+    if(ok){lastCoreSignature="";lastRuntimeSignature="";refreshStatus()}
+  });
 };
 
-$("#btnApplyRuntime").onclick=async()=>{
+$("#btnApplyRuntime").onclick=()=>{
   const id=$("#runtimeSelect").value;if(!id)return;
-  const {ok,data}=await api("/api/runtime/select",{method:"POST",body:{id}});
-  toast(data.message||data.error||(ok?"已切换运行依赖":"切换失败"));
-  if(ok){lastRuntimeSignature="";refreshStatus()}
+  askDoubleConfirm("runtime_select",{id},async tok=>{
+    const {ok,data}=await api("/api/runtime/select",{method:"POST",body:{id,confirmToken:tok}});
+    toast(data.message||data.error||(ok?"已切换运行依赖":"切换失败"));
+    if(ok){lastRuntimeSignature="";refreshStatus()}
+  });
 };
 
 $("#btnStart").onclick=async()=>{const {ok,data}=await api("/api/server/start",{method:"POST",body:{}});toast(data.message||data.error||(ok?"已启动":"失败"));refreshStatus()};
-$("#btnStop").onclick=()=>askDoubleConfirm("server_stop","",async tok=>{const {data}=await api("/api/server/stop",{method:"POST",body:{confirmToken:tok}});toast(data.message||data.error||"已请求停服");refreshStatus()});
-$("#btnRestart").onclick=()=>askDoubleConfirm("server_restart","",async tok=>{const {data}=await api("/api/server/restart",{method:"POST",body:{confirmToken:tok}});toast(data.message||data.error||"已请求重启");refreshStatus()});
+$("#btnStop").onclick=()=>askDoubleConfirm("server_stop",null,async tok=>{const {data}=await api("/api/server/stop",{method:"POST",body:{confirmToken:tok}});toast(data.message||data.error||"已请求停服");refreshStatus()});
+$("#btnRestart").onclick=()=>askDoubleConfirm("server_restart",null,async tok=>{const {data}=await api("/api/server/restart",{method:"POST",body:{confirmToken:tok}});toast(data.message||data.error||"已请求重启");refreshStatus()});
 $("#btnSendCmd").onclick=()=>sendCommand($("#cmdInput").value);
 $("#cmdInput").onkeydown=e=>{if(e.key==="Enter")sendCommand($("#cmdInput").value)};
 $("#quickChips").onclick=e=>{const b=e.target.closest("[data-cmd]");if(b)sendCommand(b.dataset.cmd)};

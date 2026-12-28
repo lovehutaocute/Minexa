@@ -87,6 +87,11 @@ internal object ToolPermissionGate {
         "ftp", "ftp_server"
     )
 
+    /** 持久化高风险自动化任务动作类型：在 Standard 模式下需人工审批以防写入持久化控制台指令或停服/裁剪区块动作。 */
+    private val HIGH_RISK_AUTOMATION_TYPES = setOf(
+        "customcommand", "stopserver", "restartserver", "optimizechunks", "stoptunnel", "cleanlogs"
+    )
+
     internal fun isExecutableOrScriptPath(path: String): Boolean {
         val normalized = path.trim().replace('\\', '/').lowercase()
         if (normalized.isEmpty()) return false
@@ -278,6 +283,33 @@ internal object ToolPermissionGate {
             }
             "sync_webdav_backup" ->
                 Triple(AiToolRiskLevel.SafeWrite, "将最新本地备份同步至 WebDAV 云端", true)
+            "create_automation_task" -> {
+                val type = args["type"]?.jsonPrimitive?.content?.trim()?.lowercase().orEmpty()
+                if (type in HIGH_RISK_AUTOMATION_TYPES) {
+                    Triple(AiToolRiskLevel.Dangerous, "创建高风险持久化自动化任务（type=$type）", true)
+                } else {
+                    Triple(AiToolRiskLevel.SafeWrite, "创建自动化任务（type=${type.ifEmpty { "unknown" }}）", true)
+                }
+            }
+            "update_automation_task" -> {
+                val type = args["type"]?.jsonPrimitive?.content?.trim()?.lowercase().orEmpty()
+                val hasCommand = !args["command"]?.jsonPrimitive?.content.isNullOrBlank()
+                when {
+                    type in HIGH_RISK_AUTOMATION_TYPES ->
+                        Triple(AiToolRiskLevel.Dangerous, "修改持久化自动化任务为高风险动作（type=$type）", true)
+                    type.isEmpty() && hasCommand ->
+                        Triple(AiToolRiskLevel.Dangerous, "修改已有自动化任务的命令/内容字段（可能改写持久化控制台指令）", true)
+                    else ->
+                        Triple(AiToolRiskLevel.SafeWrite, "修改自动化任务配置", true)
+                }
+            }
+            "run_automation_task" ->
+                Triple(AiToolRiskLevel.Dangerous, "立即触发已有自动化任务（可能执行自定义控制台指令、停服或区块清理）", true)
+            "toggle_automation_task" -> {
+                val enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull == true
+                val desc = if (enabled) "启用持久化自动化任务" else "停用自动化任务"
+                Triple(AiToolRiskLevel.SafeWrite, desc, true)
+            }
             "reinstall_java", "repair_runtime" ->
                 Triple(AiToolRiskLevel.Dangerous, "重装或修改本地运行时环境文件", true)
             "clear_app_log" ->

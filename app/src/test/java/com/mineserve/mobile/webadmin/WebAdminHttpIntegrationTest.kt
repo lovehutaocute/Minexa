@@ -184,28 +184,64 @@ class WebAdminHttpIntegrationTest {
                 req.method == "GET" && path == "/api/status" -> {
                     if (session == null && !guestStatusEnabled) {
                         McpHttpServer.Response.json(401, """{"error":"unauthorized"}""")
+                    } else if (session == null) {
+                        McpHttpServer.Response.json(
+                            200,
+                            """{"readOnly":true,"accessMode":"guest","isRunning":$serverRunning,"playersOnline":3,"tps":20.0}"""
+                        )
                     } else {
                         McpHttpServer.Response.json(
                             200,
-                            """{"readOnly":${session == null},"activeCoreName":"$activeCore","runtimeId":"$activeRuntime"}"""
+                            """{"readOnly":false,"accessMode":"admin","activeCoreName":"$activeCore","installedCores":[{"name":"$activeCore"}],"currentRuntime":{"id":"$activeRuntime"},"installedRuntimes":[{"id":"$activeRuntime"}]}"""
                         )
+                    }
+                }
+                req.method == "POST" && path == "/api/confirm" -> {
+                    if (session == null) McpHttpServer.Response.json(401, """{"error":"unauthorized"}""")
+                    else {
+                        val bodyStr = req.body.toString(Charsets.UTF_8)
+                        val action = Regex(""""action"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                        when (action) {
+                            WebAdminServerManager.ACTION_CORE_SELECT -> {
+                                val coreName = Regex(""""coreName"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                                val ch = sec.issueConfirmation(session, action, coreName, "Confirm core $coreName")
+                                McpHttpServer.Response.json(200, """{"ok":true,"confirmToken":"${ch.token}"}""")
+                            }
+                            WebAdminServerManager.ACTION_RUNTIME_SELECT -> {
+                                val id = Regex(""""id"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                                val ch = sec.issueConfirmation(session, action, id, "Confirm runtime $id")
+                                McpHttpServer.Response.json(200, """{"ok":true,"confirmToken":"${ch.token}"}""")
+                            }
+                            else -> McpHttpServer.Response.json(400, """{"error":"unsupported action"}""")
+                        }
                     }
                 }
                 req.method == "POST" && path == "/api/core/select" -> {
                     if (session == null) McpHttpServer.Response.json(401, """{"error":"unauthorized"}""")
                     else if (serverRunning) McpHttpServer.Response.json(409, """{"error":"running"}""")
                     else {
-                        activeCore = Regex(""""coreName"\s*:\s*"([^"]+)"""").find(req.body.toString(Charsets.UTF_8))?.groupValues?.get(1) ?: activeCore
-                        McpHttpServer.Response.json(200, """{"ok":true,"activeCoreName":"$activeCore"}""")
+                        val bodyStr = req.body.toString(Charsets.UTF_8)
+                        val target = Regex(""""coreName"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                        val ctok = Regex(""""confirmToken"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1)
+                        if (!sec.consumeConfirmation(session, ctok, WebAdminServerManager.ACTION_CORE_SELECT, target)) {
+                            McpHttpServer.Response.json(409, """{"confirmationRequired":true}""")
+                        } else {
+                            activeCore = target
+                            McpHttpServer.Response.json(200, """{"ok":true,"activeCoreName":"$activeCore"}""")
+                        }
                     }
                 }
                 req.method == "POST" && path == "/api/runtime/select" -> {
                     if (session == null) McpHttpServer.Response.json(401, """{"error":"unauthorized"}""")
                     else if (serverRunning) McpHttpServer.Response.json(409, """{"error":"running"}""")
                     else {
-                        val id = Regex(""""id"\s*:\s*"([^"]+)"""").find(req.body.toString(Charsets.UTF_8))?.groupValues?.get(1).orEmpty()
+                        val bodyStr = req.body.toString(Charsets.UTF_8)
+                        val id = Regex(""""id"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                        val ctok = Regex(""""confirmToken"\s*:\s*"([^"]+)"""").find(bodyStr)?.groupValues?.get(1)
                         if (id !in installedRuntimes) McpHttpServer.Response.json(400, """{"error":"not installed"}""")
-                        else {
+                        else if (!sec.consumeConfirmation(session, ctok, WebAdminServerManager.ACTION_RUNTIME_SELECT, id)) {
+                            McpHttpServer.Response.json(409, """{"confirmationRequired":true}""")
+                        } else {
                             activeRuntime = id
                             McpHttpServer.Response.json(200, """{"ok":true,"runtimeId":"$activeRuntime"}""")
                         }
@@ -225,25 +261,54 @@ class WebAdminHttpIntegrationTest {
             // Guest mode OFF -> /api/status returns 401
             assertEquals(401, rawHttp(port, "GET", "/api/status").code)
 
-            // Turn Guest mode ON -> /api/status returns 200 readOnly=true
+            // Turn Guest mode ON -> /api/status returns 200 readOnly=true without installed inventory
             guestStatusEnabled = true
             val guestStatus = rawHttp(port, "GET", "/api/status")
             assertEquals(200, guestStatus.code)
             assertTrue(guestStatus.body.contains(""""readOnly":true"""))
+            assertFalse(guestStatus.body.contains("installedCores"))
+            assertFalse(guestStatus.body.contains("installedRuntimes"))
+            assertFalse(guestStatus.body.contains("currentRuntime"))
 
             // Guest mode MUST still block logs and all mutations with 401
             assertEquals(401, rawHttp(port, "GET", "/api/logs").code)
             assertEquals(401, rawHttp(port, "POST", "/api/core/select", headers = mapOf("X-Minexa-Panel" to "1"), body = """{"coreName":"Paper-1.21"}""").code)
             assertEquals(401, rawHttp(port, "POST", "/api/runtime/select", headers = mapOf("X-Minexa-Panel" to "1"), body = """{"id":"java:Fcl:Java21"}""").code)
 
-            // Login as admin -> status readOnly=false, can switch core and installed runtime when stopped
+            // Login as admin -> status readOnly=false with inventory; core/runtime switch requires confirmToken
             val login = rawHttp(port, "POST", "/api/login", body = """{"pin":"654321"}""")
             val cookie = login.headers["set-cookie"]!!.substringBefore(';')
             val adminHeaders = mapOf("Cookie" to cookie, "X-Minexa-Panel" to "1")
 
-            assertEquals(200, rawHttp(port, "POST", "/api/core/select", headers = adminHeaders, body = """{"coreName":"Paper-1.21"}""").code)
+            val adminStatus = rawHttp(port, "GET", "/api/status", headers = adminHeaders)
+            assertEquals(200, adminStatus.code)
+            assertTrue(adminStatus.body.contains("installedCores"))
+            assertTrue(adminStatus.body.contains("installedRuntimes"))
+
+            // Missing confirmToken rejected with 409
+            assertEquals(409, rawHttp(port, "POST", "/api/core/select", headers = adminHeaders, body = """{"coreName":"Paper-1.21"}""").code)
+            assertEquals(409, rawHttp(port, "POST", "/api/runtime/select", headers = adminHeaders, body = """{"id":"java:Fcl:Java21"}""").code)
+
+            // Confirm core switch -> bound to target coreName -> wrong target fails and invalidates token
+            val badTargetConfirm = rawHttp(port, "POST", "/api/confirm", headers = adminHeaders, body = """{"action":"core_select","coreName":"Paper-1.21"}""")
+            assertEquals(200, badTargetConfirm.code)
+            val badTargetTok = Regex(""""confirmToken"\s*:\s*"([^"]+)"""").find(badTargetConfirm.body)!!.groupValues[1]
+            assertEquals(409, rawHttp(port, "POST", "/api/core/select", headers = adminHeaders, body = """{"coreName":"Fabric-1.20.4","confirmToken":"$badTargetTok"}""").code)
+            assertEquals(409, rawHttp(port, "POST", "/api/core/select", headers = adminHeaders, body = """{"coreName":"Paper-1.21","confirmToken":"$badTargetTok"}""").code)
+
+            // Valid confirmToken succeeds once and blocks replay
+            val coreConfirm = rawHttp(port, "POST", "/api/confirm", headers = adminHeaders, body = """{"action":"core_select","coreName":"Paper-1.21"}""")
+            assertEquals(200, coreConfirm.code)
+            val coreTok = Regex(""""confirmToken"\s*:\s*"([^"]+)"""").find(coreConfirm.body)!!.groupValues[1]
+            assertEquals(200, rawHttp(port, "POST", "/api/core/select", headers = adminHeaders, body = """{"coreName":"Paper-1.21","confirmToken":"$coreTok"}""").code)
             assertEquals("Paper-1.21", activeCore)
-            assertEquals(200, rawHttp(port, "POST", "/api/runtime/select", headers = adminHeaders, body = """{"id":"java:Fcl:Java21"}""").code)
+            assertEquals(409, rawHttp(port, "POST", "/api/core/select", headers = adminHeaders, body = """{"coreName":"Paper-1.21","confirmToken":"$coreTok"}""").code)
+
+            // Confirm runtime switch -> single-use
+            val rtConfirm = rawHttp(port, "POST", "/api/confirm", headers = adminHeaders, body = """{"action":"runtime_select","id":"java:Fcl:Java21"}""")
+            assertEquals(200, rtConfirm.code)
+            val rtTok = Regex(""""confirmToken"\s*:\s*"([^"]+)"""").find(rtConfirm.body)!!.groupValues[1]
+            assertEquals(200, rawHttp(port, "POST", "/api/runtime/select", headers = adminHeaders, body = """{"id":"java:Fcl:Java21","confirmToken":"$rtTok"}""").code)
             assertEquals("java:Fcl:Java21", activeRuntime)
 
             // Uninstalled runtime rejected with 400

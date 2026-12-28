@@ -161,6 +161,8 @@ internal class ToolLoopGuard {
             }
         }
 
+        // 注：失败调用（result.isError == true）同样计入 exactCallCounts，
+        // 避免模型对确定性失败（权限拒绝、参数非法等）以完全相同参数无限空转重试。
         if (toolName !in POLLING_OR_STATEFUL_TOOLS) {
             val sig = buildSignature(toolName, parsed, argumentsJson)
             exactCallCounts[sig] = (exactCallCounts[sig] ?: 0) + 1
@@ -206,6 +208,7 @@ internal class ToolLoopGuard {
         internal const val MAX_WEB_FETCH_SEARCH_MISSES_PER_URL = 2
         internal const val MAX_WEB_FETCH_SEARCH_MISSES_PER_BASE_PATH = 3
         internal const val MAX_WEB_FETCH_CALLS_PER_URL = 5
+        /** 同一非轮询工具完全同参最多允许执行次数（含失败重试计数，第 3 次起熔断）。 */
         internal const val MAX_IDENTICAL_CALLS = 2
         internal const val MAX_GAMERULE_SYNTAX_ERRORS = 2
         internal const val MAX_SEND_COMMAND_SYNTAX_STREAK = 3

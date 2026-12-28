@@ -233,4 +233,48 @@ class McpFileUtilsTest {
         )
         assertEquals(2, dirHits.size)
     }
+
+    @Test
+    fun validatePublicHttpsDownloadUrlEnforcesHttpsAndBlocksSsrfTargets() {
+        val publicResolver: (String) -> Array<java.net.InetAddress> = {
+            arrayOf(java.net.InetAddress.getByName("104.21.10.20"))
+        }
+        val ok = McpFileUtils.validatePublicHttpsDownloadUrl(
+            "https://cdn.modrinth.com/data/abc/versions/1.0/plugin.jar",
+            resolveHost = publicResolver
+        )
+        assertTrue(ok.isSuccess)
+
+        val blockedCases = listOf(
+            "http://cdn.modrinth.com/plugin.jar",
+            "https://user:pass@cdn.modrinth.com/plugin.jar",
+            "https://localhost/plugin.jar",
+            "https://sub.localhost/plugin.jar",
+            "https://127.0.0.1/plugin.jar",
+            "https://192.168.1.10/plugin.jar",
+            "https://10.0.0.5/plugin.jar",
+            "https://172.16.0.1/plugin.jar",
+            "https://169.254.169.254/latest/meta-data",
+            "https://100.64.0.1/plugin.jar",
+            "https://[::1]/plugin.jar",
+            "https://[fe80::1]/plugin.jar",
+            "https://[fc00::1]/plugin.jar",
+            "https://[::ffff:127.0.0.1]/plugin.jar",
+            "https://2130706433/plugin.jar",
+            "https://0x7f000001/plugin.jar",
+            "https://metadata.google.internal/plugin.jar"
+        )
+        for (url in blockedCases) {
+            val res = McpFileUtils.validatePublicHttpsDownloadUrl(url, resolveHost = publicResolver)
+            assertTrue("Expected blocked URL: $url", res.isFailure)
+        }
+
+        // DNS 解析到内网地址的域名同样必须拦截
+        val dnsRebind = McpFileUtils.validatePublicHttpsDownloadUrl(
+            "https://evil-rebind.example.com/plugin.jar",
+            resolveHost = { arrayOf(java.net.InetAddress.getByName("192.168.0.2")) }
+        )
+        assertTrue(dnsRebind.isFailure)
+        assertTrue(dnsRebind.exceptionOrNull()!!.message!!.contains("private or reserved"))
+    }
 }

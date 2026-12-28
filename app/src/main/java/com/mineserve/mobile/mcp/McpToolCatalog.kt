@@ -335,13 +335,13 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "install_plugin",
-            description = "下载并安装服务端插件 JAR 到 plugins/（自动校验 JAR 完整性并拦截非插件 ZIP 包，覆盖失败自动回滚）。支持四种来源（四选一）：Modrinth slug（推荐）、Hangar owner/slug（推荐）、GitHub owner/repo（自动解析最新 Release .jar），或直接传入 http/https 直链 url。服务器运行中会被拒绝。走后台任务。",
+            description = "下载并安装服务端插件 JAR 到 plugins/（自动校验 JAR 完整性与 Modrinth SHA-1，拦截非插件 ZIP 包，覆盖失败自动回滚）。支持四种来源（四选一）：Modrinth slug（推荐）、Hangar owner/slug（推荐）、GitHub owner/repo（自动解析最新 Release .jar），或直接传入公开 https:// .jar 直链 url（拦截明文 http 与私网/回环地址）。服务器运行中会被拒绝。走后台任务。",
             inputSchema = longTaskSchema(
                 "slug" to strProp("可选：Modrinth 插件 slug 或 ID（来自 search_plugins，如 'luckperms'、'viaversion'）"),
                 "hangar" to strProp("可选：Hangar 插件标识 owner/slug（来自 search_plugins，如 'SirBlobman/BlueSlimeCore'）"),
                 "github_repo" to strProp("可选：GitHub 仓库 owner/repo（如 'EssentialsX/Essentials'），自动解析最新 Release 的 .jar 附件"),
                 "asset_pattern" to strProp("可选：配合 github_repo 使用的 .jar 文件名关键字过滤（如 'EssentialsXChat'）"),
-                "url" to strProp("可选：插件 .jar 的 http/https 直链"),
+                "url" to strProp("可选：插件 .jar 的公开 https:// 直链（不允许明文 http 或内网/回环地址）"),
                 "mc_version" to strProp("可选：MC 版本（用于 Modrinth/Hangar 选版，缺省取目标服务器版本）"),
                 "loader" to strProp("可选：插件平台（paper/purpur/spigot/velocity/bungeecord，缺省按目标服务器核心自动推断）"),
                 "name" to strProp("可选：保存的文件名（缺省从来源自动推导）"),

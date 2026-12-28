@@ -272,4 +272,164 @@ object McpFileUtils {
 
     /** 摘要算法名列表（用于错误提示） */
     fun digestAlgorithms(): List<String> = DIGEST_ALGORITHMS.keys.toList()
+
+    private val BLOCKED_DOWNLOAD_HOSTS = setOf(
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "broadcasthost",
+        "metadata.google.internal",
+        "metadata.goog"
+    )
+    private val OBFUSCATED_NUMERIC_IP_RE = Regex("""^(0x[0-9a-f]+|0[0-7]+|\d+)$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * 校验来自 AI / MCP 的插件下载直链：
+     * 1. 强制使用 `https://`，拒绝明文 `http://` 与其他协议；
+     * 2. 禁止 URL 中携带 `userinfo`（如 `user:pass@host`）；
+     * 3. 阻断回环、RFC1918 私网、链路本地、CGNAT、云元数据、IPv6 ULA/mapped 与变形数字 IP，防止 SSRF。
+     */
+    fun validatePublicHttpsDownloadUrl(
+        rawUrl: String,
+        resolveHost: (String) -> Array<java.net.InetAddress>? = { host ->
+            runCatching { java.net.InetAddress.getAllByName(host) }.getOrNull()
+        }
+    ): Result<String> {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("URL must not be empty."))
+        }
+        val uri = runCatching { java.net.URI(trimmed) }.getOrElse {
+            return Result.failure(IllegalArgumentException("Invalid URL: $trimmed"))
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return Result.failure(
+                IllegalArgumentException("Only public https:// URLs are allowed for plugin downloads (plain http:// is blocked).")
+            )
+        }
+        if (!uri.rawUserInfo.isNullOrEmpty()) {
+            return Result.failure(IllegalArgumentException("Credentials in plugin download URL are not allowed."))
+        }
+        val rawHost = uri.host?.trim().orEmpty()
+        if (rawHost.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Plugin download URL is missing a valid hostname."))
+        }
+        val cleanHost = rawHost.removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(java.util.Locale.ROOT)
+        if (isBlockedDownloadHost(cleanHost) || isObfuscatedNumericIp(cleanHost) || isBlockedLiteralIp(cleanHost)) {
+            return Result.failure(
+                IllegalArgumentException("Blocked plugin download host '$cleanHost': local, private, or reserved addresses are not allowed.")
+            )
+        }
+        val resolved = resolveHost(cleanHost)
+        if (resolved != null && resolved.isNotEmpty()) {
+            for (addr in resolved) {
+                if (isPrivateOrReservedInetAddress(addr)) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "Blocked plugin download host '$cleanHost': resolves to private or reserved address (${addr.hostAddress})."
+                        )
+                    )
+                }
+            }
+        }
+        return Result.success(trimmed)
+    }
+
+    private fun isBlockedDownloadHost(host: String): Boolean {
+        if (host in BLOCKED_DOWNLOAD_HOSTS) return true
+        return host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".localdomain") ||
+            host.endsWith(".home.arpa")
+    }
+
+    private fun isObfuscatedNumericIp(host: String): Boolean {
+        if (OBFUSCATED_NUMERIC_IP_RE.matches(host)) return true
+        val parts = host.split('.')
+        if (parts.size == 4 && parts.all { p -> p.startsWith("0x", true) || (p.length > 1 && p.startsWith("0")) }) {
+            return true
+        }
+        return false
+    }
+
+    private fun isBlockedLiteralIp(host: String): Boolean {
+        val clean = host.substringBefore('%')
+        if (clean.contains(':')) {
+            if (clean == "::" || clean == "::1" || clean.startsWith("fe80:") ||
+                clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("ff")
+            ) {
+                return true
+            }
+            if (clean.startsWith("::ffff:")) {
+                return isBlockedLiteralIp(clean.removePrefix("::ffff:"))
+            }
+            return false
+        }
+        val octets = clean.split('.')
+        if (octets.size == 4 && octets.all { it.toIntOrNull() in 0..255 }) {
+            val bytes = octets.map { it.toInt().toByte() }.toByteArray()
+            return isBlockedIpv4Bytes(bytes)
+        }
+        return false
+    }
+
+    internal fun isPrivateOrReservedInetAddress(addr: java.net.InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val b = addr.address
+        return when (b.size) {
+            4 -> isBlockedIpv4Bytes(b)
+            16 -> isBlockedIpv6Bytes(b)
+            else -> true
+        }
+    }
+
+    private fun isBlockedIpv4Bytes(b: ByteArray): Boolean {
+        if (b.size != 4) return true
+        val b0 = b[0].toInt() and 0xFF
+        val b1 = b[1].toInt() and 0xFF
+        val b2 = b[2].toInt() and 0xFF
+        return when {
+            b0 == 0 -> true
+            b0 == 10 -> true
+            b0 == 100 && b1 in 64..127 -> true
+            b0 == 127 -> true
+            b0 == 169 && b1 == 254 -> true
+            b0 == 172 && b1 in 16..31 -> true
+            b0 == 192 && b1 == 0 && b2 == 0 -> true
+            b0 == 192 && b1 == 0 && b2 == 2 -> true
+            b0 == 192 && b1 == 168 -> true
+            b0 == 198 && (b1 == 18 || b1 == 19) -> true
+            b0 == 198 && b1 == 51 && b2 == 100 -> true
+            b0 == 203 && b1 == 0 && b2 == 113 -> true
+            b0 >= 224 -> true
+            else -> false
+        }
+    }
+
+    private fun isBlockedIpv6Bytes(b: ByteArray): Boolean {
+        if (b.size != 16) return true
+        if (b.all { it.toInt() == 0 }) return true
+        if ((0 until 15).all { b[it].toInt() == 0 } && b[15].toInt() == 1) return true
+        val b0 = b[0].toInt() and 0xFF
+        val b1 = b[1].toInt() and 0xFF
+        if ((b0 and 0xFE) == 0xFC) return true
+        if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+        if (b0 == 0xFF) return true
+        val prefix10Zero = (0 until 10).all { b[it].toInt() == 0 }
+        val isMapped = prefix10Zero && (b[10].toInt() and 0xFF) == 0xFF && (b[11].toInt() and 0xFF) == 0xFF
+        val isCompatible = prefix10Zero && b[10].toInt() == 0 && b[11].toInt() == 0
+        if (isMapped || isCompatible) {
+            return isBlockedIpv4Bytes(byteArrayOf(b[12], b[13], b[14], b[15]))
+        }
+        return false
+    }
 }

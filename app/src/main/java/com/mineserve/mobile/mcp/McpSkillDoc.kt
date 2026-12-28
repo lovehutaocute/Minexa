@@ -91,7 +91,7 @@ object McpSkillDoc {
             |- **不能通过 MCP 修改 MCP 自身配置**：`set_config` 拒绝写入自锁字段，防止通道当场断开，需用户在 App UI 修改。
             |- **破坏性操作必须显式确认**：`delete_server` / `delete_file` / `delete_plugin` / `delete_mod` / `delete_snapshot` / `restore_snapshot` / `remove_java` / `remove_dependencies` / `delete_proot_container` / `stop_server`（强杀时）/ `optimize_chunks`（真裁剪时）均要求传入 `confirm: true`。
             |- **运行中禁止改写运行时与包目录**：服务器运行期间，`install_java`、`remove_java`、`reinstall_java`、`install_dependencies`、`remove_dependencies`、`install_apt_package`、`repair_runtime`、`install_plugin`、`toggle_plugin`、`delete_plugin`、`install_mod`、`toggle_mod`、`delete_mod`、`update_addons`（实际更新时）、`switch_world`、`optimize_chunks`、`toggle_bds_addon`、`delete_proot_container` 均会被安全拦截。
-            |- **明文 HTTP**：`http_probe` 与下载通道支持 `http://` 与 `https://`，内网文件服务亦可直接使用。
+            |- **明文 HTTP 与下载安全**：`http_probe` 支持 `http://` 与 `https://`（含内网服务诊断）；`install_plugin` 的自定义 `url` 强制要求公开 `https://` 并拦截内网/回环地址，通过 Modrinth 安装/更新会自动校验 SHA-1。
             |- **以实测为准**：用 `check_port` 查端口，用 `check_command` 查命令，用 `run_diagnostics` 查环境。
             |
             |## 四、工具清单（$COUNT_SLOT 个）

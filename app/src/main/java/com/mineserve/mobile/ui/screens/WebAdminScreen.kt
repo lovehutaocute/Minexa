@@ -297,7 +297,7 @@ fun WebAdminScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("免 PIN 状态查看模式（仅只读）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "开启后，未输入 PIN 仅允许查看在线玩家、TPS、内存与核心/依赖概览，严禁开关服、切换核心/依赖、发指令与看日志",
+                                "开启后，未输入 PIN 仅允许查看运行状态、在线玩家、TPS 与内存，不暴露已安装核心/依赖清单，严禁管理操作与看日志",
                                 fontSize = 11.sp,
                                 color = Muted,
                                 lineHeight = 15.5.sp
