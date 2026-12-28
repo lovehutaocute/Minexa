@@ -108,17 +108,21 @@ object KeepAliveWatchdog {
     private fun arm(context: Context, requestCode: Int, action: String, delayMs: Long) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pi = pendingIntent(context, requestCode, action)
-        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(1_000L)
+        val clampedDelayMs = delayMs.coerceAtLeast(1_000L)
+        val triggerAt = SystemClock.elapsedRealtime() + clampedDelayMs
         try {
-            if (canScheduleExact(am)) {
+            val exact = canScheduleExact(am)
+            if (exact) {
                 am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
             } else {
                 // 未授予精确闹钟权限：仍能在 Doze 下唤醒，只是触发时间被系统顺延。
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
             }
+            Log.i(TAG, "闹钟已排期: action=$action, delayMs=$clampedDelayMs, exact=$exact")
         } catch (e: SecurityException) {
             runCatching {
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                Log.i(TAG, "闹钟已降级排期: action=$action, delayMs=$clampedDelayMs, exact=false")
             }.onFailure { Log.w(TAG, "闹钟排期失败: ${it.message}") }
         } catch (e: Exception) {
             Log.w(TAG, "闹钟排期失败: ${e.message}")

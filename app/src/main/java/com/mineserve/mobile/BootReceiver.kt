@@ -43,6 +43,7 @@ class BootReceiver : BroadcastReceiver() {
                         ScheduleManager.register(context, config)
                         val assigned = AutomationScheduler.withNextRunsAssigned(config.automationTasks)
                         AutomationScheduler.register(context, assigned)
+                        com.mineserve.mobile.service.WebDavBackupWorker.syncSchedule(context, config)
                     }
                 // 开机后纠正桌面组件（重启前可能停留在“运行中”）
                 if (isBoot) {

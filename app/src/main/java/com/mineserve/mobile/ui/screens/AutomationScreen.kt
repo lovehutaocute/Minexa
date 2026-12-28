@@ -341,46 +341,8 @@ fun AutomationScreen(
                     }
                 }
 
-                // ── 4. 自动策略合并卡（停止时自动备份 + 低功耗待机唤醒）──
+                // ── 4. 低功耗待机唤醒（停服自动备份已归位至「备份管理」页）──
                 TonalSurfaceCard(contentPadding = PaddingValues(0.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = McSpacing.CardInner, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconBadge(
-                            icon = Icons.Outlined.Archive,
-                            containerColor = MintSoft,
-                            contentColor = Mint
-                        )
-                        Spacer(Modifier.width(11.dp))
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(
-                                stringResource(R.string.set_stop_backup),
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                stringResource(R.string.set_stop_backup_hint),
-                                color = Muted,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp
-                            )
-                        }
-                        McSwitch(
-                            checked = config.stopAutoBackup,
-                            onCheckedChange = { vm.setStopAutoBackup(it) }
-                        )
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 55.dp, end = McSpacing.CardInner),
-                        color = Line.copy(alpha = 0.65f)
-                    )
-
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

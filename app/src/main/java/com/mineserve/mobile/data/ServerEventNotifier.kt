@@ -24,6 +24,7 @@ object ServerEventNotifier {
     const val ID_BACKUP_DONE = 2106
     const val ID_BOOT_FGS_BLOCKED = 2107
     const val ID_AUTOMATION_NOTIFY = 2108
+    const val ID_WEBDAV_FAIL = 2109
 
     fun level(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_LEVEL, 1)

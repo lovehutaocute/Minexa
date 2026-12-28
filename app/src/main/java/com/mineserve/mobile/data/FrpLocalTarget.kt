@@ -79,15 +79,16 @@ object FrpLocalTarget {
      * 把 [text] 里的本地转发端口对齐到 [realPort]。
      *
      * @param realPort 服务端真正在监听的端口；非法值时不动文本
+     * @param preservePorts 需保留不被改写的专用本地端口集合（例如 Web 管理面板端口、MCP 端口）
      */
-    fun align(text: String, realPort: Int): Aligned {
+    fun align(text: String, realPort: Int, preservePorts: Set<Int> = emptySet()): Aligned {
         if (realPort !in ServerPort.VALID_RANGE) return Aligned(text)
         val t = target(text)
         if (t.foreignHost) return Aligned(text)
         if (t.ports.isEmpty()) return Aligned(text)
         if (!t.single) return Aligned(text, refused = true)
         val old = t.only ?: return Aligned(text)
-        if (old == realPort) return Aligned(text)
+        if (old == realPort || old in preservePorts) return Aligned(text)
 
         var count = 0
         val out = PORT_LINE.replace(text) { m ->

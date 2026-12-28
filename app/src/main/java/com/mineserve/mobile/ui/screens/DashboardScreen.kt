@@ -1308,6 +1308,7 @@ private fun DashboardAddressCard(vm: McViewModel) {
     val frpProfileStates by vm.frpProfileStates.collectAsState()
     val playitState by vm.playitState.collectAsState()
     val stunState by vm.stunState.collectAsState()
+    val easyTierState by vm.easyTierState.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { vm.refreshLanIp() }
     // 本地地址 + 两条隧道公网地址：属于「需要时才看」的信息，默认收起。
@@ -1388,6 +1389,20 @@ private fun DashboardAddressCard(vm: McViewModel) {
             url = stunState.publicUrl.takeIf { stunState.status == TunnelStatus.Running }.orEmpty(),
             onCopy = { vm.copyPublicUrl(context, it) }
         )
+        val easyTierUrl = if (easyTierState.status == TunnelStatus.Running) {
+            val virtualIp = config.easyTierVirtualIp.trim().ifBlank {
+                val name = config.easyTierNetworkName.trim()
+                if (name.isBlank()) "" else com.mineserve.mobile.server.tunnel.easytier.EasyTierSettings.deriveVirtualIp(name)
+            }
+            com.mineserve.mobile.server.tunnel.easytier.EasyTierSettings.playerAddress(virtualIp, localPort)
+        } else {
+            ""
+        }
+        DashboardTunnelAddressRow(
+            label = stringResource(R.string.net_hero_via_easytier),
+            url = easyTierUrl,
+            onCopy = { vm.copyPublicUrl(context, it) }
+        )
     }
 }
 
@@ -1431,19 +1446,49 @@ private fun DashboardTunnelAddressRow(label: String, url: String, onCopy: (Strin
 
 @Composable
 private fun DashboardPluginsCard(vm: McViewModel) {
+    val config by vm.config.collectAsState()
+    val activeCore = config.installedCores.firstOrNull { it.name == config.activeCoreName }?.core
+    val supportsPlugins = activeCore?.supportsPlugins == true
+    val supportsMods = activeCore?.supportsMods == true
+    // 插件与模组都不支持（或未选中核心）时隐藏此卡片，避免误导或占位。
+    if (!supportsPlugins && !supportsMods) return
+
     val installedPlugins by vm.installedPlugins.collectAsState()
-    val pluginsDescription = if (installedPlugins.isEmpty()) {
-        stringResource(R.string.s391)
-    } else {
-        stringResource(R.string.s392, installedPlugins.size)
+    val installedMods by vm.mods.collectAsState()
+
+    LaunchedEffect(config.activeCoreName, supportsPlugins, supportsMods) {
+        if (supportsPlugins) vm.refreshInstalledPlugins()
+        if (supportsMods) vm.refreshMods()
     }
-    // 已安装插件清单同理：首屏只需知道「装了几个」，细节点开再看。
+
+    val cardTitle = when {
+        supportsPlugins && supportsMods -> "插件与模组"
+        supportsMods -> "已安装模组"
+        else -> stringResource(R.string.s390)
+    }
+    val totalCount = (if (supportsPlugins) installedPlugins.size else 0) +
+        (if (supportsMods) installedMods.size else 0)
+    val summaryText = when {
+        supportsPlugins && supportsMods -> {
+            if (totalCount == 0) "暂未安装插件或模组"
+            else "已安装 ${installedPlugins.size} 个插件 · ${installedMods.size} 个模组"
+        }
+        supportsMods -> {
+            if (installedMods.isEmpty()) "暂未安装模组"
+            else "已安装 ${installedMods.size} 个模组"
+        }
+        else -> {
+            if (installedPlugins.isEmpty()) stringResource(R.string.s391)
+            else stringResource(R.string.s392, installedPlugins.size)
+        }
+    }
+
     McCard(
-        title = stringResource(R.string.s390),
+        title = cardTitle,
         compact = true,
         collapsible = true,
         initiallyExpanded = false,
-        trailing = if (installedPlugins.isNotEmpty()) {
+        trailing = if (totalCount > 0) {
             {
                 Box(
                     modifier = Modifier
@@ -1452,7 +1497,7 @@ private fun DashboardPluginsCard(vm: McViewModel) {
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        stringResource(R.string.dash_plugins_badge, installedPlugins.size),
+                        stringResource(R.string.dash_plugins_badge, totalCount),
                         color = Indigo,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1465,14 +1510,14 @@ private fun DashboardPluginsCard(vm: McViewModel) {
     ) {
         Column(
             modifier = Modifier.clearAndSetSemantics {
-                contentDescription = pluginsDescription
+                contentDescription = summaryText
             }
         ) {
-            if (installedPlugins.isEmpty()) {
-                Text(stringResource(R.string.s391), color = Muted, fontSize = 11.sp)
-            } else {
-                Text(stringResource(R.string.s392, installedPlugins.size), fontSize = 11.sp)
-            }
+            Text(
+                summaryText,
+                color = if (totalCount == 0) Muted else MaterialTheme.colorScheme.onSurface,
+                fontSize = 11.sp
+            )
         }
     }
 }

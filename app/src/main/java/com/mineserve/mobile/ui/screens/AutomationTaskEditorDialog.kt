@@ -145,7 +145,9 @@ private val ACTION_CATEGORIES = listOf(
         R.string.auto_cat_maintenance,
         listOf(
             AutomationTaskType.WorldBackup,
+            AutomationTaskType.CustomBackup,
             AutomationTaskType.FullBackup,
+            AutomationTaskType.WebDavSync,
             AutomationTaskType.OptimizeChunks,
             AutomationTaskType.CleanLogs
         )
@@ -271,7 +273,9 @@ internal fun AutomationTaskEditorDialog(
         }
     }
 
-    val isBackup = type == AutomationTaskType.WorldBackup || type == AutomationTaskType.FullBackup
+    val isBackup = type == AutomationTaskType.WorldBackup ||
+        type == AutomationTaskType.CustomBackup ||
+        type == AutomationTaskType.FullBackup
     val needsCommand = type == AutomationTaskType.BroadcastMessage ||
         type == AutomationTaskType.CustomCommand ||
         type == AutomationTaskType.SendNotification
@@ -730,41 +734,41 @@ internal fun AutomationTaskEditorDialog(
                                         ) { retention = count }
                                     }
                                 }
-                                if (!storageGranted) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Surface(
-                                        color = CoralSoft,
-                                        shape = McShape.Row,
-                                        modifier = Modifier.fillMaxWidth()
+                            }
+                            if ((isBackup || type == AutomationTaskType.WebDavSync) && !storageGranted) {
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    color = CoralSoft,
+                                    shape = McShape.Row,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Icon(
+                                            Icons.Outlined.WarningAmber,
+                                            contentDescription = null,
+                                            tint = Coral,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            stringResource(R.string.auto_param_backup_perm_warn),
+                                            color = Coral,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { requestStoragePermission() },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
-                                            Icon(
-                                                Icons.Outlined.WarningAmber,
-                                                contentDescription = null,
-                                                tint = Coral,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
                                             Text(
-                                                stringResource(R.string.auto_param_backup_perm_warn),
+                                                stringResource(R.string.auto_param_grant_now),
                                                 color = Coral,
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.weight(1f)
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
-                                            TextButton(
-                                                onClick = { requestStoragePermission() },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    stringResource(R.string.auto_param_grant_now),
-                                                    color = Coral,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
                                         }
                                     }
                                 }

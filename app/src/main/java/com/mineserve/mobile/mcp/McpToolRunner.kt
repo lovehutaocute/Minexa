@@ -14,6 +14,7 @@ import com.mineserve.mobile.data.AutomationServerCondition
 import com.mineserve.mobile.data.AutomationTask
 import com.mineserve.mobile.data.AutomationTaskType
 import com.mineserve.mobile.data.AutomationTriggerType
+import com.mineserve.mobile.data.BackupScopeItem
 import com.mineserve.mobile.data.BdsChannel
 import com.mineserve.mobile.data.BdsDigestStore
 import com.mineserve.mobile.data.BdsVersionCatalogLoader
@@ -40,6 +41,7 @@ import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.data.StepStatus
 import com.mineserve.mobile.data.StorageLocation
 import com.mineserve.mobile.data.TunnelType
+import com.mineserve.mobile.data.WebDavSyncScheduleMode
 import com.mineserve.mobile.ftp.FtpServerManager
 import com.mineserve.mobile.server.BackupManager
 import com.mineserve.mobile.server.BdsPacks
@@ -62,9 +64,12 @@ import com.mineserve.mobile.server.PowerNukkitXConfigManager
 import com.mineserve.mobile.server.ServerCoreDetector
 import com.mineserve.mobile.server.ServerPropertiesManager
 import com.mineserve.mobile.server.TriggerInfo
+import com.mineserve.mobile.server.WebDavBackupSyncer
 import com.mineserve.mobile.server.WorldManager
 import com.mineserve.mobile.server.Worlds
+import com.mineserve.mobile.server.sendSaveWorld
 import com.mineserve.mobile.service.AutomationRunner
+import com.mineserve.mobile.service.WebDavBackupWorker
 import com.mineserve.mobile.ui.TerminalContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -90,6 +95,8 @@ import java.net.Socket
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -143,6 +150,7 @@ internal class McpToolRunner(
         "delete_world" -> deleteWorld(args)
         "optimize_chunks" -> optimizeChunks(args)
         "backup_server" -> backupServer(args)
+        "sync_webdav_backup" -> syncWebDavBackup(args)
         "list_snapshots" -> listSnapshots()
         "create_snapshot" -> createSnapshot(args)
         "restore_snapshot" -> restoreSnapshot(args)
@@ -160,6 +168,7 @@ internal class McpToolRunner(
         "toggle_plugin" -> togglePlugin(args)
         "delete_plugin" -> deletePlugin(args)
         "install_mod" -> installMod(args)
+        "update_addons" -> updateAddons(args)
         // 日志与诊断
         "run_diagnostics" -> runDiagnostics(args)
         "get_app_log" -> appLog(args)
@@ -176,6 +185,7 @@ internal class McpToolRunner(
         "control_tunnel" -> controlTunnel(args)
         "get_ftp_status" -> getFtpStatus()
         "control_ftp" -> controlFtp(args)
+        "control_web_admin" -> controlWebAdmin(args)
         "list_automation_tasks" -> listAutomationTasks()
         "run_automation_task" -> runAutomationTask(args)
         "toggle_automation_task" -> toggleAutomationTask(args)
@@ -818,6 +828,7 @@ internal class McpToolRunner(
     private fun getConfig(): McpToolResult = McpToolResult(configJson(repo.currentConfig()).toString())
 
     private fun configJson(c: McConfig): JsonObject = buildJsonObject {
+        val webDavStatus = WebDavBackupSyncer.readStatus(app)
         put("activeCoreName", c.activeCoreName ?: "")
         put("localPort", c.localPort)
         put("maxHeapMb", c.maxHeapMb)
@@ -831,8 +842,28 @@ internal class McpToolRunner(
         put("jvmFlavor", c.jvmFlavor.name)
         put("autoBackupIntervalMin", c.autoBackupIntervalMin)
         put("autoBackupType", c.autoBackupType.name)
+        put("backupScopeItems", BackupScopeItem.entries.filter { it in c.backupScopeItems }.joinToString(",") { it.name })
         put("maxSnapshots", c.maxSnapshots)
         put("stopAutoBackup", c.stopAutoBackup)
+        put("webDavEnabled", c.webDavEnabled)
+        put("webDavConfigured", c.webDavUrl.isNotBlank())
+        put("webDavScheduleMode", c.webDavScheduleMode.name)
+        put("webDavSyncIntervalMinutes", c.effectiveWebDavIntervalMinutes)
+        put("webDavDailyHour", c.webDavDailyHour)
+        put("webDavDailyMinute", c.webDavDailyMinute)
+        put("webDavScheduleSummary", WebDavBackupSyncer.formatScheduleSummary(c))
+        put("webDavKeepCount", c.webDavKeepCount)
+        put("webDavWifiOnly", c.webDavWifiOnly)
+        val webDavLastSummary = when {
+            webDavStatus.lastSyncTimeMs <= 0L -> "尚未同步"
+            webDavStatus.lastSuccess -> "成功: ${webDavStatus.lastFileName}"
+            else -> "失败: ${webDavStatus.lastError.ifBlank { "未知错误" }}"
+        }
+        put("webDavLastSyncStatus", webDavLastSummary)
+        put("webAdminEnabled", c.webAdminEnabled)
+        put("webAdminPort", c.webAdminPort)
+        put("webAdminAllowLan", c.webAdminAllowLan)
+        put("webAdminGuestStatusEnabled", c.webAdminGuestStatusEnabled)
         put("standbyAutoWakeEnabled", c.standbyAutoWakeEnabled)
         put("downloadMirror", c.downloadMirror.name)
         put("aptMirror", c.aptMirror.name)
@@ -854,6 +885,7 @@ internal class McpToolRunner(
 
         var transform: ((McConfig) -> McConfig)? = null
         var syncAptMirror: AptMirror? = null
+        var syncWebDavSchedule = false
         var invalid: String? = null
         val intVal = text.toIntOrNull()
         val boolVal = McpArgs.bool(args, "value")
@@ -961,6 +993,47 @@ internal class McpToolRunner(
                 if (v == null) invalid = "Unknown autoBackupType '$text'. Use one of: " + AutoBackupType.entries.joinToString(", ") { it.name }
                 else transform = { c -> c.copy(autoBackupType = v) }
             }
+            "backupScopeItems" -> {
+                val parsed = parseBackupScopes(text)
+                if (parsed == null) {
+                    invalid = "Invalid backupScopeItems '$text'. Use comma-separated values from: " +
+                        BackupScopeItem.entries.joinToString(", ") { it.name }
+                } else {
+                    transform = { c -> c.copy(backupScopeItems = parsed) }
+                }
+            }
+            "webDavScheduleMode" -> {
+                val v = WebDavSyncScheduleMode.entries.firstOrNull { it.name.equals(text, true) }
+                if (v == null) {
+                    invalid = "Unknown webDavScheduleMode '$text'. Use: Interval, Daily"
+                } else {
+                    syncWebDavSchedule = true
+                    transform = { c -> c.copy(webDavScheduleMode = v) }
+                }
+            }
+            "webDavSyncIntervalMinutes" -> {
+                syncWebDavSchedule = true
+                intField(5..10080) { c, v ->
+                    c.copy(
+                        webDavSyncIntervalMinutes = v,
+                        webDavSyncIntervalHours = ((v + 59) / 60).coerceIn(1, 168)
+                    )
+                }
+            }
+            "webDavDailyHour" -> {
+                syncWebDavSchedule = true
+                intField(0..23) { c, v -> c.copy(webDavDailyHour = v) }
+            }
+            "webDavDailyMinute" -> {
+                syncWebDavSchedule = true
+                intField(0..59) { c, v -> c.copy(webDavDailyMinute = v) }
+            }
+            "webDavKeepCount" -> intField(1..50) { c, v -> c.copy(webDavKeepCount = v) }
+            "webDavWifiOnly" -> {
+                syncWebDavSchedule = true
+                boolField { c, v -> c.copy(webDavWifiOnly = v) }
+            }
+            "webAdminGuestStatusEnabled" -> boolField { c, v -> c.copy(webAdminGuestStatusEnabled = v) }
             "downloadMirror" -> {
                 val v = DownloadMirror.entries.firstOrNull { !it.retired && it.name.equals(text, true) }
                 if (v == null) {
@@ -985,6 +1058,9 @@ internal class McpToolRunner(
                 "'$key' is intentionally not writable over MCP: changing it restarts or disables the very HTTP channel " +
                     "this call arrived on, so the client would lose the connection with no way back. Change it in the app UI."
             )
+            in SENSITIVE_CREDENTIAL_KEYS -> return bad(
+                "'$key' is a security-sensitive credential/endpoint and cannot be read or modified over MCP. Configure it directly in the app UI."
+            )
             else -> return bad("Unknown or read-only config key '$key'. Writable keys: " + WRITABLE_CONFIG_KEYS.joinToString(", "))
         }
 
@@ -995,6 +1071,9 @@ internal class McpToolRunner(
         termux.selectedProotDistro = after.prootDistro
         termux.selectedProotVendor = after.selectedJavaVendor
         syncAptMirror?.let { mirror -> withContext(Dispatchers.IO) { termux.setAptMirror(mirror) } }
+        if (syncWebDavSchedule) {
+            WebDavBackupWorker.syncSchedule(app, after)
+        }
         val applied = (configJson(after)[key] as? JsonPrimitive)?.content ?: ""
         return McpToolResult("config.$key = $applied")
     }
@@ -2159,6 +2238,126 @@ internal class McpToolRunner(
         }
     }
 
+    private suspend fun updateAddons(args: JsonObject?): McpToolResult {
+        val dryRun = McpArgs.bool(args, "dry_run") ?: true
+        if (!dryRun && termux.isMcRunning()) {
+            return bad("Server is running; stop it before updating mods/plugins.")
+        }
+        val (_, core) = McpServers.resolve(repo, args)
+        val rawKind = McpArgs.string(args, "kind")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "auto"
+        val inferredModLoader = when (core.core) {
+            ServerCore.Fabric -> "fabric"
+            ServerCore.Forge -> "forge"
+            ServerCore.NeoForge -> "neoforge"
+            ServerCore.Quilt -> "quilt"
+            else -> ""
+        }
+        val inferredPluginLoader = when (core.core) {
+            ServerCore.Paper, ServerCore.Purpur, ServerCore.Leaves, ServerCore.Leaf -> "paper"
+            ServerCore.Spigot, ServerCore.CraftBukkit -> "spigot"
+            ServerCore.Velocity -> "velocity"
+            ServerCore.BungeeCord -> "bungeecord"
+            else -> ""
+        }
+        val kind = when (rawKind) {
+            "mod", "mods" -> PluginManager.AddonTargetKind.Mod
+            "plugin", "plugins" -> PluginManager.AddonTargetKind.Plugin
+            "auto" -> when {
+                inferredModLoader.isNotEmpty() -> PluginManager.AddonTargetKind.Mod
+                inferredPluginLoader.isNotEmpty() -> PluginManager.AddonTargetKind.Plugin
+                else -> return bad("Server core '${core.core.displayName}' does not support Modrinth mod/plugin updates. Specify kind=mod or kind=plugin if needed.")
+            }
+            else -> return bad("Unknown kind '$rawKind'. Use: auto, mod, plugin")
+        }
+        val loader = if (kind == PluginManager.AddonTargetKind.Mod) inferredModLoader else inferredPluginLoader
+        if (core.version.isBlank()) {
+            return bad("Server '${core.name}' has unknown MC version; cannot query compatible Modrinth updates.")
+        }
+        val targetFileName = McpArgs.string(args, "file_name")?.trim()?.takeIf { it.isNotEmpty() }
+        val forceRefresh = McpArgs.bool(args, "force_refresh") == true
+
+        return runJob(args, "update_addons:${kind.dirSegment}:${core.dirName}:dryRun=$dryRun") { job ->
+            job.log("Checking installed ${kind.dirSegment} updates via Modrinth SHA-1 (mc=${core.version}, loader=${loader.ifEmpty { "any" }})...")
+            val allItems = pluginManager.checkInstalledUpdates(
+                dirName = core.dirName,
+                kind = kind,
+                mcVersion = core.version,
+                loader = loader,
+                forceRefresh = forceRefresh
+            )
+            val updatable = allItems.filter { it.hasUpdate }
+            val selected = if (targetFileName != null) {
+                updatable.filter { it.fileName.equals(targetFileName, ignoreCase = true) }
+            } else updatable
+
+            if (dryRun) {
+                val json = buildJsonObject {
+                    put("server", core.name)
+                    put("kind", kind.dirSegment)
+                    put("dryRun", true)
+                    put("matchedOnModrinth", allItems.size)
+                    put("updatableCount", selected.size)
+                    put("updates", buildJsonArray {
+                        selected.forEach { item ->
+                            add(buildJsonObject {
+                                put("fileName", item.fileName)
+                                put("title", item.title)
+                                put("slug", item.slug)
+                                put("currentVersion", item.currentVersionNumber)
+                                put("latestVersion", item.latestVersionNumber)
+                                put("targetFileName", item.targetFileName)
+                            })
+                        }
+                    })
+                }
+                return@runJob json.toString()
+            }
+
+            if (selected.isEmpty()) {
+                return@runJob buildJsonObject {
+                    put("server", core.name)
+                    put("kind", kind.dirSegment)
+                    put("dryRun", false)
+                    put("updatedCount", 0)
+                    put("message", if (targetFileName != null) "No available update for '$targetFileName'" else "All matched ${kind.dirSegment} are up to date")
+                }.toString()
+            }
+            if (termux.isMcRunning()) {
+                throw IllegalStateException("Server started while checking updates; aborted before modifying ${kind.dirSegment}/.")
+            }
+
+            val batchTag = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val outcomes = mutableListOf<PluginManager.AddonUpdateOutcome>()
+            for (item in selected) {
+                job.log("Updating ${item.fileName} (${item.currentVersionNumber} -> ${item.latestVersionNumber})...")
+                val res = pluginManager.updateInstalledAddon(core.dirName, item, batchTag)
+                outcomes += res
+                job.log(if (res.ok) "  OK -> ${res.newFileName}" else "  FAILED: ${res.error}")
+            }
+            pluginManager.pruneAddonBackups(termux.serverDirFor(core.dirName), kind)
+            val okCount = outcomes.count { it.ok }
+            val failCount = outcomes.size - okCount
+            buildJsonObject {
+                put("server", core.name)
+                put("kind", kind.dirSegment)
+                put("dryRun", false)
+                put("batchTag", batchTag)
+                put("updatedCount", okCount)
+                put("failedCount", failCount)
+                put("results", buildJsonArray {
+                    outcomes.forEach { o ->
+                        add(buildJsonObject {
+                            put("oldFileName", o.oldFileName)
+                            put("newFileName", o.newFileName)
+                            put("ok", o.ok)
+                            if (!o.error.isNullOrBlank()) put("error", o.error)
+                        })
+                    }
+                })
+            }.toString()
+        }
+    }
+
     private suspend fun listWorlds(args: JsonObject?): McpToolResult {
         val (_, core) = McpServers.resolve(repo, args)
         val wm = WorldManager(termux)
@@ -2255,21 +2454,137 @@ internal class McpToolRunner(
 
     private suspend fun backupServer(args: JsonObject?): McpToolResult {
         val kind = McpArgs.string(args, "kind")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "world"
-        if (kind != "world" && kind != "server") {
-            return bad("Unknown backup kind '$kind'. Use: world or server")
+        if (kind != "world" && kind != "custom" && kind != "server") {
+            return bad("Unknown backup kind '$kind'. Use: world, custom, or server")
         }
-        if (!ExternalBackupStore.ensure()) {
+        if (!ExternalBackupStore.hasPermission(app) || !ExternalBackupStore.ensure()) {
             return bad("External backup directory unavailable (${ExternalBackupStore.rootDir.absolutePath}). Grant MANAGE_EXTERNAL_STORAGE if on Android 11+.")
         }
-        val (_, core) = McpServers.resolve(repo, args)
+        val (config, core) = McpServers.resolve(repo, args)
+        val customScopes = if (kind == "custom") {
+            val rawScope = McpArgs.string(args, "scope")?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawScope != null) {
+                parseBackupScopes(rawScope)
+                    ?: return bad("Invalid scope '$rawScope'. Use comma-separated values from: " + BackupScopeItem.entries.joinToString(", ") { it.name })
+            } else {
+                config.backupScopeItems.ifEmpty { BackupScopeItem.DefaultCustom }
+            }
+        } else emptySet()
         return runJob(args, "backup_server:$kind:${core.dirName}") { job ->
+            if (termux.isMcRunning() && config.backupSendSaveBeforeManual) {
+                job.log("Server is running; flushing world via save-all before archiving...")
+                runCatching { termux.sendSaveWorld(core.core) }
+                delay(1200)
+            }
             job.log("Creating external $kind backup for '${core.name}'...")
             val path = withContext(Dispatchers.IO) {
-                if (kind == "server") backups.backupServerToExternal(core.dirName, core.core.name)
-                else backups.backupWorldToExternal(core.dirName)
+                when (kind) {
+                    "server" -> backups.backupServerToExternal(core.dirName, core.core.displayName)
+                    "custom" -> backups.backupCustomToExternal(core.dirName, customScopes, core.core.displayName)
+                    else -> backups.backupWorldToExternal(core.dirName)
+                }
             } ?: throw IllegalStateException("External backup failed or nothing to archive.")
+            if (config.webDavEnabled) {
+                WebDavBackupWorker.enqueueOneShot(app, config)
+            }
             "backed up to $path (${File(path).length()} bytes)"
         }
+    }
+
+    private suspend fun syncWebDavBackup(args: JsonObject?): McpToolResult {
+        val config = repo.currentConfig()
+        if (config.webDavUrl.isBlank()) {
+            return bad("WebDAV is not configured yet. Set the WebDAV URL and credentials in the app Backup screen first.")
+        }
+        if (!ExternalBackupStore.hasPermission(app)) {
+            return bad("External storage permission not granted; cannot read local backup directory.")
+        }
+        val force = McpArgs.bool(args, "force") ?: true
+        return runJob(args, "sync_webdav_backup") { job ->
+            job.log("Syncing latest backup to configured WebDAV server...")
+            val outcome = WebDavBackupSyncer.syncLatestBackup(
+                context = app,
+                config = config,
+                backupManager = backups,
+                force = force,
+                notifyOnFailure = false,
+                logSink = { job.log(it) }
+            )
+            if (!outcome.ok) {
+                throw IllegalStateException(outcome.error ?: "WebDAV sync failed")
+            }
+            buildJsonObject {
+                put("ok", true)
+                put("uploadedFileName", outcome.uploadedFileName ?: "")
+                put("prunedCount", outcome.prunedCount)
+                put("skippedUnchanged", outcome.skippedUnchanged)
+                put("skippedByInterval", outcome.skippedByInterval)
+            }.toString()
+        }
+    }
+
+    private suspend fun controlWebAdmin(args: JsonObject?): McpToolResult {
+        val action = McpArgs.string(args, "action")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "status"
+        if (action !in setOf("status", "start", "stop")) {
+            return bad("Unknown action '$action'. Use: status, start, or stop")
+        }
+        val allowLanArg = McpArgs.bool(args, "allow_lan")
+        val guestStatusArg = McpArgs.bool(args, "guest_status")
+        if (action == "start") {
+            repo.updateAndSaveConfigImmediate { cfg ->
+                cfg.copy(
+                    webAdminEnabled = true,
+                    webAdminAllowLan = allowLanArg ?: cfg.webAdminAllowLan,
+                    webAdminGuestStatusEnabled = guestStatusArg ?: cfg.webAdminGuestStatusEnabled
+                )
+            }
+            delay(250)
+            if (app.webAdminServerManager.isRunning.value) {
+                startKeepAlive()
+            }
+        } else if (action == "stop") {
+            repo.updateAndSaveConfigImmediate { cfg -> cfg.copy(webAdminEnabled = false) }
+            runCatching { app.webAdminTunnelManager.stopAll() }
+            delay(150)
+        }
+        val cfg = repo.currentConfig()
+        val mgr = app.webAdminServerManager
+        val tm = app.webAdminTunnelManager
+        val frpStates = tm.frpStates.value
+        val stunStates = tm.stunStates.value
+        val json = buildJsonObject {
+            put("action", action)
+            put("enabled", cfg.webAdminEnabled)
+            put("running", mgr.isRunning.value)
+            put("port", cfg.webAdminPort)
+            put("allowLan", cfg.webAdminAllowLan)
+            put("guestStatusEnabled", cfg.webAdminGuestStatusEnabled)
+            put("activeSessions", mgr.activeSessions.value.size)
+            mgr.lastError.value?.let { put("lastError", it) }
+            put("frpTunnels", buildJsonArray {
+                cfg.webAdminFrpProfiles.forEach { p ->
+                    val st = frpStates[p.id]
+                    add(buildJsonObject {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("status", st?.status?.name ?: "Stopped")
+                        if (!st?.publicUrl.isNullOrBlank()) put("publicUrl", st!!.publicUrl)
+                    })
+                }
+            })
+            put("stunTunnels", buildJsonArray {
+                cfg.webAdminStunProfiles.forEach { p ->
+                    val st = stunStates[p.id]
+                    add(buildJsonObject {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("status", st?.status?.name ?: "Stopped")
+                        if (!st?.publicUrl.isNullOrBlank()) put("publicUrl", st!!.publicUrl)
+                    })
+                }
+            })
+        }
+        return McpToolResult("webAdmin running=${mgr.isRunning.value} port=${cfg.webAdminPort}\n$json")
     }
 
     private suspend fun getBdsStatus(args: JsonObject?): McpToolResult {
@@ -2583,6 +2898,12 @@ internal class McpToolRunner(
                 put("isRunning", stun.isRunning)
                 put("publicUrl", stun.publicUrl)
                 put("natType", stunDiag.verdict.name)
+                put("natMappingType", stunDiag.natType.name)
+                put("upnpMapped", stunDiag.upnpMapped)
+                put("reusePortActive", stunDiag.reusePortActive)
+                put("httpKeepAliveActive", stunDiag.httpKeepAliveActive)
+                put("portStable", stunDiag.portStable)
+                put("addressChanges", stunDiag.addressChanges)
                 put("errorMessage", stun.errorMessage)
             })
             put("easyTier", tunnelObj(easy))
@@ -2636,7 +2957,11 @@ internal class McpToolRunner(
                 FrpProfiles.validationError(profile)?.let { return bad("FRP profile invalid: $it") }
                 var runtimeCfg = FrpProfiles.applyTo(profile, effectiveCfg)
                 if (runtimeCfg.tunnelType == TunnelType.Frp && runtimeCfg.frpConfigText.isNotBlank()) {
-                    val aligned = FrpLocalTarget.align(runtimeCfg.frpConfigText, realPort)
+                    val aligned = FrpLocalTarget.align(
+                        runtimeCfg.frpConfigText,
+                        realPort,
+                        preservePorts = setOf(cfg0.webAdminPort, cfg0.mcpPort)
+                    )
                     runtimeCfg = runtimeCfg.copy(frpConfigText = aligned.text)
                 }
                 tm.startFrpProfile(profile, runtimeCfg)
@@ -3040,6 +3365,19 @@ internal class McpToolRunner(
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
+    private fun parseBackupScopes(raw: String): Set<BackupScopeItem>? {
+        val tokens = raw.split(',', ';', '|').map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        val out = linkedSetOf<BackupScopeItem>()
+        for (token in tokens) {
+            val match = BackupScopeItem.entries.firstOrNull {
+                it.name.equals(token, true) || it.displayName == token || (token.length == 1 && it.code.equals(token[0], true))
+            } ?: return null
+            out += match
+        }
+        return out
+    }
+
     private fun parseProotDistro(raw: String?): ProotDistro? {
         val needle = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return ProotDistro.entries.firstOrNull {
@@ -3139,10 +3477,16 @@ internal class McpToolRunner(
 
         private val SELF_LOCKOUT_KEYS = listOf("mcpEnabled", "mcpPort", "mcpAllowLan", "mcpToken")
 
+        private val SENSITIVE_CREDENTIAL_KEYS = listOf(
+            "webDavUrl", "webDavUsername", "webDavPassword", "webAdminPin", "webAdminPinRevision"
+        )
+
         private val WRITABLE_CONFIG_KEYS = listOf(
             "localPort", "maxHeapMb", "autoRestartOnCrash",
             "selectedJavaVendor", "selectedJavaVersion", "prootDistro", "selectedPhpVersion",
-            "runtimeKind", "jvmFlavor", "autoBackupIntervalMin", "autoBackupType", "maxSnapshots", "stopAutoBackup",
+            "runtimeKind", "jvmFlavor", "autoBackupIntervalMin", "autoBackupType", "backupScopeItems", "maxSnapshots", "stopAutoBackup",
+            "webDavScheduleMode", "webDavSyncIntervalMinutes", "webDavDailyHour", "webDavDailyMinute", "webDavKeepCount", "webDavWifiOnly",
+            "webAdminGuestStatusEnabled",
             "standbyAutoWakeEnabled", "downloadMirror", "aptMirror",
             "keepWifiLock", "keepCpuWakelock", "keepScreenOnWhileRunning",
             "keepStatusOverlay", "skipStartupProgress", "advancedCustomCommandEnabled", "advancedCustomCommand"

@@ -42,6 +42,11 @@ internal class RuntimeDiagnosticsSampler(
     // 整机 CPU 采样基线（/proc/stat 首行）。与进程级基线无关。
     @Volatile private var deviceCpuBaseline: DeviceCpuMath.Sample? = null
 
+    // Android 8+ / Android 17 SELinux 禁止普通应用访问 /proc/stat；首次失败后缓存不可用标记，
+    // 避免周期性触发无效系统调用与 `avc: denied { getattr } for path="/proc/stat"` 审计刷屏。
+    @Volatile internal var procStatUnavailable: Boolean = false
+    internal var procStatFile: File = File("/proc/stat")
+
     // cpufreq 频率比读数的平滑状态与短缓存：同一秒内的重复调用直接复用，跨窗口做 EMA 阻尼。
     @Volatile private var smoothedFreqCpu: Double? = null
     @Volatile private var cachedFreqCpuPercent: Int? = null
@@ -373,9 +378,23 @@ internal class RuntimeDiagnosticsSampler(
     }
 
     private fun deviceCpuPercentFromProcStat(): Int? {
-        val statFile = File("/proc/stat")
-        val firstLine: String? = if (statFile.isFile) statFile.bufferedReader().use { it.readLine() } else null
-        return firstLine?.let { sampleProcStatLine(it) }
+        if (procStatUnavailable) return null
+        val firstLine: String? = try {
+            val statFile = procStatFile
+            if (!statFile.isFile) {
+                procStatUnavailable = true
+                return null
+            }
+            statFile.bufferedReader().use { it.readLine() }
+        } catch (_: Exception) {
+            procStatUnavailable = true
+            return null
+        }
+        if (firstLine == null) {
+            procStatUnavailable = true
+            return null
+        }
+        return sampleProcStatLine(firstLine)
     }
 
     private fun availableProcessorCount(): Int {

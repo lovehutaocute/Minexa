@@ -81,6 +81,7 @@ import com.mineserve.mobile.ui.screens.AppearanceScreen
 import com.mineserve.mobile.ui.screens.AutomationScreen
 import com.mineserve.mobile.ui.screens.ThemeScreen
 import com.mineserve.mobile.ui.screens.McpScreen
+import com.mineserve.mobile.ui.screens.WebAdminScreen
 import com.mineserve.mobile.ui.screens.WidgetSettingsScreen
 import com.mineserve.mobile.ui.screens.CrashReportsScreen
 import com.mineserve.mobile.ui.screens.CrashReportDialog
@@ -604,6 +605,17 @@ private fun SubPageContent(
             onBack = onBack
         )
         SubPage.Mcp -> McpScreen(vm = vm, onBack = onBack)
+        SubPage.WebAdmin -> WebAdminScreen(
+            vm = vm,
+            onBack = onBack,
+            onOpenFrpEditor = { id -> onNavigate(SubPage.WebAdminFrpEditor, id.orEmpty()) }
+        )
+        SubPage.WebAdminFrpEditor -> FrpProfileEditorScreen(
+            vm = vm,
+            profileId = entry.arg.ifBlank { null },
+            isWebAdmin = true,
+            onBack = onBack
+        )
         SubPage.Ftp -> FtpScreen(vm = vm, onBack = onBack)
         SubPage.Automation -> AutomationScreen(
             vm = vm,
@@ -631,6 +643,7 @@ private fun SubPageContent(
             onCrashReports = { onNavigate(SubPage.CrashReports, "") },
             onWidgetSettings = { onNavigate(SubPage.WidgetSettings, "") },
             onMcp = { onNavigate(SubPage.Mcp, "") },
+            onWebAdmin = { onNavigate(SubPage.WebAdmin, "") },
             onFtp = { onNavigate(SubPage.Ftp, "") },
             onAppearance = { onNavigate(SubPage.Appearance, "") },
             onAutomation = { onNavigate(SubPage.Automation, "") }

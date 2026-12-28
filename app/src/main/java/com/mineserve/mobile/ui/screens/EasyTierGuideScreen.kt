@@ -1,9 +1,12 @@
 package com.mineserve.mobile.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -12,16 +15,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -30,7 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,19 +48,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
+import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.server.tunnel.easytier.EasyTierSettings
 import com.mineserve.mobile.ui.BackBar
 import com.mineserve.mobile.ui.HeaderBlock
 import com.mineserve.mobile.ui.HintNote
 import com.mineserve.mobile.ui.McCard
-import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.McViewModel
 import com.mineserve.mobile.ui.components.QrCodeImage
+import com.mineserve.mobile.ui.components.skinButtonColors
+import com.mineserve.mobile.ui.components.skinTileOverlay
+import com.mineserve.mobile.ui.pageSurface
 import com.mineserve.mobile.ui.theme.FieldBg
 import com.mineserve.mobile.ui.theme.Indigo
+import com.mineserve.mobile.ui.theme.IndigoSoft
+import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.McIcon
 import com.mineserve.mobile.ui.theme.McShape
 import com.mineserve.mobile.ui.theme.McSpacing
@@ -59,24 +74,24 @@ import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.MintSoft
 import com.mineserve.mobile.ui.theme.Muted
 import kotlinx.coroutines.flow.collectLatest
-import com.mineserve.mobile.data.skin.SkinTileSlots
-import com.mineserve.mobile.ui.components.skinTileOverlay
-import com.mineserve.mobile.ui.components.skinButtonColors
+
+private enum class EasyTierQrMode {
+    /** 标准 EasyTier TOML 配置（EasyTier-EUI 扫码直连、官方 easytier-gui 粘贴/导入通用）。 */
+    Toml,
+
+    /** `easytier://config-import?data=...` 压缩协议链（兼容支持 URL Scheme 扫码的客户端）。 */
+    Uri
+}
 
 /**
  * 组网引导页：把「玩家该做什么」交给玩家。
  *
- * ## 为什么是一整页而不是一个弹窗
+ * ## 二维码编码内容
  *
- * 这一页要被**转发出去**，不是给房主看的。房主打开它的动作是「截图/复制」，
- * 内容必须能独立成立：三步图文 + 一张码 + 三个值。弹窗里塞这些会滚成一条缝，
- * 截图出来缺半截。
- *
- * ## 二维码里是什么
- *
- * 就是「复制全部说明」那份文本（见 [McViewModel.easyTierShareText]）。
- * 两处共用同一份文本不是偷懒 —— 分成两份之后必然出现「码里是旧密钥、文字里是新的」
- * 这种只能靠玩家报错才能发现的不一致。
+ * 默认使用标准 EasyTier 玩家加入配置（TOML，含 `dhcp = true`、`[network_identity]` 与
+ * `[[peer]]`），使 EasyTier GUI（如 EasyTier-EUI）扫码即可一键解析并加入，无需手输
+ * 32 位密钥和节点地址；同时支持一键切换为 `easytier://` 协议码、复制 TOML 或直接
+ * 分享 `.toml` 文件给官方 `easytier-gui` 的「导入配置」使用。
  */
 @Composable
 fun EasyTierGuideScreen(vm: McViewModel, onBack: () -> Unit) {
@@ -84,6 +99,7 @@ fun EasyTierGuideScreen(vm: McViewModel, onBack: () -> Unit) {
     val serverPort by vm.serverPort.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var qrMode by remember { mutableStateOf(EasyTierQrMode.Toml) }
 
     LaunchedEffect(Unit) {
         vm.messageFlow.collectLatest { snackbarHostState.showSnackbar(it) }
@@ -92,16 +108,18 @@ fun EasyTierGuideScreen(vm: McViewModel, onBack: () -> Unit) {
 
     val networkName = config.easyTierNetworkName.trim()
     val secret = config.easyTierNetworkSecret.trim()
-    // 与网络页那张卡同一套派生规则，改一处必须两处一起改。
-    // 端口是转发端口（25566 一类），不是服务端端口 —— 两个监听不能占同一个端口。
     val virtualIp = config.easyTierVirtualIp.trim().ifBlank {
         if (networkName.isBlank()) "" else EasyTierSettings.deriveVirtualIp(networkName)
     }
     val address = EasyTierSettings.playerAddress(virtualIp, serverPort)
-    val shareText = remember(networkName, secret, address) { vm.easyTierShareText() }
+    val qrContent = remember(networkName, secret, qrMode) {
+        when (qrMode) {
+            EasyTierQrMode.Toml -> vm.easyTierJoinToml()
+            EasyTierQrMode.Uri -> vm.easyTierShareUri()
+        }
+    }
 
     Scaffold(
-
         containerColor = pageSurface(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0.dp)
@@ -119,27 +137,107 @@ fun EasyTierGuideScreen(vm: McViewModel, onBack: () -> Unit) {
                 statusBarPadding = false
             )
 
-            // 引导语放在卡片外：它解释「这一页是干什么用的」，塞进卡片标题会被当成卡片内容
             Text(
                 stringResource(R.string.easytier_guide_lead),
                 color = Muted, fontSize = 12.sp, lineHeight = 18.sp,
                 modifier = Modifier.padding(horizontal = McSpacing.Page, vertical = 4.dp)
             )
 
-            // ── 二维码 ────────────────────────────────────────
+            // ── 二维码（支持 EasyTier GUI 扫码导入 + .toml 文件分享） ──
             McCard(title = stringResource(R.string.easytier_guide_qr_title)) {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (shareText.isBlank()) {
+                if (qrContent.isBlank()) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
                             stringResource(R.string.easytier_address_needs_name),
                             color = Muted, fontSize = 12.sp
                         )
-                    } else {
-                        QrCodeImage(content = shareText, size = 200.dp)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(McShape.ControlCompact)
+                            .background(FieldBg)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        QrModeChip(
+                            label = stringResource(R.string.easytier_guide_qr_mode_toml),
+                            selected = qrMode == EasyTierQrMode.Toml,
+                            onClick = { qrMode = EasyTierQrMode.Toml },
+                            modifier = Modifier.weight(1f)
+                        )
+                        QrModeChip(
+                            label = stringResource(R.string.easytier_guide_qr_mode_uri),
+                            selected = qrMode == EasyTierQrMode.Uri,
+                            onClick = { qrMode = EasyTierQrMode.Uri },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        QrCodeImage(content = qrContent, size = 220.dp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HintNote(
+                        when (qrMode) {
+                            EasyTierQrMode.Toml -> stringResource(R.string.easytier_guide_qr_hint_toml)
+                            EasyTierQrMode.Uri -> stringResource(R.string.easytier_guide_qr_hint_uri)
+                        }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { vm.copyEasyTierToml(context) },
+                            shape = McShape.ControlCompact,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                tint = Indigo,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                stringResource(R.string.easytier_guide_copy_toml),
+                                color = Indigo,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = { vm.shareEasyTierTomlFile(context) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = IndigoSoft,
+                                contentColor = Indigo
+                            ),
+                            shape = McShape.ControlCompact,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                stringResource(R.string.easytier_guide_share_toml),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                HintNote(stringResource(R.string.easytier_guide_qr_hint))
             }
 
             // ── 玩家要做三步 ──────────────────────────────────
@@ -181,7 +279,10 @@ fun EasyTierGuideScreen(vm: McViewModel, onBack: () -> Unit) {
                     onClick = { vm.copyEasyTierGuide(context) },
                     colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
                     shape = McShape.Control,
-                    modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)) {
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control)
+                ) {
                     Icon(
                         Icons.Outlined.ContentCopy,
                         contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp)
@@ -195,7 +296,37 @@ fun EasyTierGuideScreen(vm: McViewModel, onBack: () -> Unit) {
     }
 }
 
-/** 一步：序号圆点 + 标题 + 说明。与网络页「操作指南」同一种视觉语言。 */
+@Composable
+private fun QrModeChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(McShape.Small)
+            .background(if (selected) Indigo else Color.Transparent)
+            .border(
+                width = if (selected) 0.dp else 0.5.dp,
+                color = if (selected) Color.Transparent else Line.copy(alpha = 0.4f),
+                shape = McShape.Small
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 private fun InviteStep(step: String, title: String, description: String) {
     Row(
@@ -221,12 +352,6 @@ private fun InviteStep(step: String, title: String, description: String) {
     }
 }
 
-/**
- * 值行：标签 + 可换行的等宽值 + 复制键。
- *
- * 不用公用的 `AddressCopyRow`：那个把值限成一行、超长省略 —— 网络密钥 32 位，
- * 在某些字号下会被截掉尾巴，而这正是玩家抄错的地方。这里的值允许折成三行。
- */
 @Composable
 private fun GuideValueRow(
     label: String,

@@ -497,6 +497,7 @@ class AiHostInstallerAndVaultTest {
         // 安全敏感页识别
         assertTrue(InAppUiController.isSensitiveSecurityScreen("一级 Tab: Settings"))
         assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: Mcp"))
+        assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: WebAdmin"))
         assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: Ftp"))
         assertTrue(InAppUiController.isSensitiveSecurityScreen("二级页: AiAgent"))
         assertFalse(InAppUiController.isSensitiveSecurityScreen("一级 Tab: Dashboard"))

@@ -162,4 +162,57 @@ class EasyTierSettingsTest {
             EasyTierSettings(virtualIp = "10.144.144.7", networkName = "n", networkSecret = "s").peers
         )
     }
+
+    // ── EasyTier GUI 扫码/导入分享格式 ─────────────────────────
+
+    @Test
+    fun `玩家分享 TOML 使用 DHCP、携带一致节点且不包含房主专有项`() {
+        val toml = EasyTierSettings.toPlayerJoinToml(
+            networkName = "mc-a1b2c3",
+            networkSecret = "0123456789abcdef0123456789abcdef"
+        )
+        assertTrue("玩家必须走 DHCP：\n$toml", toml.contains("dhcp = true"))
+        assertTrue("必须包含 [network_identity] 段：\n$toml", toml.contains("[network_identity]"))
+        assertTrue("必须写入网络名：\n$toml", toml.contains("network_name = \"mc-a1b2c3\""))
+        assertTrue("必须写入网络密钥：\n$toml", toml.contains("network_secret = \"0123456789abcdef0123456789abcdef\""))
+        EasyTierSettings.DEFAULT_PEERS.forEach { peer ->
+            assertTrue("必须包含房主同款节点 $peer：\n$toml", toml.contains("uri = \"$peer\""))
+        }
+        assertFalse("不能带房主静态 ipv4（否则与房主冲突）：\n$toml", toml.contains("ipv4 ="))
+        assertFalse("不能带 no_tun = true（玩家端需要正常建虚拟网卡）：\n$toml", toml.contains("no_tun"))
+        assertFalse("不能带 port_forward（只有房主转发 MC 端口）：\n$toml", toml.contains("port_forward"))
+        assertTrue("二维码体积应保持紧凑（< 360 字节），实际 ${toml.toByteArray().size}", toml.toByteArray().size < 360)
+    }
+
+    @Test
+    fun `玩家分享 TOML 对特殊字符做合法转义且空网络名返回空串`() {
+        assertEquals("", EasyTierSettings.toPlayerJoinToml("   ", "secret"))
+        val toml = EasyTierSettings.toPlayerJoinToml(
+            networkName = "my \"mc\" \\ room\ninject",
+            networkSecret = "sec\"ret\\1",
+            peers = listOf("tcp://et.gbc.moe:11010")
+        )
+        assertTrue(toml.contains("network_name = \"my \\\"mc\\\" \\\\ room inject\""))
+        assertTrue(toml.contains("network_secret = \"sec\\\"ret\\\\1\""))
+    }
+
+    @Test
+    fun `easytier 协议链可完整往返解码为原始 TOML 且无未转义特殊字符`() {
+        assertEquals("", EasyTierSettings.toShareUri("", "secret"))
+        val expectedToml = EasyTierSettings.toPlayerJoinToml("我的MC房间-01", "abcdef1234567890")
+        val uri = EasyTierSettings.toShareUri("我的MC房间-01", "abcdef1234567890")
+        assertTrue("必须以标准前缀开头：$uri", uri.startsWith(EasyTierSettings.SHARE_URI_PREFIX))
+        val queryPart = uri.removePrefix(EasyTierSettings.SHARE_URI_PREFIX)
+        assertFalse("查询参数不得含未编码的 +：$uri", queryPart.contains('+'))
+        assertFalse("查询参数不得含未编码的 /：$uri", queryPart.contains('/'))
+        assertFalse("查询参数不得含换行：$uri", queryPart.contains('\n'))
+        assertEquals("解码后应与原始 TOML 逐字节一致", expectedToml, EasyTierSettings.decodeShareUri(uri))
+    }
+
+    @Test
+    fun `分享文件名过滤非法路径字符并始终以 toml 结尾`() {
+        assertEquals("mc-abc123.toml", EasyTierSettings.shareFileName("mc-abc123"))
+        assertEquals("a_b.toml", EasyTierSettings.shareFileName("../a/b"))
+        assertEquals("minexa-easytier.toml", EasyTierSettings.shareFileName("   "))
+    }
 }

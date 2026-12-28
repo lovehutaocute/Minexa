@@ -1846,6 +1846,79 @@ class AiRuntimeEngineTest {
         assertEquals(AiToolRiskLevel.Dangerous, navToMcp.riskLevel)
         assertTrue(navToMcp.needsApproval)
 
+        // 4b. WebAdmin 同样属于安全敏感页；新增 MCP 工具的只读/危险分层准确
+        val webAdminBridge = FakeBridge(screenSummary = "二级页: WebAdmin")
+        val clickOnWebAdmin = ToolPermissionGate.assess(
+            toolName = "ui_click",
+            rawArgumentsJson = """{"text":"重置 PIN"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = webAdminBridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, clickOnWebAdmin.riskLevel)
+        assertTrue(clickOnWebAdmin.needsApproval)
+        assertFalse(clickOnWebAdmin.allowSessionTrust)
+
+        val navToWebAdmin = ToolPermissionGate.assess(
+            toolName = "ui_navigate",
+            rawArgumentsJson = """{"target":"web_admin"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, navToWebAdmin.riskLevel)
+        assertTrue(navToWebAdmin.needsApproval)
+
+        val checkAddons = ToolPermissionGate.assess(
+            toolName = "update_addons",
+            rawArgumentsJson = """{"dry_run":true}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.ReadOnly, checkAddons.riskLevel)
+        assertFalse(checkAddons.needsApproval)
+
+        val applyAddons = ToolPermissionGate.assess(
+            toolName = "update_addons",
+            rawArgumentsJson = """{"dry_run":false}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, applyAddons.riskLevel)
+        assertTrue(applyAddons.needsApproval)
+
+        val webAdminStatus = ToolPermissionGate.assess(
+            toolName = "control_web_admin",
+            rawArgumentsJson = """{"action":"status"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.ReadOnly, webAdminStatus.riskLevel)
+        assertFalse(webAdminStatus.needsApproval)
+
+        val webAdminLanStart = ToolPermissionGate.assess(
+            toolName = "control_web_admin",
+            rawArgumentsJson = """{"action":"start","allow_lan":true}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, webAdminLanStart.riskLevel)
+        assertTrue(webAdminLanStart.needsApproval)
+
+        val webAdminStop = ToolPermissionGate.assess(
+            toolName = "control_web_admin",
+            rawArgumentsJson = """{"action":"stop"}""",
+            permissionMode = AiPermissionMode.Standard,
+            trustedTools = emptySet(),
+            bridge = bridge
+        )
+        assertEquals(AiToolRiskLevel.Dangerous, webAdminStop.riskLevel)
+        assertTrue(webAdminStop.needsApproval)
+
         // 5. SsrfGuard 不误判 fc/fd 开头的普通域名，仍拦截 IPv6 ULA / link-local
         assertFalse(com.mineserve.ai.runtime.search.SsrfGuard.isLiteralIpBlocked("fda.gov"))
         assertFalse(com.mineserve.ai.runtime.search.SsrfGuard.isLiteralIpBlocked("fdic.gov"))

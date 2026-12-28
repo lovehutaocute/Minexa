@@ -54,6 +54,7 @@ internal class ConsoleLineDelegate(
             }
             var handled = false
             val bdsEvent = playerManager.extractBedrockPlayerEvent(line)
+            val pnxEvent = if (bdsEvent == null) playerManager.extractPowerNukkitPlayerEvent(line) else null
             when {
                 bdsEvent != null -> {
                     val name = bdsEvent.name
@@ -63,8 +64,8 @@ internal class ConsoleLineDelegate(
                     notifyPlayerEvent(name, bdsEvent.joined)
                     handled = true
                 }
-                playerManager.extractPowerNukkitPlayerEvent(line) != null -> {
-                    val (name, joined) = playerManager.extractPowerNukkitPlayerEvent(line)!!
+                pnxEvent != null -> {
+                    val (name, joined) = pnxEvent
                     setPlayerOnline(name, joined)
                     recordPlayerEvent(name, if (joined) "进服" else "离服")
                     notifyPlayerEvent(name, joined)

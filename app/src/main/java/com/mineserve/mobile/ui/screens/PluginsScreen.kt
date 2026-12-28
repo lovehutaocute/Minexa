@@ -39,12 +39,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -225,9 +229,18 @@ fun PluginsScreen(vm: McViewModel) {
     val isLoadingMoreMods by vm.isLoadingMoreMods.collectAsState()
     val isLoadingMorePlugins by vm.isLoadingMorePlugins.collectAsState()
     val downloadProgress by vm.pluginDownloadProgress.collectAsState()
+    val optPackProgress by vm.optPackProgress.collectAsState()
+    val optPackLastResult by vm.optPackLastResult.collectAsState()
+    val modsNeedRestart by vm.modsNeedRestart.collectAsState()
+    val isCheckingUpdates by vm.isCheckingUpdates.collectAsState()
+    val addonUpdates by vm.addonUpdates.collectAsState()
+    val updatingAddons by vm.updatingAddons.collectAsState()
+    val batchUpdateProgress by vm.batchUpdateProgress.collectAsState()
+    val lastUpdateBatch by vm.lastUpdateBatch.collectAsState()
     val serverState by vm.serverState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var showRollbackDialog by remember { mutableStateOf(false) }
 
     // 全局安装/下载进度对话框（精选插件、Modrinth、自定义 URL 统一反馈）
     val installingEntry = downloadProgress.entries.firstOrNull()
@@ -304,6 +317,9 @@ fun PluginsScreen(vm: McViewModel) {
 
     // 进入页面或核心切换时自动刷新
     LaunchedEffect(isBootstrapped, config.activeCoreName) {
+        vm.clearAddonUpdates()
+        vm.clearOptPackResult()
+        vm.dismissModsRestartHint()
         if (isBootstrapped && config.activeCoreName != null) {
             vm.refreshInstalledPlugins()
         }
@@ -433,6 +449,50 @@ fun PluginsScreen(vm: McViewModel) {
                 }
             }
 
+            // ── 模组/插件变更后重启生效提示条 ──
+            if (modsNeedRestart && isServerRunning && activeCore != null) {
+                item(key = "restart_required_banner", contentType = "restart_banner") {
+                    TonalSurfaceCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconBadge(Icons.Outlined.PowerSettingsNew, MintSoft, Mint, size = 34.dp, iconSize = 18.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "模组 / 插件已变更",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "重启服务端后所有新装或更新将立即生效",
+                                    fontSize = 11.sp,
+                                    color = Muted
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(
+                                onClick = { vm.dismissModsRestartHint() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Text("稍后", color = Muted, fontSize = 11.5.sp)
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            Button(
+                                onClick = { vm.restartServer() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Mint),
+                                shape = McShape.ControlCompact,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("重启生效", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // ── 当前核心状态总览卡 ──
             item(key = "core_status", contentType = "core_status") {
                 TonalSurfaceCard {
@@ -557,11 +617,36 @@ fun PluginsScreen(vm: McViewModel) {
                 }
                 resourceType == ResourceType.Plugin && activeTab == PluginTab.Installed -> {
                     item(key = "plugins_installed", contentType = "plugins_installed") {
+                        val pluginMcVer = activeCore?.version ?: config.mcVersion
+                        val pluginLoader = when (coreType) {
+                            ServerCore.Purpur -> "purpur"
+                            ServerCore.Paper, ServerCore.Leaves, ServerCore.Leaf -> "paper"
+                            ServerCore.Velocity -> "velocity"
+                            ServerCore.BungeeCord -> "bungeecord"
+                            else -> "spigot"
+                        }
                         InstalledTab(
                             installed = installedPlugins,
                             conflicts = pluginConflicts,
                             activeCoreExists = activeCore != null,
                             serverRunning = isServerRunning,
+                            isCheckingUpdates = isCheckingUpdates,
+                            addonUpdates = addonUpdates.filterValues { it.kind == PluginManager.AddonTargetKind.Plugin },
+                            updatingAddons = updatingAddons,
+                            batchUpdateProgress = batchUpdateProgress,
+                            lastUpdateBatch = lastUpdateBatch?.takeIf {
+                                it.kind == PluginManager.AddonTargetKind.Plugin && it.dirName == activeCore?.dirName
+                            },
+                            onCheckUpdates = {
+                                vm.checkAddonUpdates(
+                                    kind = PluginManager.AddonTargetKind.Plugin,
+                                    mcVersion = pluginMcVer,
+                                    loader = pluginLoader
+                                )
+                            },
+                            onUpdateSingle = { vm.updateSingleAddon(it) },
+                            onUpdateAll = { selected -> vm.updateAllAddons(PluginManager.AddonTargetKind.Plugin, selected) },
+                            onRequestRollback = { showRollbackDialog = true },
                             onToggle = { vm.togglePluginEnabled(it.fileName) },
                             onDelete = { pendingDelete = it },
                             onShowDetail = { detailPlugin = it }
@@ -581,13 +666,41 @@ fun PluginsScreen(vm: McViewModel) {
                 }
                 else -> {
                     item(key = "mods_tab", contentType = "mods_tab") {
+                        val modMcVer = activeCore?.version ?: config.mcVersion
+                        val modLoader = when (coreType) {
+                            ServerCore.Fabric -> "fabric"
+                            ServerCore.Quilt -> "quilt"
+                            ServerCore.NeoForge -> "neoforge"
+                            else -> "forge"
+                        }
                         ModsTab(
                             mods = mods,
                             curatedMods = vm.curatedMods,
                             activeCoreExists = activeCore != null,
                             coreType = coreType,
-                            currentServerVersion = activeCore?.version ?: config.mcVersion,
+                            currentServerVersion = modMcVer,
                             serverRunning = isServerRunning,
+                            isCheckingUpdates = isCheckingUpdates,
+                            addonUpdates = addonUpdates.filterValues { it.kind == PluginManager.AddonTargetKind.Mod },
+                            updatingAddons = updatingAddons,
+                            batchUpdateProgress = batchUpdateProgress,
+                            lastUpdateBatch = lastUpdateBatch?.takeIf {
+                                it.kind == PluginManager.AddonTargetKind.Mod && it.dirName == activeCore?.dirName
+                            },
+                            optPackProgress = optPackProgress,
+                            optPackLastResult = optPackLastResult,
+                            onCheckUpdates = {
+                                vm.checkAddonUpdates(
+                                    kind = PluginManager.AddonTargetKind.Mod,
+                                    mcVersion = modMcVer,
+                                    loader = modLoader
+                                )
+                            },
+                            onUpdateSingle = { vm.updateSingleAddon(it) },
+                            onUpdateAll = { selected -> vm.updateAllAddons(PluginManager.AddonTargetKind.Mod, selected) },
+                            onRequestRollback = { showRollbackDialog = true },
+                            onInstallOptPack = { slugs -> vm.installMobileOptPack(modMcVer, slugs) },
+                            onRetryFailedOptPack = { vm.retryFailedOptPackItems(modMcVer) },
                             modrinthResults = modrinthResults,
                             modrinthLoaders = modrinthLoaders,
                             modrinthGameVersions = modrinthGameVersions,
@@ -829,6 +942,61 @@ fun PluginsScreen(vm: McViewModel) {
             onDismiss = { detailPlugin = null }
         )
     }
+
+    // 一键回滚上次模组/插件更新确认对话框
+    if (showRollbackDialog && lastUpdateBatch != null) {
+        val batch = lastUpdateBatch!!
+        AppDialog(
+            onDismissRequest = { showRollbackDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Outlined.History, CoralSoft, Coral, size = 32.dp, iconSize = 18.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("回滚上次更新？", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "将把以下 ${batch.entries.size} 项从备份批次 ${batch.batchTag} 还原为更新前文件，并移除刚安装的新版本：",
+                        color = Muted,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    batch.entries.take(6).forEach { e ->
+                        Text(
+                            "• ${e.oldFileName}",
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (batch.entries.size > 6) {
+                        Text("… 以及其余 ${batch.entries.size - 6} 项", fontSize = 11.sp, color = Muted)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRollbackDialog = false
+                        vm.rollbackLastAddonUpdate()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Coral),
+                    shape = McShape.ControlCompact
+                ) {
+                    Text("确认回滚", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRollbackDialog = false }) {
+                    Text(stringResource(R.string.s402), color = Muted)
+                }
+            }
+        )
+    }
 }
 
 // ── 已安装插件标签 ───────────────────────────────────────────────────
@@ -839,6 +1007,15 @@ private fun InstalledTab(
     conflicts: List<String>,
     activeCoreExists: Boolean,
     serverRunning: Boolean,
+    isCheckingUpdates: Boolean,
+    addonUpdates: Map<String, PluginManager.AddonUpdateItem>,
+    updatingAddons: Set<String>,
+    batchUpdateProgress: Pair<Int, Int>?,
+    lastUpdateBatch: PluginManager.AddonBackupBatch?,
+    onCheckUpdates: () -> Unit,
+    onUpdateSingle: (PluginManager.AddonUpdateItem) -> Unit,
+    onUpdateAll: (Set<String>) -> Unit,
+    onRequestRollback: () -> Unit,
     onToggle: (PluginManager.InstalledPlugin) -> Unit,
     onDelete: (PluginManager.InstalledPlugin) -> Unit,
     onShowDetail: (PluginManager.InstalledPlugin) -> Unit
@@ -854,14 +1031,36 @@ private fun InstalledTab(
             title = stringResource(R.string.s390),
             trailing = if (installed.isNotEmpty()) {
                 {
-                    StatusDotPill(
-                        text = "${installed.count { it.isEnabled }}/${installed.size}",
-                        color = Indigo,
-                        showDot = false
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CheckUpdatesButton(
+                            isChecking = isCheckingUpdates,
+                            enabled = activeCoreExists && !isCheckingUpdates && batchUpdateProgress == null,
+                            onClick = onCheckUpdates
+                        )
+                        StatusDotPill(
+                            text = "${installed.count { it.isEnabled }}/${installed.size}",
+                            color = Indigo,
+                            showDot = false
+                        )
+                    }
                 }
             } else null
         )
+
+        if (installed.isNotEmpty()) {
+            AddonUpdatesPanel(
+                updates = addonUpdates.values.filter { it.hasUpdate },
+                updatingAddons = updatingAddons,
+                batchUpdateProgress = batchUpdateProgress,
+                lastUpdateBatch = lastUpdateBatch,
+                onUpdateSingle = onUpdateSingle,
+                onUpdateSelected = onUpdateAll,
+                onRequestRollback = onRequestRollback
+            )
+        }
 
         if (!activeCoreExists) {
             Spacer(Modifier.height(6.dp))
@@ -1594,6 +1793,19 @@ private fun ModsTab(
     activeCoreExists: Boolean,
     coreType: ServerCore,
     currentServerVersion: String,
+    isCheckingUpdates: Boolean,
+    addonUpdates: Map<String, PluginManager.AddonUpdateItem>,
+    updatingAddons: Set<String>,
+    batchUpdateProgress: Pair<Int, Int>?,
+    lastUpdateBatch: PluginManager.AddonBackupBatch?,
+    optPackProgress: PluginManager.OptPackInstallProgress?,
+    optPackLastResult: List<PluginManager.OptPackItemResult>?,
+    onCheckUpdates: () -> Unit,
+    onUpdateSingle: (PluginManager.AddonUpdateItem) -> Unit,
+    onUpdateAll: (Set<String>) -> Unit,
+    onRequestRollback: () -> Unit,
+    onInstallOptPack: (List<String>) -> Unit,
+    onRetryFailedOptPack: () -> Unit,
     modrinthResults: List<PluginManager.ModrinthHit>,
     modrinthLoaders: List<String>,
     modrinthGameVersions: List<String>,
@@ -1614,6 +1826,20 @@ private fun ModsTab(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(onUpload) }
 
+    // ── 手机优化包卡片（仅 Fabric 核心展示） ──
+    if (coreType == ServerCore.Fabric) {
+        MobileOptimizationPackCard(
+            mods = mods,
+            addonUpdates = addonUpdates,
+            activeCoreExists = activeCoreExists,
+            currentServerVersion = currentServerVersion,
+            optPackProgress = optPackProgress,
+            optPackLastResult = optPackLastResult,
+            onInstall = onInstallOptPack,
+            onRetryFailed = onRetryFailedOptPack
+        )
+    }
+
     // 已安装模组卡
     TonalSurfaceCard {
         CardHeaderRow(
@@ -1623,14 +1849,36 @@ private fun ModsTab(
             title = stringResource(R.string.s828),
             trailing = if (mods.isNotEmpty()) {
                 {
-                    StatusDotPill(
-                        text = "${mods.count { it.isEnabled }}/${mods.size}",
-                        color = Indigo,
-                        showDot = false
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CheckUpdatesButton(
+                            isChecking = isCheckingUpdates,
+                            enabled = activeCoreExists && !isCheckingUpdates && batchUpdateProgress == null,
+                            onClick = onCheckUpdates
+                        )
+                        StatusDotPill(
+                            text = "${mods.count { it.isEnabled }}/${mods.size}",
+                            color = Indigo,
+                            showDot = false
+                        )
+                    }
                 }
             } else null
         )
+
+        if (mods.isNotEmpty()) {
+            AddonUpdatesPanel(
+                updates = addonUpdates.values.filter { it.hasUpdate },
+                updatingAddons = updatingAddons,
+                batchUpdateProgress = batchUpdateProgress,
+                lastUpdateBatch = lastUpdateBatch,
+                onUpdateSingle = onUpdateSingle,
+                onUpdateSelected = onUpdateAll,
+                onRequestRollback = onRequestRollback
+            )
+        }
 
         if (serverRunning) {
             Spacer(Modifier.height(10.dp))
@@ -2402,6 +2650,523 @@ private fun formatBytes(bytes: Long): String {
     if (mb < 1024) return String.format(java.util.Locale.US, "%.1f MB", mb)
     val gb = mb / 1024.0
     return String.format(java.util.Locale.US, "%.2f GB", gb)
+}
+
+// ── Fabric 手机优化包卡片（仅 Fabric 核心显示） ───────────────────────
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MobileOptimizationPackCard(
+    mods: List<PluginManager.ModEntry>,
+    addonUpdates: Map<String, PluginManager.AddonUpdateItem>,
+    activeCoreExists: Boolean,
+    currentServerVersion: String,
+    optPackProgress: PluginManager.OptPackInstallProgress?,
+    optPackLastResult: List<PluginManager.OptPackItemResult>?,
+    onInstall: (List<String>) -> Unit,
+    onRetryFailed: () -> Unit
+) {
+    val specs = PluginManager.MOBILE_OPT_PACK_MODS
+    val installedSlugs = remember(mods, addonUpdates) {
+        val byModrinthSlug = addonUpdates.values.map { it.slug.lowercase() }.toSet()
+        specs.map { it.slug }.filter { slug ->
+            slug.lowercase() in byModrinthSlug ||
+                mods.any { PluginManager.fileNameMatchesSlug(it.fileName, slug) }
+        }.toSet()
+    }
+    var selectedSlugs by remember(installedSlugs) {
+        mutableStateOf(specs.map { it.slug }.filter { it !in installedSlugs }.toSet())
+    }
+    var expandedDetails by rememberSaveable { mutableStateOf(false) }
+
+    val allInstalled = installedSlugs.size == specs.size
+    val isInstalling = optPackProgress != null
+    val hasFailed = optPackLastResult?.any { it.status == PluginManager.OptPackItemStatus.Failed } == true
+
+    TonalSurfaceCard(animateSize = true) {
+        CardHeaderRow(
+            icon = Icons.Outlined.Bolt,
+            iconBg = MintSoft,
+            iconTint = Mint,
+            title = "手机优化包（Fabric）",
+            trailing = {
+                StatusDotPill(
+                    text = if (allInstalled) "已全部安装" else "${installedSlugs.size}/${specs.size}",
+                    color = if (allInstalled) Mint else Indigo,
+                    showDot = false
+                )
+            }
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "按当前 Fabric ${currentServerVersion.ifBlank { "--" }} 自动从 Modrinth 严格匹配并批量安装 6 款服务端性能模组，显著降低手机内存占用与卡顿。",
+            color = Muted,
+            fontSize = 11.5.sp,
+            lineHeight = 16.5.sp
+        )
+        Spacer(Modifier.height(10.dp))
+
+        // 紧凑预览标签（点击可展开按项勾选定制）
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            specs.forEach { spec ->
+                val installed = spec.slug in installedSlugs
+                val checked = installed || spec.slug in selectedSlugs
+                Surface(
+                    onClick = {
+                        if (!installed && !isInstalling) {
+                            selectedSlugs = if (spec.slug in selectedSlugs) {
+                                selectedSlugs - spec.slug
+                            } else {
+                                selectedSlugs + spec.slug
+                            }
+                        }
+                    },
+                    shape = McShape.Circle,
+                    color = when {
+                        installed -> MintSoft
+                        checked -> IndigoSoft
+                        else -> FieldGray
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            installed -> Mint.copy(alpha = 0.45f)
+                            checked -> Indigo.copy(alpha = 0.4f)
+                            else -> Line.copy(alpha = 0.7f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (installed) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = Mint,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            spec.displayName,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                installed -> Mint
+                                checked -> Indigo
+                                else -> Muted
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(McShape.Small)
+                .clickable { expandedDetails = !expandedDetails }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                if (expandedDetails) "收起模组说明" else "展开各模组作用与勾选详情",
+                color = Indigo,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Icon(
+                if (expandedDetails) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        AnimatedCardVisibility(visible = expandedDetails) {
+            Column(
+                modifier = Modifier.padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                specs.forEach { spec ->
+                    val installed = spec.slug in installedSlugs
+                    val checked = installed || spec.slug in selectedSlugs
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(McShape.Row)
+                            .background(FieldGray.copy(alpha = 0.45f))
+                            .clickable(enabled = !installed && !isInstalling) {
+                                selectedSlugs = if (spec.slug in selectedSlugs) {
+                                    selectedSlugs - spec.slug
+                                } else {
+                                    selectedSlugs + spec.slug
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            enabled = !installed && !isInstalling,
+                            onCheckedChange = { on ->
+                                selectedSlugs = if (on) selectedSlugs + spec.slug else selectedSlugs - spec.slug
+                            },
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                spec.displayName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(spec.roleSummary, fontSize = 10.5.sp, color = Muted)
+                        }
+                        if (installed) {
+                            BadgeChip("已安装", Mint, MintSoft)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 最近一次安装结果明细
+        if (!optPackLastResult.isNullOrEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(McShape.Row)
+                    .background(FieldGray.copy(alpha = 0.5f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("本次安装结果", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                optPackLastResult.forEach { item ->
+                    val (label, color) = when (item.status) {
+                        PluginManager.OptPackItemStatus.Installed -> "已安装 ${item.versionNumber.orEmpty()}" to Mint
+                        PluginManager.OptPackItemStatus.SkippedExisting -> "已存在跳过" to Muted
+                        PluginManager.OptPackItemStatus.Unsupported -> (item.reason ?: "当前版本不支持") to Coral
+                        PluginManager.OptPackItemStatus.Failed -> "失败：${item.reason.orEmpty()}" to Coral
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(item.spec.displayName, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            label,
+                            fontSize = 10.5.sp,
+                            color = color,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onInstall(selectedSlugs.toList()) },
+                enabled = activeCoreExists && !isInstalling && !allInstalled && selectedSlugs.isNotEmpty() && currentServerVersion.isNotBlank(),
+                colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Mint),
+                shape = McShape.ControlCompact,
+                modifier = Modifier
+                    .weight(1f)
+                    .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact)
+            ) {
+                if (isInstalling) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "安装中 (${optPackProgress!!.index}/${optPackProgress.total}) ${optPackProgress.currentName}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Icon(Icons.Outlined.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        when {
+                            allInstalled -> "优化包已全部就绪"
+                            selectedSlugs.size == specs.size -> "一键安装优化包 (${selectedSlugs.size})"
+                            else -> "安装已选优化模组 (${selectedSlugs.size})"
+                        },
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (hasFailed && !isInstalling) {
+                OutlinedButton(
+                    onClick = onRetryFailed,
+                    shape = McShape.ControlCompact,
+                    border = BorderStroke(1.dp, Coral.copy(alpha = 0.5f))
+                ) {
+                    Text("重试失败项", color = Coral, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+// ── 通用模组/插件检查更新按钮 & 可更新面板 ─────────────────────────────
+
+@Composable
+private fun CheckUpdatesButton(
+    isChecking: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = McShape.Circle,
+        color = IndigoSoft,
+        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.3f)),
+        modifier = Modifier.pressScale(0.95f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isChecking) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    color = Indigo,
+                    strokeWidth = 1.8.dp
+                )
+            } else {
+                Icon(
+                    Icons.Outlined.SystemUpdateAlt,
+                    contentDescription = null,
+                    tint = Indigo,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                if (isChecking) "检查中…" else "检查更新",
+                color = Indigo,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddonUpdatesPanel(
+    updates: List<PluginManager.AddonUpdateItem>,
+    updatingAddons: Set<String>,
+    batchUpdateProgress: Pair<Int, Int>?,
+    lastUpdateBatch: PluginManager.AddonBackupBatch?,
+    onUpdateSingle: (PluginManager.AddonUpdateItem) -> Unit,
+    onUpdateSelected: (Set<String>) -> Unit,
+    onRequestRollback: () -> Unit
+) {
+    if (updates.isEmpty() && lastUpdateBatch == null) return
+
+    // 一键回滚提示条
+    if (lastUpdateBatch != null && batchUpdateProgress == null) {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(McShape.Row)
+                .background(IndigoSoft.copy(alpha = 0.55f))
+                .border(1.dp, Indigo.copy(alpha = 0.28f), McShape.Row)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Outlined.History, contentDescription = null, tint = Indigo, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "已备份 ${lastUpdateBatch.entries.size} 份旧版本至 .addon-backups/",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 2
+            )
+            TextButton(
+                onClick = onRequestRollback,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("回滚上次更新", color = Coral, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    if (updates.isEmpty()) return
+
+    var selectedFiles by remember(updates) { mutableStateOf(updates.map { it.fileName }.toSet()) }
+    var expandedChangelog by remember { mutableStateOf<String?>(null) }
+
+    Spacer(Modifier.height(10.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(McShape.Row)
+            .background(MintSoft.copy(alpha = 0.45f))
+            .border(1.dp, Mint.copy(alpha = 0.35f), McShape.Row)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "发现 ${updates.size} 个可用更新",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Mint
+                )
+                Text(
+                    "更新前自动备份旧文件，运行中也可安全替换",
+                    fontSize = 10.5.sp,
+                    color = Muted
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = { onUpdateSelected(selectedFiles) },
+                enabled = batchUpdateProgress == null && selectedFiles.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = Mint),
+                shape = McShape.ControlCompact,
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    if (batchUpdateProgress != null) {
+                        "更新中 ${batchUpdateProgress.first}/${batchUpdateProgress.second}"
+                    } else if (selectedFiles.size == updates.size) {
+                        "全部更新 (${updates.size})"
+                    } else {
+                        "更新已选 (${selectedFiles.size})"
+                    },
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        updates.forEach { item ->
+            key("upd_${item.fileName}") {
+                val isUpdating = item.fileName in updatingAddons
+                val checked = item.fileName in selectedFiles
+                val showLog = expandedChangelog == item.fileName
+                Surface(
+                    shape = McShape.Row,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, Line.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                enabled = batchUpdateProgress == null && !isUpdating,
+                                onCheckedChange = { on ->
+                                    selectedFiles = if (on) selectedFiles + item.fileName else selectedFiles - item.fileName
+                                },
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            ModrinthIcon(item.iconUrl, size = 30.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    item.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${item.currentVersionNumber} → ${item.latestVersionNumber}",
+                                    fontSize = 10.5.sp,
+                                    color = Mint,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (item.changelog.isNotBlank()) {
+                                TextButton(
+                                    onClick = { expandedChangelog = if (showLog) null else item.fileName },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(if (showLog) "收起" else "日志", fontSize = 10.5.sp, color = Indigo)
+                                }
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            Button(
+                                onClick = { onUpdateSingle(item) },
+                                enabled = !isUpdating && batchUpdateProgress == null,
+                                colors = ButtonDefaults.buttonColors(containerColor = Indigo),
+                                shape = McShape.ControlCompact,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                if (isUpdating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        color = Color.White,
+                                        strokeWidth = 1.8.dp
+                                    )
+                                } else {
+                                    Text("更新", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (showLog && item.changelog.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                item.changelog.take(400),
+                                fontSize = 10.5.sp,
+                                lineHeight = 15.sp,
+                                color = Muted,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(McShape.Small)
+                                    .background(FieldGray.copy(alpha = 0.55f))
+                                    .padding(8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ════════════════════════════════════════════════════════════════════════════

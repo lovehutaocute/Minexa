@@ -377,6 +377,8 @@ async function runTests() {
     assert.ok(html.includes('https://manual.xn--fjqu03a.top'));
     assert.ok(html.includes('https://minexa-blog.pages.dev'));
     assert.equal(/onclick=/i.test(html), false);
+    assert.equal(/\sstyle="/i.test(html), false);
+    assert.equal(/\.style\./.test(html), false);
     const csrf = extractCsrfFromHtml(html);
     assert.ok(csrf && csrf.length >= 32);
 

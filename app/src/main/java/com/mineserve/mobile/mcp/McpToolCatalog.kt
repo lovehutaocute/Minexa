@@ -425,6 +425,18 @@ object McpToolCatalog {
             ),
             category = McpToolCategory.ModsPlugins
         ),
+        McpToolDef(
+            name = "update_addons",
+            description = "通过已装 jar/pmod 文件的 SHA-1 向 Modrinth 检查或批量更新模组/插件（默认 dry_run=true 仅列出可更新清单；dry_run=false 执行单个或全部更新并自动备份旧文件，失败自动回滚）。执行更新时服务器运行中会被拒绝。走后台任务。",
+            inputSchema = longTaskSchema(
+                "kind" to strProp("可选：检测范围：auto（默认，按服务端核心自动选择 mod/plugin）/ mod / plugin"),
+                "file_name" to strProp("可选：仅更新指定文件名（缺省处理全部可更新项）"),
+                "dry_run" to boolProp("可选：true 仅检查不修改（默认 true）；false 执行实际下载替换"),
+                "force_refresh" to boolProp("可选：是否跳过 5 分钟缓存强制联网检查（默认 false）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.ModsPlugins
+        ),
 
         // ── 世界与备份 ──────────────────────────────────────────
         McpToolDef(
@@ -519,10 +531,19 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "backup_server",
-            description = "创建外部持久化备份到公共存储（/storage/emulated/0/世界与服务器的备份/），与 App 备份页同源：支持仅世界备份（kind=world）或整服备份（kind=server）。走后台任务。",
+            description = "创建外部持久化备份到公共存储（/storage/emulated/0/世界与服务器的备份/），与 App 备份页同源：支持仅世界（kind=world）、自定义范围（kind=custom）或整服备份（kind=server）。走后台任务。",
             inputSchema = longTaskSchema(
-                "kind" to strProp("备份类型：world（仅世界，默认）或 server（完整服务器目录）"),
+                "kind" to strProp("备份类型：world（仅世界，默认）/ custom（自定义范围）/ server（完整服务器目录）"),
+                "scope" to strProp("可选：kind=custom 时指定范围，逗号分隔 Worlds,Configs,Addons,Logs,ServerCore（缺省沿用应用已保存的 backupScopeItems）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "sync_webdav_backup",
+            description = "立即将最新本地外部备份 zip 同步上传到已配置的 WebDAV 云端并按保留份数清理旧备份（需先在 App 备份页填写 WebDAV 账号与密码，不读写密码凭据）。走后台任务。",
+            inputSchema = longTaskSchema(
+                "force" to boolProp("可选：是否忽略去重与同步间隔强制立即上传（默认 true）")
             ),
             category = McpToolCategory.WorldsBackups
         ),
@@ -862,7 +883,7 @@ object McpToolCatalog {
             description = "创建一条新的自动化任务（定时或事件驱动），自动计算下次执行时间、持久化并注册系统闹钟。",
             inputSchema = schema(
                 "name" to strProp("任务名称"),
-                "type" to strProp("动作类型：StartServer / StopServer / RestartServer / WorldBackup / FullBackup / BroadcastMessage / CustomCommand / SaveWorld / OptimizeChunks / CleanLogs / StartTunnel / StopTunnel / SendNotification"),
+                "type" to strProp("动作类型：StartServer / StopServer / RestartServer / WorldBackup / CustomBackup / FullBackup / WebDavSync / BroadcastMessage / CustomCommand / SaveWorld / OptimizeChunks / CleanLogs / StartTunnel / StopTunnel / SendNotification"),
                 "trigger_type" to strProp("可选：触发方式：Schedule（默认）/ OnServerReady / OnServerStopped / OnServerCrash / OnPlayerJoin / OnServerEmpty / OnLowTps"),
                 "frequency" to strProp("可选：定时频率（trigger_type=Schedule 时）：Interval（默认）/ EveryXDays / WeeklyDays / CustomCron / Once"),
                 "interval_minutes" to intProp("可选：间隔分钟数（frequency=Interval，默认 360）"),
@@ -933,17 +954,27 @@ object McpToolCatalog {
             ),
             category = McpToolCategory.NetworkAutomation
         ),
+        McpToolDef(
+            name = "control_web_admin",
+            description = "查询或启停应用内置 Web 管理面板（支持 status / start / stop；status 返回运行状态、端口、免 PIN 只读状态、活跃会话数与面板独立隧道状态；绝不读取或修改 PIN）。",
+            inputSchema = schema(
+                "action" to strProp("操作：status（默认）/ start / stop"),
+                "allow_lan" to boolProp("可选：action=start 时是否允许局域网/Tailscale 访问（默认沿用当前配置）"),
+                "guest_status" to boolProp("可选：action=start 时是否允许免 PIN 只读查看状态（默认沿用当前配置）")
+            ),
+            category = McpToolCategory.NetworkAutomation
+        ),
 
         // ── 应用配置与任务 ──────────────────────────────────────
         McpToolDef(
             name = "get_config",
-            description = "读取应用配置（端口镜像、堆内存、自动重启、所选运行时/发行版、备份策略、下载源、待机唤醒等）。注意：出于安全，MCP 令牌与开关不在此暴露。",
+            description = "读取应用配置（端口镜像、堆内存、自动重启、所选运行时/发行版、备份策略与自定义范围、WebDAV 同步计划摘要、Web 管理面板状态、下载源、待机唤醒等）。注意：出于安全，MCP 令牌、WebDAV 密码与 Web 管理面板 PIN 绝不在此暴露。",
             inputSchema = schema(),
             category = McpToolCategory.ConfigJobs
         ),
         McpToolDef(
             name = "set_config",
-            description = "修改一项应用配置并立即持久化。可写键：localPort, maxHeapMb, autoRestartOnCrash, selectedJavaVendor, selectedJavaVersion, prootDistro, selectedPhpVersion, runtimeKind, jvmFlavor, autoBackupIntervalMin, autoBackupType, maxSnapshots, stopAutoBackup, standbyAutoWakeEnabled, downloadMirror, aptMirror, keepWifiLock, keepCpuWakelock, keepScreenOnWhileRunning, keepStatusOverlay, skipStartupProgress, advancedCustomCommandEnabled, advancedCustomCommand。",
+            description = "修改一项应用配置并立即持久化。可写键：localPort, maxHeapMb, autoRestartOnCrash, selectedJavaVendor, selectedJavaVersion, prootDistro, selectedPhpVersion, runtimeKind, jvmFlavor, autoBackupIntervalMin, autoBackupType, backupScopeItems, maxSnapshots, stopAutoBackup, webDavScheduleMode, webDavSyncIntervalMinutes, webDavDailyHour, webDavDailyMinute, webDavKeepCount, webDavWifiOnly, webAdminGuestStatusEnabled, standbyAutoWakeEnabled, downloadMirror, aptMirror, keepWifiLock, keepCpuWakelock, keepScreenOnWhileRunning, keepStatusOverlay, skipStartupProgress, advancedCustomCommandEnabled, advancedCustomCommand。",
             inputSchema = schema(
                 "key" to strProp("配置键名"),
                 "value" to strProp("新值（统一用字符串或对应标量传，布尔支持 true/false）"),

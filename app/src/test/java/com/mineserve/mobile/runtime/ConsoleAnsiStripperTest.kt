@@ -1,6 +1,7 @@
 package com.mineserve.mobile.runtime
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ConsoleAnsiStripperTest {
@@ -21,5 +22,18 @@ class ConsoleAnsiStripperTest {
     fun dropsStaleCrSegmentsWhenLineEndsWithCrAndStripsDel() {
         val raw = "progress 50%\rprogress 100%\r\u007F"
         assertEquals("progress 100%", ConsoleAnsiStripper.stripLine(raw))
+    }
+
+    @Test
+    fun plainLineHitsZeroAllocationFastPath() {
+        val plain = "[21:02:19] [Server thread/INFO]: Soak spam line 42\t中文"
+        assertSame(plain, ConsoleAnsiStripper.stripLine(plain))
+    }
+
+    @Test
+    fun stripsTrailingCrAndPureCrLinesWithoutRegex() {
+        assertEquals("[INFO] Done!", ConsoleAnsiStripper.stripLine("[INFO] Done!\r"))
+        assertEquals("", ConsoleAnsiStripper.stripLine("\r\r"))
+        assertEquals("clean", ConsoleAnsiStripper.stripLine("cl\u0007ean"))
     }
 }

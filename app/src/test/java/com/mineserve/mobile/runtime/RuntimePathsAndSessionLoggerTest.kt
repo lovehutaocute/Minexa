@@ -119,6 +119,50 @@ class RuntimePathsAndSessionLoggerTest {
     }
 
     @Test
+    fun `prepareMcLogFile rotates oversized console log and onConsoleLogRotated resets active session offset`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("rt-logger-rotate").toFile()
+        try {
+            val ctx = testContext(tempRoot)
+            val installer = BootstrapInstaller(ctx)
+            val paths = RuntimePaths(ctx, installer, FclJreInstaller(ctx))
+            val executor = CommandExecutor(installer) { paths.bundledLibDir }
+            val logger = RuntimeSessionLogger(paths, executor)
+
+            val serverDir = File(tempRoot, "server-rot").apply { mkdirs() }
+            val existingLog = File(serverDir, RuntimePaths.MC_CONSOLE_LOG_NAME).apply {
+                parentFile?.mkdirs()
+                java.io.RandomAccessFile(this, "rw").use { raf ->
+                    raf.setLength(RuntimeSessionLogger.CONSOLE_LOG_MAX_BYTES + 1024L)
+                }
+            }
+
+            val prepared = logger.prepareMcLogFile(serverDir)
+            assertEquals(existingLog, prepared)
+            assertEquals(0L, prepared.length())
+            assertEquals(0L, logger.lastMcLogStartOffset)
+            val backup = File(prepared.parentFile, prepared.name + ".1")
+            assertTrue(backup.isFile)
+            assertTrue(backup.length() > RuntimeSessionLogger.CONSOLE_LOG_MAX_BYTES)
+
+            // Simulate mid-run rotation after writing initial content
+            logger.emitLog("[startMc] before rotation")
+            val session = logger.currentLaunchSession()!!
+            val beforeBytes = prepared.length()
+            assertTrue(beforeBytes > 0L)
+            prepared.writeText("")
+            logger.onConsoleLogRotated(prepared)
+            assertEquals(0L, session.startOffset)
+            assertEquals(0L, logger.lastMcLogStartOffset)
+
+            logger.emitLog("[startMc] after rotation")
+            val slice = logger.readSessionLog(session)
+            assertTrue(slice.contains("[startMc] after rotation"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `jvm launch builder includes timezone and omits heaptagfix cleanly when native lib absent`() {
         val tempRoot = kotlin.io.path.createTempDirectory("rt-launch-builder").toFile()
         try {

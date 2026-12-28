@@ -256,6 +256,7 @@ internal class McProcessSupervisor(
             rows = mcTerminalRows,
             watchBdsQuitGuard = watchBdsQuitGuard,
             sessionLogLock = logger.sessionLogLock,
+            onLogRotated = { logger.onConsoleLogRotated(logFile) },
             trackProcess = ::trackMcProcess,
             clearIfCurrent = ::clearMcProcessIfCurrent,
             onRawBytes = { bytes, len ->

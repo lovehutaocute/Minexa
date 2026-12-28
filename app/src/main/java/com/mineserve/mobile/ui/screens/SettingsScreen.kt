@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,12 +55,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -119,6 +124,7 @@ import com.mineserve.mobile.ui.theme.Muted
 import com.mineserve.mobile.ui.theme.frostedGlass
 import com.mineserve.mobile.ui.theme.pressScale
 import com.mineserve.mobile.ui.theme.rememberTickHaptic
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 /** 意见反馈邮箱。底部图标与 mailto 共用一处，避免两处写死不同的地址。 */
@@ -138,10 +144,24 @@ private const val FEEDBACK_EMAIL = "167245484@qq.com"
 fun SettingsScreen(vm: McViewModel, onNavigate: (SubPage) -> Unit = {}) {
     val lastCheckResult by vm.lastUpdateCheckResult.collectAsState()
     var showLicenses by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
+    LaunchedEffect(Unit) {
+        vm.errorFlow.collectLatest { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(Unit) {
+        vm.messageFlow.collectLatest { snackbarHostState.showSnackbar(it) }
+    }
+
+    Scaffold(
+        containerColor = Color.Transparent,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0.dp)
+    ) { innerPadding ->
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .padding(innerPadding)
             .verticalScroll(rememberScrollState())
     ) {
         SettingsHeader()
@@ -210,6 +230,7 @@ fun SettingsScreen(vm: McViewModel, onNavigate: (SubPage) -> Unit = {}) {
         }
 
         SettingsFooter()
+    }
     }
     if (showLicenses) OpenSourceLicensesDialog(onDismiss = { showLicenses = false })
 }

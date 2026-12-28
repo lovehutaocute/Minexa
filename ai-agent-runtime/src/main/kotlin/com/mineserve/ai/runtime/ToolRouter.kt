@@ -80,7 +80,7 @@ internal object ToolRouter {
         ),
         AiToolDefinition(
             name = "ui_navigate",
-            description = "直接切换到本 App 内部的指定 Tab 或二级页面（如 dashboard/download/servers/files/terminal/settings/more/appearance/network/automation/worlds/ftp/diagnostics/crashes/keep_alive/mcp/players/properties/plugins/env_manager/ai_agent）。注意：这会真实切走用户当前的聊天界面！严禁仅为了「顺便看一下列表或状态」调用本工具（此类信息一律查后端工具）；仅当用户明确要求打开某页面或后端无对应工具时才使用，操作完如有必要应切回 ai_agent。",
+            description = "直接切换到本 App 内部的指定 Tab 或二级页面（如 dashboard/download/servers/files/terminal/settings/more/appearance/network/backup/automation/worlds/ftp/web_admin/diagnostics/crashes/keep_alive/mcp/players/properties/plugins/env_manager/ai_agent）。注意：这会真实切走用户当前的聊天界面！严禁仅为了「顺便看一下列表或状态」调用本工具（此类信息一律查后端工具）；仅当用户明确要求打开某页面或后端无对应工具时才使用，操作完如有必要应切回 ai_agent。",
             categoryId = "ui",
             inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"目标页面标识"},"arg":{"type":"string","description":"可选页面参数（如 env_manager 的子页索引 0/1/2）"}},"required":["target"]}"""
         ),
@@ -162,7 +162,7 @@ internal object ToolRouter {
             "bds" to "官方 BDS 专项",
             "runtime" to "Java/PHP/PRoot 运行环境与镜像源",
             "diagnostics" to "崩溃报告与网络诊断",
-            "network_automation" to "内网穿透、FTP 与自动化任务",
+            "network_automation" to "内网穿透、FTP、Web 面板与自动化任务",
             "config_jobs" to "应用配置与轮询等待"
         )
         return allTools.map { it.categoryId }.distinct().map { id -> id to (labels[id] ?: id) }
@@ -307,6 +307,7 @@ internal object ToolRouter {
         "install_mod" to "安装 Modrinth 模组",
         "toggle_mod" to "启停模组",
         "delete_mod" to "删除模组",
+        "update_addons" to "检查或更新模组/插件",
         "list_worlds" to "列出世界存档",
         "switch_world" to "切换当前世界",
         "create_world" to "新建世界存档",
@@ -317,6 +318,7 @@ internal object ToolRouter {
         "restore_snapshot" to "还原世界快照",
         "delete_snapshot" to "删除内部快照",
         "backup_server" to "创建外部备份",
+        "sync_webdav_backup" to "同步备份至 WebDAV 云端",
         "get_bds_status" to "查询 BDS 运行环境",
         "init_bds_environment" to "初始化 BDS 环境",
         "list_bds_addons" to "扫描 BDS 附加包",
@@ -352,6 +354,7 @@ internal object ToolRouter {
         "control_tunnel" to "启停内网穿透",
         "get_ftp_status" to "查询 FTP 状态",
         "control_ftp" to "启停 FTP 服务",
+        "control_web_admin" to "管理 Web 面板",
         "list_automation_tasks" to "列出自动化任务",
         "run_automation_task" to "立即执行自动化任务",
         "toggle_automation_task" to "启停自动化任务",

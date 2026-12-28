@@ -70,6 +70,13 @@ class AiCredentialVault(
         !readEntriesLocked()[keyId].isNullOrBlank()
     }
 
+    /** 读取库内全部已加密凭据明文（仅供日志脱敏器屏蔽内存中的密钥，绝不外泄或打印）。 */
+    fun getAllSecrets(): List<String> = synchronized(lock) {
+        readEntriesLocked().values.mapNotNull { enc ->
+            runCatching { decrypt(enc) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+    }
+
     fun deleteSecret(keyId: String) {
         synchronized(lock) {
             val map = readEntriesLocked().toMutableMap()

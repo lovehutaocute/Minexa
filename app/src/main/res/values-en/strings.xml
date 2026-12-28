@@ -958,6 +958,8 @@
     <string name="auto_type_stop">Stop server</string>
     <string name="auto_type_world_backup">World backup</string>
     <string name="auto_type_full_backup">Full backup</string>
+    <string name="auto_type_custom_backup">Custom backup</string>
+    <string name="auto_type_webdav_sync">WebDAV sync</string>
     <string name="auto_type_restart">Restart server</string>
     <string name="auto_type_broadcast">In-game broadcast</string>
     <string name="auto_type_command">Custom command</string>
@@ -1380,6 +1382,11 @@
     <string name="stun_stat_conn">Active connections %1$d</string>
     <string name="stun_stat_idle">Idle connections reclaimed %1$d (connected but sent nothing)</string>
     <string name="stun_stat_limit">Rejected at concurrency cap %1$d</string>
+    <string name="stun_nat_cone">Cone NAT (direct OK)</string>
+    <string name="stun_nat_symmetric">Symmetric NAT (restricted)</string>
+    <string name="stun_nat_symmetric_warn">Symmetric NAT (NAT4) detected: your network assigns a different public port per destination, so direct STUN connections usually fail. Prefer FRP or EasyTier mesh.</string>
+    <string name="stun_stat_upnp">UPnP mapped</string>
+    <string name="stun_stat_reuseport">Zero-drop keep-alive</string>
     <string name="stun_advanced">Advanced settings</string>
     <string name="stun_advanced_hide">Hide settings</string>
     <string name="net_log_empty">No tunnel log yet. Tap "Start tunnel" and runtime output will show up here</string>
@@ -2404,7 +2411,15 @@
     <string name="easytier_guide_step2_d">The network name and secret must match exactly — one wrong character and they cannot get in.</string>
     <string name="easytier_guide_step3_t">Connect to this address</string>
     <string name="easytier_guide_step3_d">Once the client shows connected, add a server in Minecraft using the address below.</string>
-    <string name="easytier_guide_qr_hint">Scan to see the network name, secret and connect address</string>
+    <string name="easytier_guide_qr_hint">Scan with EasyTier GUI to import and join automatically</string>
+    <string name="easytier_guide_qr_mode_toml">Config QR (TOML)</string>
+    <string name="easytier_guide_qr_mode_uri">Link QR (easytier://)</string>
+    <string name="easytier_guide_qr_hint_toml">Scan in EasyTier GUI (e.g. EasyTier-EUI) to import and join directly; for official easytier-gui, tap "Share .toml" to import or paste into "Edit as file".</string>
+    <string name="easytier_guide_qr_hint_uri">For EasyTier clients that support scanning or opening easytier:// scheme links.</string>
+    <string name="easytier_guide_copy_toml">Copy TOML</string>
+    <string name="easytier_guide_share_toml">Share .toml</string>
+    <string name="easytier_toml_copied">EasyTier TOML config copied — import or paste it in your client</string>
+    <string name="easytier_toml_share_failed">Failed to export config file; try copying the TOML instead</string>
     <string name="easytier_guide_qr_title">Scan to join</string>
     <string name="easytier_guide_steps_title">Three steps for players</string>
     <string name="easytier_guide_values_title">What to send your players</string>
@@ -2918,7 +2933,7 @@
     <string name="diag_status_running">Running</string>
     <string name="diag_crash_pill_none">No Crashes</string>
     <string name="diag_crash_pill_found">Logs Found</string>
-    <string name="auto_header_sub">Scheduled tasks, stop backup &amp; standby wake</string>
+    <string name="auto_header_sub">Scheduled tasks &amp; standby wake</string>
     <string name="auto_active_pill">%1$d active</string>
     <string name="auto_none_active_pill">0 active</string>
 
@@ -3007,6 +3022,8 @@
     <string name="auto_type_save_world_desc">Flush world data to disk</string>
     <string name="auto_type_world_backup_desc">Save and archive world folder</string>
     <string name="auto_type_full_backup_desc">Archive full server directory</string>
+    <string name="auto_type_custom_backup_desc">Archive items selected in backup scope</string>
+    <string name="auto_type_webdav_sync_desc">Upload latest backup to WebDAV cloud</string>
     <string name="auto_type_optimize_chunks_desc">Prune unused world chunks</string>
     <string name="auto_type_clean_logs_desc">Remove old log &amp; crash files</string>
     <string name="auto_type_broadcast_desc">Send in-game announcement</string>

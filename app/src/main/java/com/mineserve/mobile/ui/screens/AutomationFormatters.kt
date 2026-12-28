@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -144,7 +145,9 @@ internal fun taskTypeLabelRes(type: AutomationTaskType): Int = when (type) {
     AutomationTaskType.StartServer -> R.string.auto_type_start
     AutomationTaskType.StopServer -> R.string.auto_type_stop
     AutomationTaskType.WorldBackup -> R.string.auto_type_world_backup
+    AutomationTaskType.CustomBackup -> R.string.auto_type_custom_backup
     AutomationTaskType.FullBackup -> R.string.auto_type_full_backup
+    AutomationTaskType.WebDavSync -> R.string.auto_type_webdav_sync
     AutomationTaskType.RestartServer -> R.string.auto_type_restart
     AutomationTaskType.BroadcastMessage -> R.string.auto_type_broadcast
     AutomationTaskType.CustomCommand -> R.string.auto_type_command
@@ -160,7 +163,9 @@ internal fun taskTypeDescRes(type: AutomationTaskType): Int = when (type) {
     AutomationTaskType.StartServer -> R.string.auto_type_start_desc
     AutomationTaskType.StopServer -> R.string.auto_type_stop_desc
     AutomationTaskType.WorldBackup -> R.string.auto_type_world_backup_desc
+    AutomationTaskType.CustomBackup -> R.string.auto_type_custom_backup_desc
     AutomationTaskType.FullBackup -> R.string.auto_type_full_backup_desc
+    AutomationTaskType.WebDavSync -> R.string.auto_type_webdav_sync_desc
     AutomationTaskType.RestartServer -> R.string.auto_type_restart_desc
     AutomationTaskType.BroadcastMessage -> R.string.auto_type_broadcast_desc
     AutomationTaskType.CustomCommand -> R.string.auto_type_command_desc
@@ -175,7 +180,10 @@ internal fun taskTypeDescRes(type: AutomationTaskType): Int = when (type) {
 internal fun taskTypeIcon(type: AutomationTaskType): ImageVector = when (type) {
     AutomationTaskType.StartServer -> Icons.Outlined.PlayArrow
     AutomationTaskType.StopServer -> Icons.Outlined.PowerSettingsNew
-    AutomationTaskType.WorldBackup, AutomationTaskType.FullBackup -> Icons.Outlined.Archive
+    AutomationTaskType.WorldBackup,
+    AutomationTaskType.CustomBackup,
+    AutomationTaskType.FullBackup -> Icons.Outlined.Archive
+    AutomationTaskType.WebDavSync -> Icons.Outlined.CloudUpload
     AutomationTaskType.RestartServer -> Icons.Outlined.RestartAlt
     AutomationTaskType.BroadcastMessage -> Icons.Outlined.Campaign
     AutomationTaskType.CustomCommand -> Icons.Outlined.Terminal
@@ -191,7 +199,9 @@ internal fun taskTypeIcon(type: AutomationTaskType): ImageVector = when (type) {
 internal fun taskTypeAccent(type: AutomationTaskType): Color = when (type) {
     AutomationTaskType.StartServer,
     AutomationTaskType.WorldBackup,
+    AutomationTaskType.CustomBackup,
     AutomationTaskType.FullBackup,
+    AutomationTaskType.WebDavSync,
     AutomationTaskType.SaveWorld,
     AutomationTaskType.StartTunnel -> Mint
 
@@ -211,7 +221,9 @@ internal fun taskTypeAccent(type: AutomationTaskType): Color = when (type) {
 internal fun taskTypeAccentSoft(type: AutomationTaskType): Color = when (type) {
     AutomationTaskType.StartServer,
     AutomationTaskType.WorldBackup,
+    AutomationTaskType.CustomBackup,
     AutomationTaskType.FullBackup,
+    AutomationTaskType.WebDavSync,
     AutomationTaskType.SaveWorld,
     AutomationTaskType.StartTunnel -> MintSoft
 

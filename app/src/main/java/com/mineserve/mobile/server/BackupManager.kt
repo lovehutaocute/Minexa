@@ -1,11 +1,16 @@
 package com.mineserve.mobile.server
 
 import android.util.Log
+import com.mineserve.mobile.data.BackupScopeItem
 import com.mineserve.mobile.data.FileOps
 import com.mineserve.mobile.runtime.TermuxRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -13,7 +18,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * 备份管理器：列出 / 创建 / 恢复 / 删除世界快照。
@@ -24,9 +31,9 @@ import java.util.zip.ZipInputStream
  * 恢复流程：停止服务器 → 备份当前 world（重命名为 world.bak.<ts>）
  *           → 删除 world → 解压快照到 world 目录。
  */
-class BackupManager(private val termux: TermuxRuntime) {
+class BackupManager(private val termux: TermuxRuntime?) {
 
-    enum class BackupKind { World, Server }
+    enum class BackupKind { World, Server, Custom }
     enum class BackupOrigin(val label: String) { Manual("手动"), Automatic("自动") }
 
     data class ExternalBackupInfo(
@@ -34,7 +41,24 @@ class BackupManager(private val termux: TermuxRuntime) {
         val origin: BackupOrigin?,
         val dirName: String?,
         val coreTag: String?,
-        val createdTime: Long
+        val createdTime: Long,
+        val scopeItems: Set<BackupScopeItem> = when (kind) {
+            BackupKind.World -> setOf(BackupScopeItem.Worlds)
+            BackupKind.Server -> BackupScopeItem.entries.toSet()
+            BackupKind.Custom -> emptySet()
+        }
+    )
+
+    data class ScopePreviewItem(
+        val item: BackupScopeItem,
+        val matchedEntries: List<String>
+    ) {
+        val exists: Boolean get() = matchedEntries.isNotEmpty()
+    }
+
+    data class ScopePreview(
+        val items: Map<BackupScopeItem, ScopePreviewItem>,
+        val totalMatchedTopLevel: Int
     )
 
     /** 快照信息数据类 */
@@ -47,12 +71,12 @@ class BackupManager(private val termux: TermuxRuntime) {
         val createdText: String     // 友好显示（如 "2026-07-28 15:30"）
     )
 
-    private val snapshotDir: File get() = File(termux.installer.rootDir, "home/snapshots")
+    private val snapshotDir: File get() = File(requireNotNull(termux).installer.rootDir, "home/snapshots")
 
     private val TAG = "BackupManager"
 
     private fun worldDir(dirName: String): File =
-        File(termux.serverDirFor(dirName), "world")
+        File(requireNotNull(termux).serverDirFor(dirName), "world")
 
     /**
      * 需要备份 / 还原的世界目录列表。
@@ -64,11 +88,19 @@ class BackupManager(private val termux: TermuxRuntime) {
     private fun worldBackupTargets(dir: File): List<File> = when {
         BdsSupport.isBdsDir(dir) -> listOf(File(dir, BdsSupport.WORLDS_DIR))
         PowerNukkitXLayout.isPowerNukkitX(dir) -> PowerNukkitXLayout.worldDirectories(dir)
-        else -> listOf(File(dir, "world"), File(dir, "world_nether"), File(dir, "world_the_end"))
+        else -> {
+            val names = linkedSetOf("world", "world_nether", "world_the_end")
+            customJavaLevelName(dir)?.let { lvl ->
+                names += lvl
+                names += "${lvl}_nether"
+                names += "${lvl}_the_end"
+            }
+            names.map { File(dir, it) }
+        }
     }
 
     /** 与 [worldBackupTargets] 对应，只取目录名（还原时按同名前缀判断） */
-    private fun worldTargetNames(dir: File): List<String> =
+    internal fun worldTargetNames(dir: File): List<String> =
         worldBackupTargets(dir).map { it.name }
 
     /** 列出所有快照，按时间倒序（最新在前） */
@@ -114,7 +146,7 @@ class BackupManager(private val termux: TermuxRuntime) {
     // ── 外部备份（/storage/emulated/0/世界与服务器的备份/） ─────────────
 
     private fun serverDir(dirName: String): File =
-        termux.serverDirFor(dirName)
+        requireNotNull(termux).serverDirFor(dirName)
 
     private fun ts(): String = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
 
@@ -125,58 +157,299 @@ class BackupManager(private val termux: TermuxRuntime) {
         kind: BackupKind,
         dirName: String,
         coreTag: String? = null,
-        origin: BackupOrigin
+        origin: BackupOrigin,
+        scopeItems: Set<BackupScopeItem> = emptySet()
     ): String {
-        val prefix = if (kind == BackupKind.World) "world" else "server"
+        val prefix = when (kind) {
+            BackupKind.World -> "world"
+            BackupKind.Server -> "server"
+            BackupKind.Custom -> "custom"
+        }
         val fields = mutableListOf(prefix, safeSegment(dirName), ts())
-        if (kind == BackupKind.Server) fields += safeSegment(coreTag ?: "Unknown")
+        if (kind == BackupKind.Server || kind == BackupKind.Custom) {
+            fields += safeSegment(coreTag ?: "Unknown")
+        }
+        if (kind == BackupKind.Custom) {
+            fields += BackupScopeItem.toCodes(scopeItems).ifBlank { "W" }
+        }
         fields += origin.label
         return fields.joinToString("_") + ".zip"
     }
 
-    /** 打包目录列表到 zip（保留顶层目录名） */
-    private fun zipDirs(dirs: List<File>, out: File): Boolean = try {
-        java.util.zip.ZipOutputStream(FileOutputStream(out)).use { zos ->
-            dirs.forEach { dir ->
-                if (dir.isDirectory) {
+    /** 判断顶层条目是否为需排除的日志、锁文件或临时备份目录。 */
+    private fun isExcludedTopLevel(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower == "logs" ||
+            lower == "crash-reports" ||
+            lower == "server.lock" ||
+            lower == "session.lock" ||
+            lower == ".addon-backups" ||
+            lower == ".restore-trash" ||
+            lower == MANIFEST_ENTRY ||
+            ".bak." in lower
+    }
+
+    /** 判断相对路径（任意层级）是否为不应打包的日志/锁文件/临时文件。 */
+    private fun isExcludedRelativePath(relStr: String): Boolean {
+        val norm = relStr.replace('\\', '/')
+        return norm == "logs" || norm.startsWith("logs/") ||
+            norm == "crash-reports" || norm.startsWith("crash-reports/") ||
+            norm == ".addon-backups" || norm.startsWith(".addon-backups/") ||
+            norm == "server.lock" || norm == "session.lock" ||
+            norm.endsWith("/server.lock") || norm.endsWith("/session.lock") ||
+            norm == MANIFEST_ENTRY
+    }
+
+    /** 读取 server.properties 中的自定义 level-name（若存在）。 */
+    private fun customJavaLevelName(dir: File): String? {
+        val props = File(dir, "server.properties")
+        if (!props.isFile) return null
+        return runCatching {
+            props.useLines { lines ->
+                lines.map { it.trim() }
+                    .firstOrNull { !it.startsWith("#") && it.startsWith("level-name=") }
+                    ?.substringAfter('=')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && '/' !in it && '\\' !in it && ".." !in it }
+            }
+        }.getOrNull()
+    }
+
+    /** 将服务器目录下的顶层条目按 [BackupScopeItem] 精确归类，供预览与自定义打包共用。 */
+    internal fun classifyTopLevelEntries(dir: File): Map<BackupScopeItem, List<File>> {
+        val buckets = BackupScopeItem.entries.associateWith { mutableListOf<File>() }
+        if (!dir.isDirectory) return buckets
+        val children = dir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) } ?: return buckets
+
+        val worldNames = buildSet {
+            worldTargetNames(dir).forEach { add(it.lowercase(Locale.US)) }
+            customJavaLevelName(dir)?.let { lvl ->
+                val l = lvl.lowercase(Locale.US)
+                add(l)
+                add("${l}_nether")
+                add("${l}_the_end")
+            }
+        }
+
+        for (child in children) {
+            val name = child.name
+            if (isExcludedTopLevel(name)) continue
+            val lower = name.lowercase(Locale.US)
+            val bucket = when {
+                child.isDirectory && lower in worldNames -> BackupScopeItem.Worlds
+                (child.isDirectory && lower == "config") || (child.isFile && lower in CONFIG_ROOT_FILES) ->
+                    BackupScopeItem.Configs
+                child.isDirectory && lower in ADDON_ROOT_DIRS ->
+                    BackupScopeItem.Addons
+                (child.isDirectory && lower in CORE_ROOT_DIRS) ||
+                    (child.isFile && (lower in CORE_ROOT_FILES || lower.endsWith(".jar") || lower.endsWith(".phar") || lower.startsWith("bedrock_server"))) ->
+                    BackupScopeItem.Core
+                else -> BackupScopeItem.OtherFiles
+            }
+            buckets.getValue(bucket).add(child)
+        }
+        return buckets
+    }
+
+    /** 扫描当前核心目录，返回每个备份范围项实际匹配到的顶层文件/目录，便于备份前确认。 */
+    fun inspectScopeEntries(dirName: String): ScopePreview =
+        inspectScopeEntriesInDir(serverDir(dirName))
+
+    internal fun inspectScopeEntriesInDir(dir: File): ScopePreview {
+        val classified = classifyTopLevelEntries(dir)
+        val previewItems = BackupScopeItem.entries.associateWith { item ->
+            val names = classified[item].orEmpty().map { f ->
+                if (f.isDirectory) "${f.name}/" else f.name
+            }
+            ScopePreviewItem(item = item, matchedEntries = names)
+        }
+        val total = classified.values.sumOf { it.size }
+        return ScopePreview(items = previewItems, totalMatchedTopLevel = total)
+    }
+
+    /** 将选定的顶层文件/目录集合打包为 zip，并写入 `.minexa-backup-manifest.json`。 */
+    internal fun zipSelectedScopeInDir(
+        dir: File,
+        scopes: Set<BackupScopeItem>,
+        out: File
+    ): Boolean {
+        if (!dir.isDirectory || scopes.isEmpty()) return false
+        val classified = classifyTopLevelEntries(dir)
+        val selectedTopLevel = scopes.flatMap { classified[it].orEmpty() }.distinctBy { it.name }
+        if (selectedTopLevel.isEmpty()) return false
+        val tmpOut = File(out.parentFile, ".${out.name}.tmp")
+        return try {
+            out.parentFile?.mkdirs()
+            if (tmpOut.exists()) tmpOut.delete()
+            ZipOutputStream(FileOutputStream(tmpOut)).use { zos ->
+                // 写入清单，便于识别与审计局部备份包含的精确顶层条目
+                val manifest = buildJsonObject {
+                    put("version", 1)
+                    put("scopes", buildJsonArray {
+                        BackupScopeItem.entries.filter { it in scopes }.forEach { add(JsonPrimitive(it.name)) }
+                    })
+                    put("entries", buildJsonArray {
+                        selectedTopLevel.forEach { add(JsonPrimitive(it.name)) }
+                    })
+                }.toString()
+                zos.putNextEntry(ZipEntry(MANIFEST_ENTRY))
+                zos.write(manifest.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                selectedTopLevel.forEach { top ->
+                    if (top.isDirectory) {
+                        top.walkTopDown().forEach { f ->
+                            val relStr = f.relativeTo(dir).path.replace(File.separatorChar, '/')
+                            if (relStr.isEmpty() || isExcludedRelativePath(relStr)) return@forEach
+                            if (f.isDirectory) {
+                                zos.putNextEntry(ZipEntry("$relStr/"))
+                                zos.closeEntry()
+                            } else {
+                                zos.putNextEntry(ZipEntry(relStr))
+                                FileInputStream(f).use { it.copyTo(zos) }
+                                zos.closeEntry()
+                            }
+                        }
+                    } else if (top.isFile) {
+                        val relStr = top.name
+                        if (!isExcludedRelativePath(relStr)) {
+                            zos.putNextEntry(ZipEntry(relStr))
+                            FileInputStream(top).use { it.copyTo(zos) }
+                            zos.closeEntry()
+                        }
+                    }
+                }
+            }
+            finalizeAtomicZip(tmpOut, out)
+        } catch (e: Exception) {
+            Log.w(TAG, "zipSelectedScopeInDir 失败: ${e.message}")
+            tmpOut.delete()
+            false
+        }
+    }
+
+    /**
+     * 按自定义范围备份至外部备份目录：
+     * - 仅勾选 [BackupScopeItem.Worlds] → 沿用 `world_...zip` 兼容格式；
+     * - 全选 5 项 → 沿用 `server_...zip` 兼容格式；
+     * - 其余组合 → `custom_{dir}_{ts}_{core}_{scopeCodes}_{手动|自动}.zip`。
+     */
+    fun backupCustomToExternal(
+        dirName: String,
+        scopes: Set<BackupScopeItem>,
+        coreTag: String? = null,
+        origin: BackupOrigin = BackupOrigin.Manual,
+        maxAutomaticBackups: Int = 0
+    ): String? {
+        if (scopes.isEmpty()) return null
+        if (scopes == setOf(BackupScopeItem.Worlds)) {
+            return backupWorldToExternal(dirName, origin, maxAutomaticBackups)
+        }
+        if (scopes.containsAll(BackupScopeItem.entries)) {
+            return backupServerToExternal(dirName, coreTag, origin, maxAutomaticBackups)
+        }
+        if (!ExternalBackupStore.ensure()) return null
+        val dir = serverDir(dirName)
+        if (!dir.isDirectory) return null
+        val out = File(
+            ExternalBackupStore.rootDir,
+            backupName(BackupKind.Custom, dirName, coreTag, origin, scopes)
+        )
+        return if (zipSelectedScopeInDir(dir, scopes, out)) {
+            cleanupAutomaticBackups(dirName, BackupKind.Custom, maxAutomaticBackups, origin)
+            out.absolutePath
+        } else {
+            null
+        }
+    }
+
+    /** 将临时打包产物原子重命名为最终 zip，避免中途异常留下半截坏包。 */
+    private fun finalizeAtomicZip(tmpOut: File, out: File): Boolean {
+        if (!tmpOut.isFile || tmpOut.length() <= 0L) {
+            tmpOut.delete()
+            return false
+        }
+        if (out.exists()) out.delete()
+        if (tmpOut.renameTo(out)) {
+            return out.isFile && out.length() > 0L
+        }
+        return try {
+            tmpOut.copyTo(out, overwrite = true)
+            tmpOut.delete()
+            out.isFile && out.length() > 0L
+        } catch (_: Exception) {
+            tmpOut.delete()
+            out.delete()
+            false
+        }
+    }
+
+    /** 打包目录列表到 zip（保留顶层目录名，排除 session.lock / server.lock，跳过空相对路径避免双斜杠） */
+    private fun zipDirs(dirs: List<File>, out: File): Boolean {
+        val tmpOut = File(out.parentFile, ".${out.name}.tmp")
+        return try {
+            out.parentFile?.mkdirs()
+            if (tmpOut.exists()) tmpOut.delete()
+            ZipOutputStream(FileOutputStream(tmpOut)).use { zos ->
+                dirs.forEach { dir ->
+                    if (!dir.isDirectory) return@forEach
                     dir.walkTopDown().forEach { f ->
-                        val rel = f.relativeTo(dir)
+                        val relStr = f.relativeTo(dir).path.replace(File.separatorChar, '/')
+                        val entryPath = if (relStr.isEmpty()) dir.name else "${dir.name}/$relStr"
+                        if (isExcludedRelativePath(entryPath)) return@forEach
                         if (f.isDirectory) {
-                            zos.putNextEntry(java.util.zip.ZipEntry(dir.name + "/" + rel.path + "/"))
+                            zos.putNextEntry(ZipEntry("$entryPath/"))
                             zos.closeEntry()
                         } else {
-                            zos.putNextEntry(java.util.zip.ZipEntry(dir.name + "/" + rel.path))
+                            zos.putNextEntry(ZipEntry(entryPath))
                             FileInputStream(f).use { it.copyTo(zos) }
                             zos.closeEntry()
                         }
                     }
                 }
             }
+            finalizeAtomicZip(tmpOut, out)
+        } catch (e: Exception) {
+            Log.w(TAG, "zipDirs 失败: ${e.message}")
+            tmpOut.delete()
+            false
         }
-        out.exists() && out.length() > 0
-    } catch (e: Exception) { out.delete(); false }
+    }
 
-    /** 打包整个目录到 zip（排除 logs/ 与 session.lock） */
-    private fun zipDirFiltered(dir: File, out: File): Boolean = try {
-        java.util.zip.ZipOutputStream(FileOutputStream(out)).use { zos ->
-            dir.walkTopDown().forEach { f ->
-                val rel = f.relativeTo(dir)
-                val relStr = rel.path.replace('\\', '/')
-                if (relStr == "logs" || relStr.startsWith("logs/") ||
-                    relStr == "server.lock" || relStr == "session.lock" ||
-                    relStr.endsWith("/server.lock") || relStr.endsWith("/session.lock")) return@forEach
-                if (f.isDirectory) {
-                    zos.putNextEntry(java.util.zip.ZipEntry(relStr + "/"))
-                    zos.closeEntry()
-                } else {
-                    zos.putNextEntry(java.util.zip.ZipEntry(relStr))
-                    FileInputStream(f).use { it.copyTo(zos) }
-                    zos.closeEntry()
+    /** 打包整个目录到 zip（统一排除 logs/、crash-reports/、.addon-backups/、.bak.*、锁文件与根空条目） */
+    private fun zipDirFiltered(dir: File, out: File): Boolean {
+        val tmpOut = File(out.parentFile, ".${out.name}.tmp")
+        return try {
+            out.parentFile?.mkdirs()
+            if (tmpOut.exists()) tmpOut.delete()
+            ZipOutputStream(FileOutputStream(tmpOut)).use { zos ->
+                dir.walkTopDown().onEnter { sub ->
+                    if (sub == dir) return@onEnter true
+                    val relDir = sub.relativeTo(dir).path.replace(File.separatorChar, '/')
+                    val topSeg = relDir.substringBefore('/')
+                    !isExcludedTopLevel(topSeg) && !isExcludedRelativePath(relDir)
+                }.forEach { f ->
+                    val relStr = f.relativeTo(dir).path.replace(File.separatorChar, '/')
+                    if (relStr.isEmpty()) return@forEach
+                    val topSeg = relStr.substringBefore('/')
+                    if (isExcludedTopLevel(topSeg) || isExcludedRelativePath(relStr)) return@forEach
+                    if (f.isDirectory) {
+                        zos.putNextEntry(ZipEntry("$relStr/"))
+                        zos.closeEntry()
+                    } else {
+                        zos.putNextEntry(ZipEntry(relStr))
+                        FileInputStream(f).use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
                 }
             }
+            finalizeAtomicZip(tmpOut, out)
+        } catch (e: Exception) {
+            Log.w(TAG, "zipDirFiltered 失败: ${e.message}")
+            tmpOut.delete()
+            false
         }
-        out.exists() && out.length() > 0
-    } catch (e: Exception) { out.delete(); false }
+    }
 
     /** 外部备份整个世界（Java: world + world_nether + world_the_end；BDS: worlds/）。 */
     fun backupWorldToExternal(
@@ -249,7 +522,7 @@ class BackupManager(private val termux: TermuxRuntime) {
         val out = if (ExternalBackupStore.ensure()) {
             File(ExternalBackupStore.rootDir, name)
         } else {
-            File(termux.installer.rootDir, "bds-backup").apply { mkdirs() }.let { File(it, name) }
+            File(requireNotNull(termux).installer.rootDir, "bds-backup").apply { mkdirs() }.let { File(it, name) }
         }
         return if (zipBdsUserData(dir, out)) out.absolutePath else null
     }
@@ -298,11 +571,12 @@ class BackupManager(private val termux: TermuxRuntime) {
 
     /** 停止当前运行中的服务器（若在运行） */
     private suspend fun stopServerIfRunning() {
-        if (termux.isMcRunning()) {
-            termux.sendCommand("stop")
+        val rt = termux ?: return
+        if (rt.isMcRunning()) {
+            rt.sendCommand("stop")
             var waited = 0
-            while (termux.isMcRunning() && waited < 10_000) { delay(500); waited += 500 }
-            if (termux.isMcRunning()) termux.stopMc()
+            while (rt.isMcRunning() && waited < 10_000) { delay(500); waited += 500 }
+            if (rt.isMcRunning()) rt.stopMc()
         }
     }
 
@@ -326,16 +600,18 @@ class BackupManager(private val termux: TermuxRuntime) {
             val backedUp = mutableListOf<Pair<File, File>>()
             for (dim in dims) {
                 val d = File(serverDir, dim)
-                if (!d.exists()) continue
+                if (!FileOps.existsNoFollow(d)) continue
                 val bak = File(serverDir, "$dim.bak.${ts()}")
                 if (d.renameTo(bak)) {
                     backedUp += d to bak
-                } else if (d.copyRecursively(bak, overwrite = true)) {
-                    if (!d.deleteRecursively()) {
+                } else if (runCatching { d.copyRecursively(bak, overwrite = true) }.getOrDefault(false)) {
+                    if (!FileOps.deleteRecursively(d)) {
                         Log.w(TAG, "restoreWorldFromExternal: $dim 已复制备份但原目录删除失败，继续还原")
                     }
+                    backedUp += d to bak
                 } else {
                     Log.e(TAG, "restoreWorldFromExternal: 无法备份 $dim，已中止还原（原世界保持不变）")
+                    backedUp.forEach { (original, oldBak) -> restoreBackupEntry(original, oldBak) }
                     return@withContext false
                 }
             }
@@ -347,10 +623,12 @@ class BackupManager(private val termux: TermuxRuntime) {
             if (extract.isFailure || !hasWorld) {
                 // 解压失败、或解出来的根本不是世界：回滚到备份，不留空壳服务端目录。
                 Log.e(TAG, "restoreWorldFromExternal: 解压失败或内容不是世界，正在回滚", extract.exceptionOrNull())
-                dims.forEach { File(serverDir, it).deleteRecursively() }
-                backedUp.forEach { (original, bak) -> bak.renameTo(original) }
+                dims.forEach { FileOps.deleteRecursively(File(serverDir, it)) }
+                backedUp.forEach { (original, bak) -> restoreBackupEntry(original, bak) }
                 return@withContext false
             }
+            // 解压成功并确认世界完整后清理临时 .bak.<ts>，避免目录持续膨胀
+            backedUp.forEach { (_, bak) -> runCatching { FileOps.deleteRecursively(bak) } }
             true
         } catch (e: Exception) {
             Log.e(TAG, "restoreWorldFromExternal: ${e.message}", e)
@@ -388,7 +666,7 @@ class BackupManager(private val termux: TermuxRuntime) {
 
             // ② 解压到独立暂存目录。放在 rootDir/tmp 下而不是 servers/ 旁边——
             //    servers/ 的子目录会被当作服务器实例全量列出来（McViewModel 按 isDirectory 枚举）。
-            val stageDir = File(termux.installer.rootDir, "tmp/restore-${System.currentTimeMillis()}")
+            val stageDir = File(requireNotNull(termux).installer.rootDir, "tmp/restore-${System.currentTimeMillis()}")
             staging = stageDir
             stageDir.mkdirs()
             try {
@@ -408,7 +686,7 @@ class BackupManager(private val termux: TermuxRuntime) {
             // 又不会被「按子目录枚举服务器」扫成一台假服务器。
             var rollback: File? = null
             if (target.exists()) {
-                val trashDir = File(termux.serversDir.parentFile, ".restore-trash")
+                val trashDir = File(requireNotNull(termux).serversDir.parentFile, ".restore-trash")
                     .apply { mkdirs() }
                 val old = File(trashDir, "${target.name}-${System.currentTimeMillis()}")
                 if (!target.renameTo(old)) {
@@ -439,9 +717,102 @@ class BackupManager(private val termux: TermuxRuntime) {
         }
     }
 
+    /**
+     * 局部安全合并还原（用于自定义范围备份 `custom_...zip`）。
+     *
+     * 只备份并覆盖 zip 中实际包含的顶层文件/目录，**绝不触碰未包含在本次备份范围中的文件或目录**
+     * （例如只备份了配置+模组，还原时不会误删现有的 world/ 或 server.jar）；解压异常时自动回滚。
+     */
+    suspend fun restoreCustomFromExternal(file: File, dirName: String): Boolean = withContext(Dispatchers.IO) {
+        if (!file.exists() || !validateZipFile(file)) {
+            Log.w(TAG, "restoreCustomFromExternal: ${file.name} 校验未通过，已拒绝还原")
+            return@withContext false
+        }
+        stopServerIfRunning()
+        restoreCustomFromZip(file, serverDir(dirName))
+    }
+
+    internal fun restoreCustomFromZip(file: File, serverDir: File): Boolean {
+        if (!file.exists() || !validateZipFile(file)) return false
+        serverDir.mkdirs()
+        val topLevelTargets = runCatching {
+            ZipFile(file).use { zip ->
+                val names = linkedSetOf<String>()
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val raw = entries.nextElement().name.removePrefix("./").trimStart('/')
+                    if (raw.isEmpty() || raw == MANIFEST_ENTRY) continue
+                    val seg = raw.substringBefore('/')
+                    if (seg.isNotBlank() && seg != "." && seg != "..") {
+                        names += seg
+                    }
+                }
+                names.toList()
+            }
+        }.getOrElse { return false }
+
+        if (topLevelTargets.isEmpty()) return false
+
+        val stamp = ts()
+        val backedUp = mutableListOf<Pair<File, File>>()
+        for (name in topLevelTargets) {
+            val target = File(serverDir, name)
+            if (!FileOps.existsNoFollow(target)) continue
+            val bak = File(serverDir, "$name.bak.$stamp")
+            val moved = target.renameTo(bak) ||
+                (runCatching { target.copyRecursively(bak, overwrite = true) }.getOrDefault(false) &&
+                    FileOps.deleteRecursively(target))
+            if (moved) {
+                backedUp += target to bak
+            } else {
+                Log.e(TAG, "restoreCustomFromZip: 无法备份 $name，正在回滚")
+                backedUp.forEach { (orig, oldBak) -> restoreBackupEntry(orig, oldBak) }
+                return false
+            }
+        }
+
+        val extracted = runCatching {
+            extractZipToDir(file, serverDir, skipEntries = setOf(MANIFEST_ENTRY))
+        }
+        if (extracted.isFailure) {
+            Log.e(TAG, "restoreCustomFromZip: 解压失败，正在回滚", extracted.exceptionOrNull())
+            topLevelTargets.forEach { FileOps.deleteRecursively(File(serverDir, it)) }
+            backedUp.forEach { (orig, oldBak) -> restoreBackupEntry(orig, oldBak) }
+            return false
+        }
+        // 解压成功后清理临时 .bak.<ts>，避免反复局部还原导致服务器目录持续膨胀
+        backedUp.forEach { (_, bak) -> runCatching { FileOps.deleteRecursively(bak) } }
+        return true
+    }
+
+    private fun restoreBackupEntry(orig: File, oldBak: File) {
+        if (!FileOps.existsNoFollow(oldBak)) return
+        if (!oldBak.renameTo(orig)) {
+            runCatching {
+                if (oldBak.copyRecursively(orig, overwrite = true)) {
+                    FileOps.deleteRecursively(oldBak)
+                }
+            }
+        }
+    }
+
     /** 解析新旧外部备份命名；无法识别的导入 ZIP 延续旧行为，按服务器备份处理。 */
     fun parseExternalBackup(name: String, modifiedTime: Long = 0L): ExternalBackupInfo {
         val base = name.removeSuffix(".zip")
+        val customMatch = NEW_CUSTOM_BACKUP.matchEntire(base)
+        if (customMatch != null) {
+            val timestamp = parseTime(customMatch.groupValues[2], NEW_TIME) ?: modifiedTime
+            val scopes = BackupScopeItem.fromCodes(customMatch.groupValues[4])
+            return ExternalBackupInfo(
+                kind = BackupKind.Custom,
+                dirName = customMatch.groupValues[1],
+                coreTag = customMatch.groupValues[3].ifBlank { null },
+                origin = if (customMatch.groupValues[5] == BackupOrigin.Automatic.label) BackupOrigin.Automatic else BackupOrigin.Manual,
+                createdTime = timestamp,
+                scopeItems = scopes
+            )
+        }
+
         val newMatch = NEW_BACKUP.matchEntire(base)
         if (newMatch != null) {
             val kind = if (newMatch.groupValues[1] == "world") BackupKind.World else BackupKind.Server
@@ -565,26 +936,14 @@ class BackupManager(private val termux: TermuxRuntime) {
         try {
             val snapshotFile = File(snapshotDir, snapshotName)
             if (!snapshotFile.exists() || !snapshotFile.isFile) return@withContext false
-            // 还原前先校验整包可读性：失败必须在这里就返回，因为下一步就是把当前世界删掉。
-            // 否则后面的 deleteRecursively 已经把当前世界清了，失败就变成永久数据丢失。
-            if (!isValidZip(snapshotFile)) {
-                Log.e(TAG, "restoreSnapshot: 快照不是完整 zip，已中止还原: $snapshotName")
+            // 还原前先整包 CRC 校验：失败必须在这里就返回，因为下一步就是挪走当前世界。
+            if (!validateZipFile(snapshotFile)) {
+                Log.e(TAG, "restoreSnapshot: 快照 CRC 校验未通过，已中止还原: $snapshotName")
                 return@withContext false
             }
 
             // 1. 停止服务器（如果在运行）
-            if (termux.isMcRunning()) {
-                termux.sendCommand("stop")
-                var waited = 0
-                while (termux.isMcRunning() && waited < 10_000) {
-                    delay(500)
-                    waited += 500
-                }
-                // 超时仍未退出，强制停止
-                if (termux.isMcRunning()) {
-                    termux.stopMc()
-                }
-            }
+            stopServerIfRunning()
 
             val serverDir = serverDir(dirName)
             val dims = worldTargetNames(serverDir)
@@ -669,13 +1028,21 @@ class BackupManager(private val termux: TermuxRuntime) {
      * 校验每个条目的 canonical 路径必须以 destDir 的 canonical 路径为前缀，
      * 防止恶意 zip 通过 ../ 逃逸出目标目录。
      */
-    private fun extractZipToDir(zipFile: File, destDir: File) {
+    private fun extractZipToDir(
+        zipFile: File,
+        destDir: File,
+        skipEntries: Set<String> = emptySet()
+    ) {
         destDir.mkdirs()
         FileInputStream(zipFile).buffered().use { fis ->
             ZipInputStream(fis).use { zis ->
                 var entry: ZipEntry? = zis.nextEntry
                 while (entry != null) {
                     val entryName = entry.name.removePrefix("./")
+                    if (entryName in skipEntries) {
+                        entry = zis.nextEntry
+                        continue
+                    }
                     val outFile = File(destDir, entryName)
 
                     // zip-slip / path traversal 防护
@@ -708,11 +1075,78 @@ class BackupManager(private val termux: TermuxRuntime) {
 
     private companion object {
         const val TAG = "BackupManager"
+        const val MANIFEST_ENTRY = ".minexa-backup-manifest.json"
         const val NEW_TIME = "yyyy-MM-dd_HH-mm-ss"
         const val LEGACY_TIME = "yyyyMMdd_HHmmss"
+        val NEW_CUSTOM_BACKUP = Regex("^custom_(.+)_(\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2})_(.*)_([WCAKO]+)_(手动|自动)$")
         val NEW_BACKUP = Regex("^(world|server)_(.+)_(\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2})(?:_(.*))?_(手动|自动)$")
         val LEGACY_WORLD = Regex("^world_(?:(.+)_)?(\\d{8}_\\d{6})$")
         val LEGACY_SERVER = Regex("^server_(.+)_(\\d{8}_\\d{6})(?:__(.*))?$")
+
+        val CONFIG_ROOT_FILES = setOf(
+            "server.properties",
+            "whitelist.json",
+            "allowlist.json",
+            "ops.json",
+            "permissions.json",
+            "banned-ips.json",
+            "banned-players.json",
+            "usercache.json",
+            "bukkit.yml",
+            "spigot.yml",
+            "paper.yml",
+            "paper-global.yml",
+            "paper-world-defaults.yml",
+            "purpur.yml",
+            "pufferfish.yml",
+            "leaves.yml",
+            "leaf.yml",
+            "pnx.yml",
+            "nukkit.yml",
+            "pocketmine.yml",
+            "velocity.toml",
+            "forwarding.secret",
+            "valid_known_packs.json",
+            "eula.txt",
+            "commands.yml",
+            "help.yml",
+            "permissions.yml",
+            "wepif.yml",
+            "settings.yml"
+        )
+
+        val ADDON_ROOT_DIRS = setOf(
+            "mods",
+            "plugins",
+            "behavior_packs",
+            "resource_packs",
+            "datapacks",
+            "plugin_data",
+            "virions",
+            "shaderpacks"
+        )
+
+        val CORE_ROOT_DIRS = setOf(
+            "libraries",
+            "versions",
+            "cache",
+            "bundler",
+            ".fabric",
+            ".mixin.out",
+            "bin",
+            "definitions"
+        )
+
+        val CORE_ROOT_FILES = setOf(
+            "server.jar",
+            "bedrock_server",
+            "pocketmine-mp.phar",
+            "user_jvm_args.txt",
+            "run.sh",
+            "run.bat",
+            "start.sh",
+            "start.bat"
+        )
     }
 
     /** 格式化文件大小为 KB/MB/GB 友好文本 */

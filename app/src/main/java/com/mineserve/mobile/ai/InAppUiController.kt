@@ -639,6 +639,7 @@ class InAppUiController {
             "crashes", "crash", "crash_reports", "崩溃" -> RouteTarget.Sub(SubPage.CrashReports)
             "keep_alive", "keepalive", "保活" -> RouteTarget.Sub(SubPage.KeepAlive)
             "mcp", "mcp_server" -> RouteTarget.Sub(SubPage.Mcp)
+            "webadmin", "web_admin", "web面板", "管理面板" -> RouteTarget.Sub(SubPage.WebAdmin)
             "ftp", "ftp_server" -> RouteTarget.Sub(SubPage.Ftp)
             "automation", "automations", "自动化" -> RouteTarget.Sub(SubPage.Automation)
             "appearance", "外观" -> RouteTarget.Sub(SubPage.Appearance)
@@ -668,6 +669,7 @@ class InAppUiController {
             if (trimmed.isEmpty()) return false
             return trimmed.startsWith("一级 Tab: Settings") ||
                 trimmed.startsWith("二级页: Mcp") ||
+                trimmed.startsWith("二级页: WebAdmin") ||
                 trimmed.startsWith("二级页: Ftp") ||
                 trimmed.startsWith("二级页: AiAgent")
         }

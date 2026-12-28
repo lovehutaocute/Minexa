@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -35,6 +36,10 @@ class McpHttpServer(
      * 16 个工作线程各占 64MB 就足以把 Android 的进程堆打穿 —— 攻击者不需要令牌。
      */
     private val preflight: Preflight? = null,
+    /** 带对端 IP 的预检钩子（供 Web 管理面板在读 body 前执行 privateAddress 与 Cookie 鉴权） */
+    private val remotePreflight: RemotePreflight? = null,
+    /** 请求体字节上限（Web 管理面板可收紧为 64KB） */
+    private val maxBodyBytes: Int = MAX_BODY_BYTES,
     private val handler: Handler
 ) {
     fun interface Handler {
@@ -48,6 +53,13 @@ class McpHttpServer(
         fun check(method: String, target: String, headers: Map<String, String>): Response?
     }
 
+    fun interface RemotePreflight {
+        /**
+         * @return null 表示放行、继续读 body；非 null 则作为最终响应（body 不再读取）
+         */
+        fun check(method: String, target: String, headers: Map<String, String>, remoteAddress: InetAddress?): Response?
+    }
+
     class Request(
         val method: String,
         /** 原始 target，含查询串 */
@@ -55,7 +67,9 @@ class McpHttpServer(
         /** 头部名统一小写 */
         val headers: Map<String, String>,
         val body: ByteArray,
-        val httpVersion: String
+        val httpVersion: String,
+        /** 对端 socket 地址（供访问控制判断私网/回环） */
+        val remoteAddress: InetAddress? = null
     )
 
     class Response(
@@ -71,6 +85,11 @@ class McpHttpServer(
                 body.toByteArray(Charsets.UTF_8), extraHeaders
             )
 
+            fun html(status: Int, body: String, extraHeaders: List<Pair<String, String>> = emptyList()) = Response(
+                status, reasonFor(status), "text/html; charset=utf-8",
+                body.toByteArray(Charsets.UTF_8), extraHeaders
+            )
+
             fun reasonFor(status: Int): String = when (status) {
                 200 -> "OK"
                 202 -> "Accepted"
@@ -81,7 +100,9 @@ class McpHttpServer(
                 404 -> "Not Found"
                 405 -> "Method Not Allowed"
                 408 -> "Request Timeout"
+                409 -> "Conflict"
                 413 -> "Payload Too Large"
+                429 -> "Too Many Requests"
                 500 -> "Internal Server Error"
                 else -> "Unknown"
             }
@@ -226,7 +247,7 @@ class McpHttpServer(
                 // 每个请求一个绝对截止时间：soTimeout 只管单次 read，慢速滴字节挡不住
                 threadDeadline.set(System.currentTimeMillis() + REQUEST_DEADLINE_MS)
                 val request = try {
-                    readRequest(input, output)
+                    readRequest(input, output, socket.inetAddress)
                 } catch (e: MalformedRequestException) {
                     writeResponse(output, Response.json(400, "{\"error\":\"bad request\"}"), false)
                     break
@@ -273,7 +294,7 @@ class McpHttpServer(
     }
 
     /** 返回 null 表示连接已结束（EOF） */
-    private fun readRequest(input: InputStream, output: OutputStream): Request? {
+    private fun readRequest(input: InputStream, output: OutputStream, remoteAddress: InetAddress?): Request? {
         // 容忍请求前的空行（RFC 7230 §3.5）
         var requestLine: String? = null
         repeat(4) {
@@ -298,7 +319,11 @@ class McpHttpServer(
         }
         // 鉴权 / 路径 / OPTIONS 预检必须在读 body **之前**完成：
         // 否则一个未授权、只发了 Content-Length 头的请求就能让 readFully 先分配几十 MB。
-        preflight?.check(parts[0].uppercase(), parts[1], headers)?.let {
+        val method = parts[0].uppercase()
+        remotePreflight?.check(method, parts[1], headers, remoteAddress)?.let {
+            throw ShortCircuitException(it)
+        }
+        preflight?.check(method, parts[1], headers)?.let {
             throw ShortCircuitException(it)
         }
         if (headers["expect"]?.contains("100-continue", ignoreCase = true) == true) {
@@ -309,10 +334,10 @@ class McpHttpServer(
             readChunked(input)
         } else {
             val length = headers["content-length"]?.toLongOrNull() ?: 0L
-            if (length > MAX_BODY_BYTES) throw BodyTooLargeException()
+            if (length > maxBodyBytes) throw BodyTooLargeException()
             if (length > 0) readFully(input, length.toInt()) else ByteArray(0)
         }
-        return Request(parts[0].uppercase(), parts[1], headers, body, parts[2])
+        return Request(method, parts[1], headers, body, parts[2], remoteAddress)
     }
 
     private fun readChunked(input: InputStream): ByteArray {
@@ -321,7 +346,7 @@ class McpHttpServer(
             val sizeLine = readLine(input) ?: throw MalformedRequestException("eof in chunk size")
             val size = sizeLine.substringBefore(';').trim().toIntOrNull(16)
                 ?: throw MalformedRequestException("bad chunk size: $sizeLine")
-            if (out.size() + size > MAX_BODY_BYTES) throw BodyTooLargeException()
+            if (out.size() + size > maxBodyBytes) throw BodyTooLargeException()
             if (size == 0) {
                 while (true) {
                     val trailer = readLine(input) ?: break

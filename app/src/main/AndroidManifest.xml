@@ -187,6 +187,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".service.WebDavSyncAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.OverviewWidget"
             android:exported="false">
             <intent-filter>

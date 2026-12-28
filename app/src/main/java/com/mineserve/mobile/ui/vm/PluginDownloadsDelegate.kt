@@ -31,6 +31,107 @@ internal class PluginDownloadsDelegate(
     private val _pluginDownloadProgress = MutableStateFlow<Map<String, PluginDownloadProgress>>(emptyMap())
     val pluginDownloadProgress: StateFlow<Map<String, PluginDownloadProgress>> = _pluginDownloadProgress.asStateFlow()
 
+    /** 手机优化包安装状态（非空表示正在安装） */
+    private val _optPackProgress = MutableStateFlow<PluginManager.OptPackInstallProgress?>(null)
+    val optPackProgress: StateFlow<PluginManager.OptPackInstallProgress?> = _optPackProgress.asStateFlow()
+
+    /** 最近一次手机优化包安装明细 */
+    private val _optPackLastResult = MutableStateFlow<List<PluginManager.OptPackItemResult>?>(null)
+    val optPackLastResult: StateFlow<List<PluginManager.OptPackItemResult>?> = _optPackLastResult.asStateFlow()
+
+    /** 是否因安装优化包或更新模组需要重启服务端生效 */
+    private val _modsNeedRestart = MutableStateFlow(false)
+    val modsNeedRestart: StateFlow<Boolean> = _modsNeedRestart.asStateFlow()
+
+    fun markModsNeedRestart() {
+        _modsNeedRestart.value = true
+    }
+
+    fun dismissModsRestartHint() {
+        _modsNeedRestart.value = false
+    }
+
+    /** 一键安装 Fabric 手机优化包（支持自定义勾选子集及失败项重试） */
+    fun installMobileOptPack(
+        mcVersion: String,
+        selectedSlugs: List<String> = PluginManager.MOBILE_OPT_PACK_MODS.map { it.slug }
+    ) {
+        if (_optPackProgress.value != null) return
+        val dirName = activeDirName() ?: run {
+            reportError(str(R.string.s212))
+            return
+        }
+        val cleanMc = mcVersion.trim()
+        if (cleanMc.isEmpty()) {
+            reportError("请先确认当前服务端 MC 版本")
+            return
+        }
+        val targets = selectedSlugs.ifEmpty { PluginManager.MOBILE_OPT_PACK_MODS.map { it.slug } }
+        scope.launch {
+            _optPackProgress.value = PluginManager.OptPackInstallProgress(1, targets.size, targets.first())
+            try {
+                val results = pluginManager.installMobileOptPack(
+                    dirName = dirName,
+                    mcVersion = cleanMc,
+                    loader = "fabric",
+                    selectedSlugs = targets
+                ) { idx, total, spec, d, t, s ->
+                    _optPackProgress.value = PluginManager.OptPackInstallProgress(idx, total, spec.displayName)
+                    _pluginDownloadProgress.update {
+                        it + (OPT_PACK_DOWNLOAD_ID to PluginDownloadProgress(
+                            pluginId = "${spec.displayName} ($idx/$total)",
+                            downloadedBytes = d,
+                            totalBytes = t,
+                            speedBytesPerSec = s
+                        ))
+                    }
+                }
+                _pluginDownloadProgress.update { it - OPT_PACK_DOWNLOAD_ID }
+                _optPackLastResult.value = results
+                val installedCount = results.count { it.status == PluginManager.OptPackItemStatus.Installed }
+                val skippedCount = results.count { it.status == PluginManager.OptPackItemStatus.SkippedExisting }
+                val unsupportedCount = results.count { it.status == PluginManager.OptPackItemStatus.Unsupported }
+                val failedCount = results.count { it.status == PluginManager.OptPackItemStatus.Failed }
+                if (installedCount > 0) {
+                    _modsNeedRestart.value = true
+                    refreshMods()
+                }
+                val summary = buildString {
+                    append("手机优化包完成：新装 $installedCount 项")
+                    if (skippedCount > 0) append("，已装跳过 $skippedCount 项")
+                    if (unsupportedCount > 0) append("，当前版本暂无 $unsupportedCount 项")
+                    if (failedCount > 0) append("，失败 $failedCount 项")
+                    if (installedCount > 0) append("（重启服务端后生效）")
+                }
+                if (failedCount > 0 && installedCount == 0) {
+                    reportError(summary)
+                } else {
+                    reportMessage(summary)
+                }
+            } catch (e: Exception) {
+                _pluginDownloadProgress.update { it - OPT_PACK_DOWNLOAD_ID }
+                reportError("手机优化包安装失败：${e.message}")
+            } finally {
+                _optPackProgress.value = null
+            }
+        }
+    }
+
+    fun retryFailedOptPackItems(mcVersion: String) {
+        val failedSlugs = _optPackLastResult.value
+            ?.filter { it.status == PluginManager.OptPackItemStatus.Failed }
+            ?.map { it.spec.slug }
+            .orEmpty()
+        if (failedSlugs.isEmpty()) return
+        installMobileOptPack(mcVersion, failedSlugs)
+    }
+
+    fun clearOptPackResult() {
+        _optPackLastResult.value = null
+    }
+
+    private val OPT_PACK_DOWNLOAD_ID = "__mobile_opt_pack__"
+
     /** 是否有任意插件正在下载 */
     val isPluginDownloading: StateFlow<Boolean> = _pluginDownloadProgress
         .map { it.isNotEmpty() }

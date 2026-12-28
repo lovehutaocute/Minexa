@@ -32,10 +32,17 @@ class PlayerManager(private val termux: TermuxRuntime) {
     private val powerNukkitLeaveRegex = Regex("(?:^|[: ]\\s*)([A-Za-z0-9_]{1,16})(?:\\[[^]]*])?\\s+disconnected(?:[: ]|$)", RegexOption.IGNORE_CASE)
 
     fun extractPowerNukkitPlayerEvent(line: String): Pair<String, Boolean>? {
+        val maybeJoin = line.contains("logged in with entity id", ignoreCase = true)
+        val maybeLeave = line.contains("disconnected", ignoreCase = true)
+        if (!maybeJoin && !maybeLeave) return null
         // 先做行级清洗：`[0mSteve logged in` 会因 `[` 挡住 `(?:^|[: ]\s*)` 而整条漏记
         val clean = PlayerNames.stripMarkup(line)
-        powerNukkitJoinRegex.find(clean)?.groupValues?.getOrNull(1)?.let { return sanitizePlayerName(it)?.let { n -> n to true } }
-        powerNukkitLeaveRegex.find(clean)?.groupValues?.getOrNull(1)?.let { return sanitizePlayerName(it)?.let { n -> n to false } }
+        if (maybeJoin) {
+            powerNukkitJoinRegex.find(clean)?.groupValues?.getOrNull(1)?.let { return sanitizePlayerName(it)?.let { n -> n to true } }
+        }
+        if (maybeLeave) {
+            powerNukkitLeaveRegex.find(clean)?.groupValues?.getOrNull(1)?.let { return sanitizePlayerName(it)?.let { n -> n to false } }
+        }
         return null
     }
 

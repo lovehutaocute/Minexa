@@ -114,6 +114,7 @@ import com.mineserve.mobile.data.TunnelStatus
 import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.server.tunnel.PlayitBackend
 import com.mineserve.mobile.server.tunnel.StunDiagnostics
+import com.mineserve.mobile.server.tunnel.StunNatType
 import com.mineserve.mobile.server.tunnel.easytier.EasyTierEngine
 import com.mineserve.mobile.server.tunnel.easytier.EasyTierSettings
 import com.mineserve.mobile.ui.AddressCopyRow
@@ -1165,6 +1166,7 @@ private fun FrpPanel(
                         profile = profile,
                         state = pState,
                         serverPort = serverPort,
+                        mcpPort = config.mcpPort,
                         onStart = { vm.startFrpProfile(profile.id) },
                         onStop = { vm.stopFrpProfile(profile.id) },
                         onEdit = { onOpenEditor(profile.id) },
@@ -1237,6 +1239,7 @@ private fun FrpProfileCompactRow(
     profile: FrpProfile,
     state: TunnelState,
     serverPort: Int,
+    mcpPort: Int = 8931,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onEdit: () -> Unit,
@@ -1254,7 +1257,9 @@ private fun FrpProfileCompactRow(
         if (profile.kind == FrpProfileKind.CustomToml) FrpLocalTarget.target(profile.configText)
         else null
     }
-    val mismatchedPort = customTarget?.takeIf { !it.foreignHost }?.only?.takeIf { it != serverPort }
+    val onlyPort = customTarget?.takeIf { !it.foreignHost }?.only
+    val isMcpPort = onlyPort != null && onlyPort == mcpPort && onlyPort != serverPort
+    val mismatchedPort = onlyPort?.takeIf { it != serverPort && !isMcpPort }
     val ambiguousPorts = customTarget != null && !customTarget.foreignHost &&
         customTarget.ports.isNotEmpty() && !customTarget.single
     val hasPortMismatch = !isRunning && mismatchedPort != null
@@ -1268,6 +1273,7 @@ private fun FrpProfileCompactRow(
     val subtitleText = when {
         isRunning && state.publicUrl.isNotBlank() -> state.publicUrl
         hasPortMismatch -> stringResource(R.string.net_frp_port_mismatch_short, mismatchedPort!!, serverPort)
+        isMcpPort -> "${profile.kind.displayName} · MCP 服务端口 $onlyPort"
         profile.tunnelLabel.isNotBlank() -> "${profile.kind.displayName} · ${profile.tunnelLabel}"
         else -> profile.kind.displayName
     }
@@ -1858,6 +1864,10 @@ private fun StunPanel(
         }
 
         if (stunState.status == TunnelStatus.Running) {
+            if (diagnostics.natType == StunNatType.Symmetric) {
+                Spacer(Modifier.height(McSpacing.CardHeader))
+                WarnNote(stringResource(R.string.stun_nat_symmetric_warn))
+            }
             Spacer(Modifier.height(McSpacing.CardHeader))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1867,6 +1877,29 @@ private fun StunPanel(
                     icon = Icons.Outlined.Link,
                     text = stringResource(R.string.stun_stat_conn, diagnostics.activeConnections)
                 )
+                when (diagnostics.natType) {
+                    StunNatType.Cone -> RuntimeStatChip(
+                        icon = Icons.Outlined.Check,
+                        text = stringResource(R.string.stun_nat_cone)
+                    )
+                    StunNatType.Symmetric -> RuntimeStatChip(
+                        icon = Icons.Outlined.Warning,
+                        text = stringResource(R.string.stun_nat_symmetric)
+                    )
+                    StunNatType.Unknown -> Unit
+                }
+                if (diagnostics.upnpMapped) {
+                    RuntimeStatChip(
+                        icon = Icons.Outlined.Public,
+                        text = stringResource(R.string.stun_stat_upnp)
+                    )
+                }
+                if (diagnostics.reusePortActive) {
+                    RuntimeStatChip(
+                        icon = Icons.Outlined.Refresh,
+                        text = stringResource(R.string.stun_stat_reuseport)
+                    )
+                }
                 if (diagnostics.idleTimeouts > 0) {
                     RuntimeStatChip(
                         icon = Icons.Outlined.Info,

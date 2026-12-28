@@ -32,7 +32,8 @@ internal class ServerLifecycleDelegate(
     private val showStartupFailureReport: (Throwable) -> Unit,
     private val startKeepAliveService: () -> Unit,
     private val reportMessage: (String) -> Unit,
-    private val reportError: (String) -> Unit
+    private val reportError: (String) -> Unit,
+    private val onLocalBackupsChanged: () -> Unit = {}
 ) {
     private val _stopInFlight = MutableStateFlow(false)
     val stopInFlight: StateFlow<Boolean> = _stopInFlight.asStateFlow()
@@ -102,12 +103,24 @@ internal class ServerLifecycleDelegate(
                 reportMessage(str(R.string.s198))
                 if (config.value.stopAutoBackup) {
                     val dirName = activeDirName() ?: return@launch
+                    if (!com.mineserve.mobile.server.ExternalBackupStore.hasPermission(app)) {
+                        reportError("停服自动备份跳过：未授予外部存储访问权限")
+                        return@launch
+                    }
                     val path = withContext(Dispatchers.IO) {
                         backupManager.backupWorldToExternal(
                             dirName, BackupManager.BackupOrigin.Automatic, config.value.maxSnapshots
                         )
                     }
-                    if (path != null) reportMessage(str(R.string.msg_stop_backup_done))
+                    if (path != null) {
+                        onLocalBackupsChanged()
+                        reportMessage(str(R.string.msg_stop_backup_done))
+                        if (config.value.webDavEnabled) {
+                            com.mineserve.mobile.service.WebDavBackupWorker.enqueueOneShot(app, config.value)
+                        }
+                    } else {
+                        reportError("停服自动备份失败：世界目录为空或外部存储不可写")
+                    }
                 }
             } catch (e: Exception) {
                 reportError(str(R.string.s199, e.message))

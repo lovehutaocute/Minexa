@@ -1204,7 +1204,8 @@ class McViewModel(
             showStartupFailureReport = ::showStartupFailureReport,
             startKeepAliveService = ::startKeepAliveService,
             reportMessage = { _messageFlow.tryEmit(it) },
-            reportError = { _errorFlow.tryEmit(it) }
+            reportError = { _errorFlow.tryEmit(it) },
+            onLocalBackupsChanged = { externalBackupsDelegate.notifyExternalBackupsChanged() }
         )
     }
 
@@ -1216,6 +1217,26 @@ class McViewModel(
     fun stopServer() = serverLifecycleDelegate.stopServer()
 
     fun forceStopServer() = serverLifecycleDelegate.forceStopServer()
+
+    /** 优雅重启服务端（停服等待退出后再启动，供优化包安装或模组更新后一键生效） */
+    fun restartServer() {
+        viewModelScope.launch {
+            if (serverState.value.isRunning) {
+                stopServer()
+                var waited = 0
+                while (serverState.value.isRunning && waited < 30_000) {
+                    kotlinx.coroutines.delay(500L)
+                    waited += 500
+                }
+            }
+            if (!serverState.value.isRunning) {
+                pluginDownloadsDelegate.dismissModsRestartHint()
+                startServer()
+            } else {
+                _errorFlow.tryEmit("等待服务端停止超时，请手动重启")
+            }
+        }
+    }
 
     // ── 内网穿透 ──────────────────────────────────────────────
     //
@@ -1305,8 +1326,20 @@ class McViewModel(
     /** 本机在虚拟网里的地址（`虚拟IP:转发端口`）。网络名为空时返回空串。 */
     fun easyTierAddress(): String = tunnelControlsDelegate.easyTierAddress()
 
-    /** 给玩家的整段说明。复制按钮与二维码用同一份文本。 */
+    /** 给玩家的整段说明（人工阅读 / 复制发群）。 */
     fun easyTierShareText(): String = tunnelControlsDelegate.easyTierShareText()
+
+    /** 给玩家用 EasyTier GUI 扫码或导入的标准 TOML 配置。 */
+    fun easyTierJoinToml(): String = tunnelControlsDelegate.easyTierJoinToml()
+
+    /** 给支持 `easytier://` 协议客户端扫码导入的压缩链接。 */
+    fun easyTierShareUri(): String = tunnelControlsDelegate.easyTierShareUri()
+
+    /** 复制 EasyTier 玩家加入配置（TOML）。 */
+    fun copyEasyTierToml(context: android.content.Context) = tunnelControlsDelegate.copyEasyTierToml(context)
+
+    /** 导出并分享 `.toml` 配置文件，供官方 easytier-gui 一键导入。 */
+    fun shareEasyTierTomlFile(context: android.content.Context) = tunnelControlsDelegate.shareEasyTierTomlFile(context)
 
     fun startEasyTier() = tunnelControlsDelegate.startEasyTier()
 
@@ -1402,7 +1435,9 @@ class McViewModel(
             scope = viewModelScope,
             pluginManager = pluginManager,
             activeDirName = ::activeDirName,
-            currentModrinthLoader = { modrinthLoader(config.value.selectedCore) },
+            currentModrinthLoader = {
+                modrinthLoader(activeInstalledCore(config.value)?.core ?: config.value.selectedCore)
+            },
             refreshMods = ::refreshMods,
             refreshInstalledPlugins = ::refreshInstalledPlugins,
             reportMessage = { _messageFlow.tryEmit(it) },
@@ -1412,6 +1447,26 @@ class McViewModel(
 
     /** 当前正在下载的插件 id → 进度 */
     val pluginDownloadProgress: StateFlow<Map<String, PluginDownloadProgress>> get() = pluginDownloadsDelegate.pluginDownloadProgress
+
+    /** 手机优化包当前安装进度 */
+    val optPackProgress: StateFlow<PluginManager.OptPackInstallProgress?> get() = pluginDownloadsDelegate.optPackProgress
+
+    /** 手机优化包最近一次安装明细 */
+    val optPackLastResult: StateFlow<List<PluginManager.OptPackItemResult>?> get() = pluginDownloadsDelegate.optPackLastResult
+
+    /** 模组/插件变更后需要重启服务端生效 */
+    val modsNeedRestart: StateFlow<Boolean> get() = pluginDownloadsDelegate.modsNeedRestart
+
+    fun installMobileOptPack(
+        mcVersion: String,
+        selectedSlugs: List<String> = PluginManager.MOBILE_OPT_PACK_MODS.map { it.slug }
+    ) = pluginDownloadsDelegate.installMobileOptPack(mcVersion, selectedSlugs)
+
+    fun retryFailedOptPackItems(mcVersion: String) = pluginDownloadsDelegate.retryFailedOptPackItems(mcVersion)
+
+    fun clearOptPackResult() = pluginDownloadsDelegate.clearOptPackResult()
+
+    fun dismissModsRestartHint() = pluginDownloadsDelegate.dismissModsRestartHint()
 
     /** 是否有任意插件正在下载 */
     val isPluginDownloading: StateFlow<Boolean> get() = pluginDownloadsDelegate.isPluginDownloading
@@ -1545,6 +1600,9 @@ class McViewModel(
             scope = viewModelScope,
             pluginManager = pluginManager,
             activeDirName = ::activeDirName,
+            refreshMods = ::refreshMods,
+            refreshInstalledPlugins = ::refreshInstalledPlugins,
+            markNeedsRestart = { pluginDownloadsDelegate.markModsNeedRestart() },
             reportMessage = { _messageFlow.tryEmit(it) },
             reportError = { _errorFlow.tryEmit(it) }
         )
@@ -1556,8 +1614,41 @@ class McViewModel(
     /** 是否正在检测更新 */
     val isCheckingUpdates: StateFlow<Boolean> get() = curatedPluginUpdatesDelegate.isCheckingUpdates
 
+    /** 通用 Modrinth SHA-1 模组/插件更新检测结果（key = fileName） */
+    val addonUpdates: StateFlow<Map<String, PluginManager.AddonUpdateItem>> get() = curatedPluginUpdatesDelegate.addonUpdates
+
+    /** 正在更新中的模组/插件文件名集合 */
+    val updatingAddons: StateFlow<Set<String>> get() = curatedPluginUpdatesDelegate.updatingAddons
+
+    /** 批量更新进度 (当前序号, 总数) */
+    val batchUpdateProgress: StateFlow<Pair<Int, Int>?> get() = curatedPluginUpdatesDelegate.batchUpdateProgress
+
+    /** 最近一次更新批次（支持一键回滚） */
+    val lastUpdateBatch: StateFlow<PluginManager.AddonBackupBatch?> get() = curatedPluginUpdatesDelegate.lastUpdateBatch
+
     /** 检测精选插件更新（5 分钟内有缓存不重复请求） */
     fun checkCuratedUpdates() = curatedPluginUpdatesDelegate.checkCuratedUpdates()
+
+    /** 通过 SHA-1 检查已安装模组或插件的 Modrinth 更新 */
+    fun checkAddonUpdates(
+        kind: PluginManager.AddonTargetKind,
+        mcVersion: String,
+        loader: String,
+        forceRefresh: Boolean = true
+    ) = curatedPluginUpdatesDelegate.checkAddonUpdates(kind, mcVersion, loader, forceRefresh)
+
+    /** 更新单个模组或插件（更新前备份旧文件） */
+    fun updateSingleAddon(item: PluginManager.AddonUpdateItem) = curatedPluginUpdatesDelegate.updateSingleAddon(item)
+
+    /** 批量更新全部或指定模组/插件 */
+    fun updateAllAddons(kind: PluginManager.AddonTargetKind, selectedFileNames: Set<String>? = null) =
+        curatedPluginUpdatesDelegate.updateAllAddons(kind, selectedFileNames)
+
+    /** 一键回滚最近一次更新 */
+    fun rollbackLastAddonUpdate() = curatedPluginUpdatesDelegate.rollbackLastAddonUpdate()
+
+    /** 清空当前更新结果（核心切换时调用） */
+    fun clearAddonUpdates() = curatedPluginUpdatesDelegate.clearAddonUpdates()
 
     /** 强制重新检测（清空缓存） */
     fun forceRecheckUpdates() = curatedPluginUpdatesDelegate.forceRecheckUpdates()
@@ -1598,6 +1689,34 @@ class McViewModel(
             reportError = { _errorFlow.tryEmit(it) }
         )
     }
+
+    /** 外部备份列表变化版本号（新增/导入/删除/WebDAV拉回时递增，供备份页自动刷新） */
+    val externalBackupsVersion: StateFlow<Long> get() = externalBackupsDelegate.externalBackupsVersion
+
+    /** 预览当前核心下各自定义备份范围匹配的顶层文件/目录 */
+    suspend fun inspectBackupScope(): BackupManager.ScopePreview? = externalBackupsDelegate.inspectBackupScope()
+
+    /** 按自定义范围执行手动备份（运行中且开启自动存盘时先发送存盘指令） */
+    suspend fun backupWithScope(
+        scopes: Set<com.mineserve.mobile.data.BackupScopeItem>,
+        sendSaveFirst: Boolean
+    ): String? = externalBackupsDelegate.backupWithScope(
+        scopes = scopes,
+        beforeBackup = if (sendSaveFirst && serverState.value.isRunning) {
+            {
+                val core = activeInstalledCore(config.value)?.core
+                val cmds = core?.consoleSaveCommands ?: listOf("save-all")
+                for (c in cmds) {
+                    sendCommand(c)
+                    if (cmds.size > 1) kotlinx.coroutines.delay(600L)
+                }
+                kotlinx.coroutines.delay(1200L)
+            }
+        } else null
+    )
+
+    /** 局部安全合并还原自定义范围备份 */
+    fun restoreCustomFromExternal(zipName: String) = externalBackupsDelegate.restoreCustomFromExternal(zipName)
 
     /** 创建 world 目录快照（zip 打包），返回快照文件路径或 null */
     suspend fun createSnapshot(): String? = externalBackupsDelegate.createSnapshot()
@@ -2232,13 +2351,202 @@ class McViewModel(
     // ── 定时备份配置 ────────────────────────────────────────────────
 
     private val backupSettingsDelegate by lazy {
-        BackupSettingsDelegate(updateConfig = ::updateConfig)
+        BackupSettingsDelegate(
+            app = app,
+            scope = viewModelScope,
+            config = config,
+            backupManager = backupManager,
+            activeDirName = ::activeDirName,
+            updateConfig = ::updateConfig,
+            logSink = { repo.termuxRuntime.emitLog(it) },
+            reportMessage = { _messageFlow.tryEmit(it) },
+            reportError = { _errorFlow.tryEmit(it) },
+            onLocalBackupsChanged = { externalBackupsDelegate.notifyExternalBackupsChanged() }
+        )
     }
 
     fun setAutoBackupInterval(min: Int) = backupSettingsDelegate.setAutoBackupInterval(min)
     fun setAutoBackupType(type: com.mineserve.mobile.data.AutoBackupType) =
         backupSettingsDelegate.setAutoBackupType(type)
     fun setMaxSnapshots(max: Int) = backupSettingsDelegate.setMaxSnapshots(max)
+    fun setBackupScopeItems(items: Set<com.mineserve.mobile.data.BackupScopeItem>) =
+        backupSettingsDelegate.setBackupScopeItems(items)
+    fun setBackupSendSaveBeforeManual(enabled: Boolean) =
+        backupSettingsDelegate.setBackupSendSaveBeforeManual(enabled)
+
+    // ── WebDAV 远程备份 ────────────────────────────────────────
+    val webDavTesting: StateFlow<Boolean> get() = backupSettingsDelegate.webDavTesting
+    val webDavSyncing: StateFlow<Boolean> get() = backupSettingsDelegate.webDavSyncing
+    val webDavUploadProgress: StateFlow<Pair<Long, Long>?> get() = backupSettingsDelegate.webDavUploadProgress
+    val webDavStatus: StateFlow<com.mineserve.mobile.server.WebDavSyncStatus> get() = backupSettingsDelegate.webDavStatus
+    val webDavRemoteFiles: StateFlow<List<com.mineserve.mobile.server.RemoteBackupEntry>> get() = backupSettingsDelegate.webDavRemoteFiles
+    val webDavListing: StateFlow<Boolean> get() = backupSettingsDelegate.webDavListing
+    val webDavHasPassword: StateFlow<Boolean> get() = backupSettingsDelegate.webDavHasPassword
+
+    fun refreshWebDavStatus() = backupSettingsDelegate.refreshWebDavStatus()
+
+    fun saveWebDavConfig(
+        enabled: Boolean,
+        url: String,
+        username: String,
+        newPassword: String?,
+        remotePath: String,
+        keepCount: Int,
+        scheduleMode: com.mineserve.mobile.data.WebDavSyncScheduleMode,
+        syncIntervalMinutes: Int,
+        dailyHour: Int,
+        dailyMinute: Int,
+        wifiOnly: Boolean
+    ) = backupSettingsDelegate.saveWebDavConfig(
+        enabled = enabled,
+        url = url,
+        username = username,
+        newPassword = newPassword,
+        remotePath = remotePath,
+        keepCount = keepCount,
+        scheduleMode = scheduleMode,
+        syncIntervalMinutes = syncIntervalMinutes,
+        dailyHour = dailyHour,
+        dailyMinute = dailyMinute,
+        wifiOnly = wifiOnly
+    )
+
+    fun testWebDavConnection(url: String, username: String, passwordInput: String, remotePath: String) =
+        backupSettingsDelegate.testWebDavConnection(url, username, passwordInput, remotePath)
+
+    fun syncLatestBackupToWebDavNow() = backupSettingsDelegate.syncLatestBackupToWebDavNow()
+
+    fun loadWebDavRemoteBackups() = backupSettingsDelegate.loadWebDavRemoteBackups()
+
+    fun downloadWebDavBackupToLocal(fileName: String, instanceId: String = "") =
+        backupSettingsDelegate.downloadWebDavBackupToLocal(fileName, instanceId)
+
+    // ── Web 管理面板设置与独立隧道（仅 FRP / STUN，与网络页隔离） ──
+    fun setWebAdminEnabled(enabled: Boolean) {
+        updateConfig { it.copy(webAdminEnabled = enabled) }
+        if (!enabled) {
+            val hasActiveTunnels = webAdminFrpStates.value.values.any {
+                it.status == com.mineserve.mobile.data.TunnelStatus.Running ||
+                    it.status == com.mineserve.mobile.data.TunnelStatus.Starting
+            } || webAdminStunStates.value.values.any {
+                it.status == com.mineserve.mobile.data.TunnelStatus.Running ||
+                    it.status == com.mineserve.mobile.data.TunnelStatus.Starting
+            }
+            if (hasActiveTunnels) {
+                viewModelScope.launch {
+                    webAdminTunnelManager.stopAll()
+                    _messageFlow.tryEmit("已关闭 Web 管理面板并停止运行中的面板隧道")
+                }
+            }
+        }
+    }
+
+    fun setWebAdminPort(port: Int) {
+        val safePort = port.coerceIn(1024, 65535)
+        val changed = config.value.webAdminPort != safePort
+        updateConfig { it.copy(webAdminPort = safePort) }
+        if (changed) {
+            val hasActiveTunnels = webAdminFrpStates.value.values.any {
+                it.status == com.mineserve.mobile.data.TunnelStatus.Running ||
+                    it.status == com.mineserve.mobile.data.TunnelStatus.Starting
+            } || webAdminStunStates.value.values.any {
+                it.status == com.mineserve.mobile.data.TunnelStatus.Running ||
+                    it.status == com.mineserve.mobile.data.TunnelStatus.Starting
+            }
+            if (hasActiveTunnels) {
+                viewModelScope.launch {
+                    webAdminTunnelManager.stopAll()
+                    _messageFlow.tryEmit("面板端口已改为 $safePort，已停止旧端口隧道，请按需重新启动")
+                }
+            }
+        }
+    }
+    fun setWebAdminAllowLan(allow: Boolean) = updateConfig { it.copy(webAdminAllowLan = allow) }
+    fun setWebAdminGuestStatusEnabled(enabled: Boolean) =
+        updateConfig { it.copy(webAdminGuestStatusEnabled = enabled) }
+
+    private val webAdminTunnelManager get() = app.webAdminTunnelManager
+
+    val webAdminFrpStates: StateFlow<Map<String, com.mineserve.mobile.data.TunnelState>>
+        get() = webAdminTunnelManager.frpStates
+    val webAdminStunStates: StateFlow<Map<String, com.mineserve.mobile.data.TunnelState>>
+        get() = webAdminTunnelManager.stunStates
+    val webAdminStunDiagnostics: StateFlow<Map<String, com.mineserve.mobile.server.tunnel.StunDiagnostics>>
+        get() = webAdminTunnelManager.stunDiagnostics
+
+    fun saveWebAdminFrpProfile(profile: com.mineserve.mobile.data.FrpProfile) {
+        updateConfig { cfg ->
+            val exists = cfg.webAdminFrpProfiles.any { it.id == profile.id }
+            val next = if (exists) {
+                cfg.webAdminFrpProfiles.map { if (it.id == profile.id) profile else it }
+            } else {
+                cfg.webAdminFrpProfiles + profile
+            }
+            cfg.copy(webAdminFrpProfiles = next)
+        }
+    }
+
+    fun deleteWebAdminFrpProfile(profileId: String) {
+        webAdminTunnelManager.removeFrpState(profileId)
+        updateConfig { cfg ->
+            cfg.copy(webAdminFrpProfiles = cfg.webAdminFrpProfiles.filterNot { it.id == profileId })
+        }
+    }
+
+    fun startWebAdminFrpProfile(profileId: String) {
+        val cfg = config.value
+        val profile = cfg.webAdminFrpProfiles.firstOrNull { it.id == profileId } ?: return
+        viewModelScope.launch {
+            webAdminTunnelManager.startFrp(profile, cfg).onFailure { e ->
+                _errorFlow.tryEmit("面板 FRP「${profile.name}」启动失败：${e.message}")
+            }
+        }
+    }
+
+    fun stopWebAdminFrpProfile(profileId: String) {
+        viewModelScope.launch { webAdminTunnelManager.stopFrp(profileId) }
+    }
+
+    fun stopAllWebAdminFrp() {
+        viewModelScope.launch { webAdminTunnelManager.stopAllFrp() }
+    }
+
+    fun saveWebAdminStunProfile(profile: com.mineserve.mobile.data.WebAdminStunProfile) {
+        updateConfig { cfg ->
+            val exists = cfg.webAdminStunProfiles.any { it.id == profile.id }
+            val next = if (exists) {
+                cfg.webAdminStunProfiles.map { if (it.id == profile.id) profile else it }
+            } else {
+                cfg.webAdminStunProfiles + profile
+            }
+            cfg.copy(webAdminStunProfiles = next)
+        }
+    }
+
+    fun deleteWebAdminStunProfile(profileId: String) {
+        webAdminTunnelManager.removeStunState(profileId)
+        updateConfig { cfg ->
+            cfg.copy(webAdminStunProfiles = cfg.webAdminStunProfiles.filterNot { it.id == profileId })
+        }
+    }
+
+    fun startWebAdminStunProfile(profileId: String) {
+        val cfg = config.value
+        val profile = cfg.webAdminStunProfiles.firstOrNull { it.id == profileId } ?: return
+        viewModelScope.launch {
+            webAdminTunnelManager.startStun(profile, cfg).onFailure { e ->
+                _errorFlow.tryEmit("面板 STUN「${profile.name}」启动失败：${e.message}")
+            }
+        }
+    }
+
+    fun stopWebAdminStunProfile(profileId: String) {
+        viewModelScope.launch { webAdminTunnelManager.stopStun(profileId) }
+    }
+
+    fun stopAllWebAdminStun() {
+        viewModelScope.launch { webAdminTunnelManager.stopAllStun() }
+    }
 
     // ── 服务端核心下载相关 ──────────────────────────────────────────
 

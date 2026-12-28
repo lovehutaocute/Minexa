@@ -83,6 +83,7 @@ internal object ToolPermissionGate {
     private val SENSITIVE_UI_ROUTE_TARGETS = setOf(
         "settings", "setting", "设置",
         "mcp", "mcp_server",
+        "webadmin", "web_admin", "web面板", "管理面板",
         "ftp", "ftp_server"
     )
 
@@ -115,11 +116,12 @@ internal object ToolPermissionGate {
         if (trimmed.isEmpty()) return false
         return trimmed.startsWith("一级 Tab: Settings") ||
             trimmed.startsWith("二级页: Mcp") ||
+            trimmed.startsWith("二级页: WebAdmin") ||
             trimmed.startsWith("二级页: Ftp") ||
             trimmed.startsWith("二级页: AiAgent")
     }
 
-    private val SENSITIVE_ARG_KEYS = setOf("password", "token", "secret", "api_key", "apikey", "authorization")
+    private val SENSITIVE_ARG_KEYS = setOf("password", "token", "secret", "api_key", "apikey", "authorization", "pin")
     private val VALUE_REDACT_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""\bsk-ant-[A-Za-z0-9_\-]{12,}\b""") to "[REDACTED_KEY]",
         Regex("""\bsk-[A-Za-z0-9_\-]{12,}\b""") to "[REDACTED_KEY]",
@@ -258,6 +260,24 @@ internal object ToolPermissionGate {
                 if (act == "stop") Triple(AiToolRiskLevel.Dangerous, "停止 FTP 文件服务", true)
                 else Triple(AiToolRiskLevel.SafeWrite, "启动 FTP 文件服务", true)
             }
+            "control_web_admin" -> {
+                val act = args["action"]?.jsonPrimitive?.content?.lowercase()?.takeIf { it.isNotBlank() } ?: "status"
+                val allowLan = args["allow_lan"]?.jsonPrimitive?.booleanOrNull == true
+                val guestStatus = args["guest_status"]?.jsonPrimitive?.booleanOrNull == true
+                when {
+                    act == "status" -> Triple(AiToolRiskLevel.ReadOnly, "查询 Web 管理面板运行状态", true)
+                    act == "stop" -> Triple(AiToolRiskLevel.Dangerous, "停止 Web 管理面板并断开独立隧道", true)
+                    allowLan || guestStatus -> Triple(AiToolRiskLevel.Dangerous, "启动 Web 管理面板并开放局域网或免 PIN 只读访问", true)
+                    else -> Triple(AiToolRiskLevel.SafeWrite, "启动 Web 管理面板", true)
+                }
+            }
+            "update_addons" -> {
+                val dryRun = args["dry_run"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (dryRun) Triple(AiToolRiskLevel.ReadOnly, "检查已装模组/插件可用更新（只读）", true)
+                else Triple(AiToolRiskLevel.Dangerous, "下载并替换服务器模组/插件文件（会自动备份旧文件）", true)
+            }
+            "sync_webdav_backup" ->
+                Triple(AiToolRiskLevel.SafeWrite, "将最新本地备份同步至 WebDAV 云端", true)
             "reinstall_java", "repair_runtime" ->
                 Triple(AiToolRiskLevel.Dangerous, "重装或修改本地运行时环境文件", true)
             "clear_app_log" ->

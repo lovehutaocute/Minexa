@@ -1411,6 +1411,8 @@
     <string name="auto_type_stop">停止服务器</string>
     <string name="auto_type_world_backup">世界备份</string>
     <string name="auto_type_full_backup">完整备份</string>
+    <string name="auto_type_custom_backup">自定义备份</string>
+    <string name="auto_type_webdav_sync">同步 WebDAV</string>
     <string name="auto_type_restart">重启服务器</string>
     <string name="auto_type_broadcast">游戏内广播</string>
     <string name="auto_type_command">自定义命令</string>
@@ -1821,6 +1823,11 @@
     <string name="stun_stat_conn">当前连接 %1$d</string>
     <string name="stun_stat_idle">已回收空连接 %1$d（连上后未发数据）</string>
     <string name="stun_stat_limit">已达并发上限被拒 %1$d</string>
+    <string name="stun_nat_cone">锥形 NAT（适合直连）</string>
+    <string name="stun_nat_symmetric">对称型 NAT（直连受限）</string>
+    <string name="stun_nat_symmetric_warn">检测到对称型 NAT（NAT4）：运营商对不同目标会分配不同外网端口，外网玩家通常无法直连，建议改用 FRP 或 EasyTier 组网。</string>
+    <string name="stun_stat_upnp">UPnP 已放行</string>
+    <string name="stun_stat_reuseport">零中断保活</string>
     <string name="stun_advanced">高级设置</string>
     <string name="stun_advanced_hide">收起设置</string>
     <string name="net_log_empty">暂无隧道日志，点「启动穿透」后这里会出现运行输出</string>
@@ -2423,7 +2430,15 @@
     <string name="easytier_guide_step2_d">网络名和网络密钥必须一模一样，差一个字符都进不来。</string>
     <string name="easytier_guide_step3_t">在游戏里连这个地址</string>
     <string name="easytier_guide_step3_d">客户端显示已连接后，在 Minecraft 里添加服务器，地址填下面这个。</string>
-    <string name="easytier_guide_qr_hint">扫码即可看到网络名、密钥和连接地址</string>
+    <string name="easytier_guide_qr_hint">使用 EasyTier GUI 扫码即可自动导入配置并加入</string>
+    <string name="easytier_guide_qr_mode_toml">配置码（TOML）</string>
+    <string name="easytier_guide_qr_mode_uri">协议码（easytier://）</string>
+    <string name="easytier_guide_qr_hint_toml">用 EasyTier GUI（如 EasyTier-EUI）扫码即可直接导入并加入；官方 easytier-gui 可点下方「分享 .toml」导入，或复制配置粘贴到「作为文件编辑」。</string>
+    <string name="easytier_guide_qr_hint_uri">适用于支持 easytier:// 协议链接扫码或深链导入的 EasyTier 客户端。</string>
+    <string name="easytier_guide_copy_toml">复制配置</string>
+    <string name="easytier_guide_share_toml">分享 .toml</string>
+    <string name="easytier_toml_copied">已复制 EasyTier TOML 配置，可在客户端直接导入或粘贴</string>
+    <string name="easytier_toml_share_failed">导出配置文件失败，请改用复制配置</string>
     <string name="easytier_guide_qr_title">扫码加入</string>
     <string name="easytier_guide_steps_title">玩家要做的三步</string>
     <string name="easytier_guide_values_title">要发给玩家的信息</string>
@@ -2947,7 +2962,7 @@
     <string name="diag_status_running">检测中</string>
     <string name="diag_crash_pill_none">无崩溃记录</string>
     <string name="diag_crash_pill_found">有崩溃记录</string>
-    <string name="auto_header_sub">定时任务调度、停服备份与待机唤醒</string>
+    <string name="auto_header_sub">定时任务调度与待机唤醒</string>
     <string name="auto_active_pill">%1$d 项启用中</string>
     <string name="auto_none_active_pill">0 项启用</string>
 
@@ -3036,6 +3051,8 @@
     <string name="auto_type_save_world_desc">发送存档刷盘指令</string>
     <string name="auto_type_world_backup_desc">保存并压缩世界存档</string>
     <string name="auto_type_full_backup_desc">备份完整服务端目录</string>
+    <string name="auto_type_custom_backup_desc">按备份页自定义范围打包备份</string>
+    <string name="auto_type_webdav_sync_desc">将最新备份立即上传至 WebDAV 云端</string>
     <string name="auto_type_optimize_chunks_desc">清理无人停留冗余区块</string>
     <string name="auto_type_clean_logs_desc">删除过期日志与崩溃报告</string>
     <string name="auto_type_broadcast_desc">向游戏内发送全服公告</string>

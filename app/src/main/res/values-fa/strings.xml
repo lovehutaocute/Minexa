@@ -1379,6 +1379,8 @@
     <string name="auto_type_stop">توقف سرور</string>
     <string name="auto_type_world_backup">پشتیبان دنیا</string>
     <string name="auto_type_full_backup">پشتیبان کامل</string>
+    <string name="auto_type_custom_backup">پشتیبان سفارشی</string>
+    <string name="auto_type_webdav_sync">همگام‌سازی WebDAV</string>
     <string name="auto_type_restart">راه‌اندازی دوباره سرور</string>
     <string name="auto_type_broadcast">پخش پیام در بازی</string>
     <string name="auto_type_command">فرمان دلخواه</string>
@@ -1767,6 +1769,11 @@
     <string name="stun_stat_conn">اتصال فعلی %1$d</string>
     <string name="stun_stat_idle">اتصال خالی بازیافت‌شده %1$d (بدون ارسال داده پس از اتصال)</string>
     <string name="stun_stat_limit">رد شده به دلیل سقف همزمانی %1$d</string>
+    <string name="stun_nat_cone">NAT مخروطی (مناسب اتصال مستقیم)</string>
+    <string name="stun_nat_symmetric">NAT متقارن (محدود)</string>
+    <string name="stun_nat_symmetric_warn">NAT متقارن (NAT4) شناسایی شد: شبکه برای هر مقصد پورت بیرونی متفاوتی اختصاص می‌دهد و اتصال مستقیم STUN معمولاً کار نمی‌کند. بهتر است از FRP یا EasyTier استفاده کنید.</string>
+    <string name="stun_stat_upnp">نگاشت UPnP فعال</string>
+    <string name="stun_stat_reuseport">نگه‌داری بدون قطع</string>
     <string name="stun_advanced">تنظیمات پیشرفته</string>
     <string name="stun_advanced_hide">جمع کردن تنظیمات</string>
     <string name="net_log_empty">گزارش تونلی نیست؛ پس از زدن «اجرای تونل» خروجی اجرا اینجا نمایش داده می‌شود</string>
@@ -2358,7 +2365,15 @@
     <string name="easytier_guide_step2_d">نام شبکه و کلید شبکه باید دقیقاً یکسان باشند؛ حتی یک حرف اختلاف مانع ورود می‌شود.</string>
     <string name="easytier_guide_step3_t">اتصال به این نشانی در بازی</string>
     <string name="easytier_guide_step3_d">وقتی کلاینت اتصال را نشان داد، در Minecraft یک سرور اضافه کنید و نشانی زیر را وارد کنید.</string>
-    <string name="easytier_guide_qr_hint">برای دیدن نام شبکه، کلید و نشانی اتصال اسکن کنید</string>
+    <string name="easytier_guide_qr_hint">برای وارد کردن خودکار و پیوستن، با EasyTier GUI اسکن کنید</string>
+    <string name="easytier_guide_qr_mode_toml">کد پیکربندی (TOML)</string>
+    <string name="easytier_guide_qr_mode_uri">کد پیوند (easytier://)</string>
+    <string name="easytier_guide_qr_hint_toml">در EasyTier GUI (مانند EasyTier-EUI) اسکن کنید تا مستقیم وارد و متصل شود؛ در easytier-gui رسمی فایل .toml را به اشتراک بگذارید یا متن TOML را در «ویرایش به‌صورت فایل» بچسبانید.</string>
+    <string name="easytier_guide_qr_hint_uri">مناسب کلاینت‌های EasyTier که از اسکن یا باز کردن پیوند easytier:// پشتیبانی می‌کنند.</string>
+    <string name="easytier_guide_copy_toml">کپی TOML</string>
+    <string name="easytier_guide_share_toml">اشتراک .toml</string>
+    <string name="easytier_toml_copied">پیکربندی TOML کپی شد؛ در کلاینت خود وارد یا جای‌گذاری کنید</string>
+    <string name="easytier_toml_share_failed">خروجی گرفتن از فایل پیکربندی ناموفق بود؛ از کپی TOML استفاده کنید</string>
     <string name="easytier_guide_qr_title">اسکن برای پیوستن</string>
     <string name="easytier_guide_steps_title">سه قدم برای بازیکنان</string>
     <string name="easytier_guide_values_title">اطلاعاتی که باید بفرستید</string>
@@ -2843,7 +2858,7 @@
     <string name="diag_status_running">در حال اجرا</string>
     <string name="diag_crash_pill_none">بدون گزارش</string>
     <string name="diag_crash_pill_found">دارای گزارش</string>
-    <string name="auto_header_sub">زمان‌بندی خودکار، پشتیبان توقف و بیدارباش کم‌مصرف</string>
+    <string name="auto_header_sub">زمان‌بندی خودکار و بیدارباش کم‌مصرف</string>
     <string name="auto_active_pill">%1$d مورد فعال</string>
     <string name="auto_none_active_pill">۰ مورد فعال</string>
 
@@ -2932,6 +2947,8 @@
     <string name="auto_type_save_world_desc">ذخیره فوری دنیا روی دیسک</string>
     <string name="auto_type_world_backup_desc">بایگانی پوشه دنیا</string>
     <string name="auto_type_full_backup_desc">بایگانی کامل سرور</string>
+    <string name="auto_type_custom_backup_desc">بایگانی بخش‌های انتخاب‌شده در صفحه پشتیبان</string>
+    <string name="auto_type_webdav_sync_desc">بارگذاری جدیدترین پشتیبان در فضای ابری WebDAV</string>
     <string name="auto_type_optimize_chunks_desc">حذف چانک‌های بلااستفاده</string>
     <string name="auto_type_clean_logs_desc">حذف فایل‌های لاگ قدیمی</string>
     <string name="auto_type_broadcast_desc">ارسال پیام داخل بازی</string>

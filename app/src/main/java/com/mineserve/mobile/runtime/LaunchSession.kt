@@ -17,17 +17,28 @@ class LaunchSession(
     val id: String,
     val dirName: String,
     val logFile: File,
-    val startOffset: Long,
+    startOffset: Long,
     val startedAt: Long,
     /** 捕获文件不可用时回退 latest.log —— UI 必须提示「可能含少量历史行」 */
     val fellBackToLatestLog: Boolean = false,
     val javaVersion: String = ""
 ) {
     @Volatile
+    var startOffset: Long = startOffset
+        private set
+
+    @Volatile
     var frozenEndOffset: Long? = null
         private set
 
     val isFrozen: Boolean get() = frozenEndOffset != null
+
+    /** 日志文件在会话运行中发生轮转时，把未冻结会话的起点重置到新文件偏移（默认 0）。 */
+    fun resetStartOffset(newOffset: Long = 0L) {
+        if (frozenEndOffset == null) {
+            startOffset = newOffset.coerceAtLeast(0L)
+        }
+    }
 
     fun freeze(endOffset: Long) {
         if (frozenEndOffset == null) {

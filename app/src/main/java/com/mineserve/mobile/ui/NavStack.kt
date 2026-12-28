@@ -42,7 +42,11 @@ enum class SubPage {
     /** 外观设置：主题颜色、背景图片与色调提取、卡片毛玻璃、主题包入口。加在末尾保持栈兼容。 */
     Appearance,
     /** 内置 AI Agent 自主运维智能体对话页（从概览页顶栏与「更多」页置顶入口进入）。 */
-    AiAgent
+    AiAgent,
+    /** 内嵌 Web 管理面板配置页（默认关闭，PIN 登录，仅四项受限能力）。 */
+    WebAdmin,
+    /** Web 管理面板独立 FRP 配置编辑页（与网络页 FrpProfileEditor 列表隔离）。加在末尾保持返回栈兼容。 */
+    WebAdminFrpEditor
 }
 
 /**

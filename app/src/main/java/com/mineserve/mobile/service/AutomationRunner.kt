@@ -20,6 +20,7 @@ import com.mineserve.mobile.data.AutomationTask
 import com.mineserve.mobile.data.AutomationTaskType
 import com.mineserve.mobile.data.AutomationTriggerType
 import com.mineserve.mobile.data.AutomationTunnelScope
+import com.mineserve.mobile.data.BackupScopeItem
 import com.mineserve.mobile.data.FrpLocalTarget
 import com.mineserve.mobile.data.FrpProfileKind
 import com.mineserve.mobile.data.FrpProfiles
@@ -37,6 +38,7 @@ import com.mineserve.mobile.server.McServerController
 import com.mineserve.mobile.server.PowerNukkitXConfigManager
 import com.mineserve.mobile.server.PowerNukkitXLayout
 import com.mineserve.mobile.server.ServerPropertiesManager
+import com.mineserve.mobile.server.WebDavBackupSyncer
 import com.mineserve.mobile.server.WorldManager
 import com.mineserve.mobile.server.Worlds
 import com.mineserve.mobile.server.sendSaveWorld
@@ -419,6 +421,9 @@ object AutomationRunner {
                         BackupManager.BackupOrigin.Automatic,
                         task.retentionCount
                     )
+                    if (path != null && config.webDavEnabled) {
+                        WebDavBackupWorker.enqueueOneShot(context, config)
+                    }
                     reportBackupOutcome(context, task, path)
                 }
             }
@@ -436,7 +441,58 @@ object AutomationRunner {
                         BackupManager.BackupOrigin.Automatic,
                         task.retentionCount
                     )
+                    if (path != null && config.webDavEnabled) {
+                        WebDavBackupWorker.enqueueOneShot(context, config)
+                    }
                     reportBackupOutcome(context, task, path)
+                }
+            }
+
+            AutomationTaskType.CustomBackup -> {
+                if (!ExternalBackupStore.hasPermission(context)) {
+                    val msg = context.getString(R.string.auto_backup_no_permission)
+                    ExecutionOutcome(AutomationRunStatus.Failed, msg)
+                } else {
+                    val c = requireCore()
+                    val scopes = config.backupScopeItems.ifEmpty { BackupScopeItem.DefaultCustom }
+                    saveWorldIfRunning(termux, c)
+                    val path = BackupManager(termux).backupCustomToExternal(
+                        c.dirName,
+                        scopes,
+                        c.core.displayName,
+                        BackupManager.BackupOrigin.Automatic,
+                        task.retentionCount
+                    )
+                    if (path != null && config.webDavEnabled) {
+                        WebDavBackupWorker.enqueueOneShot(context, config)
+                    }
+                    reportBackupOutcome(context, task, path)
+                }
+            }
+
+            AutomationTaskType.WebDavSync -> {
+                if (config.webDavUrl.isBlank()) {
+                    ExecutionOutcome(AutomationRunStatus.Failed, "请先在备份页配置 WebDAV 服务器地址")
+                } else if (config.webDavWifiOnly && !isOnWifi(context)) {
+                    ExecutionOutcome(AutomationRunStatus.Skipped, context.getString(R.string.auto_skip_no_wifi))
+                } else {
+                    val outcome = WebDavBackupSyncer.syncLatestBackup(
+                        context = context,
+                        config = config,
+                        backupManager = BackupManager(termux),
+                        force = true,
+                        notifyOnFailure = false,
+                        logSink = { termux.emitLog(it) }
+                    )
+                    if (outcome.ok) {
+                        val suffix = if (outcome.prunedCount > 0) "（已清理 ${outcome.prunedCount} 份旧云端备份）" else ""
+                        ExecutionOutcome(
+                            AutomationRunStatus.Success,
+                            "已同步 ${outcome.uploadedFileName ?: "最新备份"}$suffix"
+                        )
+                    } else {
+                        ExecutionOutcome(AutomationRunStatus.Failed, outcome.error ?: "WebDAV 上传失败")
+                    }
                 }
             }
 
@@ -556,7 +612,11 @@ object AutomationRunner {
                     } else {
                         var runtime = FrpProfiles.applyTo(profile, config)
                         if (profile.kind == FrpProfileKind.CustomToml) {
-                            val aligned = FrpLocalTarget.align(runtime.frpConfigText, realPort)
+                            val aligned = FrpLocalTarget.align(
+                                runtime.frpConfigText,
+                                realPort,
+                                preservePorts = setOf(config.webAdminPort, config.mcpPort)
+                            )
                             if (aligned.changed > 0) {
                                 runtime = runtime.copy(frpConfigText = aligned.text)
                             }

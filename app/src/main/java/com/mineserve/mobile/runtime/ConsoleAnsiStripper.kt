@@ -10,17 +10,64 @@ object ConsoleAnsiStripper {
     private val ESC_SINGLE_REGEX = Regex("\\x1B[@-Z\\\\-_]")
 
     fun stripLine(raw: String): String {
-        val noOsc = OSC_REGEX.replace(raw, "")
-        val noCsi = CSI_REGEX.replace(noOsc, "")
-        val noEsc = ESC_SINGLE_REGEX.replace(noCsi, "")
-        val filtered = noEsc.filter { ch ->
-            ch == '\r' || ch == '\t' || (ch.code >= 0x20 && ch.code != 0x7F)
+        var hasEsc = false
+        var hasCr = false
+        var hasControl = false
+        for (i in 0 until raw.length) {
+            val ch = raw[i]
+            when {
+                ch == '\u001B' -> hasEsc = true
+                ch == '\r' -> hasCr = true
+                ch != '\t' && (ch.code < 0x20 || ch.code == 0x7F) -> hasControl = true
+            }
         }
-        // 终端进度条常用 '\r' 回到行首覆盖前面内容（含末尾携带 '\r' 的行）：取最后一个非空覆盖段
-        return if ('\r' in filtered) {
-            filtered.split('\r').lastOrNull { it.isNotEmpty() }.orEmpty()
+        // 绝大多数普通日志行不含 ESC / CR / 控制字符，零分配直接返回，避免高频创建原生 ICU RegexMatcher
+        if (!hasEsc && !hasCr && !hasControl) return raw
+
+        val afterEsc = if (hasEsc) {
+            val noOsc = OSC_REGEX.replace(raw, "")
+            val noCsi = CSI_REGEX.replace(noOsc, "")
+            ESC_SINGLE_REGEX.replace(noCsi, "")
         } else {
-            filtered
+            raw
         }
+
+        val filtered = if (hasEsc || hasControl) {
+            var needsFilter = false
+            for (i in 0 until afterEsc.length) {
+                val ch = afterEsc[i]
+                if (ch != '\r' && ch != '\t' && (ch.code < 0x20 || ch.code == 0x7F)) {
+                    needsFilter = true
+                    break
+                }
+            }
+            if (needsFilter) {
+                buildString(afterEsc.length) {
+                    for (i in 0 until afterEsc.length) {
+                        val ch = afterEsc[i]
+                        if (ch == '\r' || ch == '\t' || (ch.code >= 0x20 && ch.code != 0x7F)) {
+                            append(ch)
+                        }
+                    }
+                }
+            } else {
+                afterEsc
+            }
+        } else {
+            afterEsc
+        }
+
+        // 终端进度条常用 '\r' 回到行首覆盖前面内容（含末尾携带 '\r' 的行）：取最后一个非空覆盖段
+        if (!hasCr || filtered.indexOf('\r') < 0) return filtered
+        var end = filtered.length
+        while (end > 0) {
+            val prevCr = filtered.lastIndexOf('\r', end - 1)
+            val start = prevCr + 1
+            if (start < end) {
+                return if (start == 0 && end == filtered.length) filtered else filtered.substring(start, end)
+            }
+            end = prevCr
+        }
+        return ""
     }
 }

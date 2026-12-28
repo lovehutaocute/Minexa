@@ -122,4 +122,55 @@ class TrustStoreAndDiagnosticsTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `deviceCpuPercent caches proc stat unavailability after first miss and still reads when available`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("rt-diag-procstat").toFile()
+        try {
+            val ctx = testContext(tempRoot)
+            val installer = BootstrapInstaller(ctx)
+            val paths = RuntimePaths(ctx, installer, FclJreInstaller(ctx))
+            val logger = RuntimeSessionLogger(paths, CommandExecutor(installer) { paths.bundledLibDir })
+
+            fun newSampler() = RuntimeDiagnosticsSampler(
+                paths = paths,
+                logger = logger,
+                isInstallerReady = { false },
+                isCommandInstalled = { false },
+                processLock = Any(),
+                mcProcessProvider = { null },
+                mcPidProvider = { null },
+                setMcPid = {},
+                mcServerPidProvider = { null },
+                setMcServerPid = {}
+            )
+
+            // 1. Missing /proc/stat sets procStatUnavailable = true so subsequent calls skip /proc/stat
+            val deniedSampler = newSampler()
+            val missingStat = File(tempRoot, "no_such_proc_stat")
+            deniedSampler.procStatFile = missingStat
+            assertFalse(deniedSampler.procStatUnavailable)
+            deniedSampler.deviceCpuPercent()
+            assertTrue(deniedSampler.procStatUnavailable)
+
+            // Even if file appears later, cached denial prevents re-probing /proc/stat
+            missingStat.writeText("cpu  100 0 100 800 0 0 0 0 0 0\n")
+            deniedSampler.deviceCpuPercent()
+            assertTrue(deniedSampler.procStatUnavailable)
+
+            // 2. Readable /proc/stat stays enabled across first baseline tick and returns delta on second tick
+            val okSampler = newSampler()
+            val readableStat = File(tempRoot, "readable_proc_stat").apply {
+                writeText("cpu  100 0 100 800 0 0 0 0 0 0\n")
+            }
+            okSampler.procStatFile = readableStat
+            okSampler.deviceCpuPercent()
+            assertFalse(okSampler.procStatUnavailable)
+            readableStat.writeText("cpu  150 0 150 900 0 0 0 0 0 0\n")
+            assertEquals(50, okSampler.deviceCpuPercent())
+            assertFalse(okSampler.procStatUnavailable)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

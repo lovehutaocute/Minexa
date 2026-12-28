@@ -54,7 +54,11 @@ enum class AutomationTaskType {
     /** 停止内网穿透通道 */
     StopTunnel,
     /** 发送本地系统状态通知 */
-    SendNotification
+    SendNotification,
+    /** 按备份页已勾选的自定义范围备份至外部存储 */
+    CustomBackup,
+    /** 将最新本地备份立即上传至已配置的 WebDAV 云端 */
+    WebDavSync
 }
 
 /**

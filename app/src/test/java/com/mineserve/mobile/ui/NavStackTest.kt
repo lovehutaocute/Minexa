@@ -81,6 +81,14 @@ class NavStackTest {
     }
 
     @Test
+    fun webAdminFrpEditorSubPageRoundTripsWithProfileArg() {
+        val entry = NavEntry(SubPage.WebAdminFrpEditor, "panel-frp-1")
+        assertEquals("WebAdminFrpEditor#panel-frp-1", entry.encode())
+        assertEquals(entry, NavEntry.decode(entry.encode()))
+        assertEquals(false, entry.isRootLevel)
+    }
+
+    @Test
     fun dropsUnknownPagesInsteadOfCrashing() {
         // 旧版本残留 / 枚举被删时丢弃该层，而不是启动即崩
         assertNull(NavEntry.decode("SubPageThatNoLongerExists"))

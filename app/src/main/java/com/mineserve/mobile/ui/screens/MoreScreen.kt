@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Storage
@@ -125,6 +126,7 @@ fun MoreScreen(
     onCrashReports: () -> Unit,
     onWidgetSettings: () -> Unit,
     onMcp: () -> Unit,
+    onWebAdmin: () -> Unit = {},
     onFtp: () -> Unit,
     onAutomation: () -> Unit
 ) {
@@ -180,6 +182,15 @@ fun MoreScreen(
                     iconBg = IndigoSoft,
                     iconTint = Indigo,
                     onClick = onFtp
+                ),
+                MoreEntry(
+                    id = "webadmin",
+                    title = "Web 管理面板",
+                    description = "局域网与隧道 PIN 安全控制台",
+                    icon = Icons.Outlined.Public,
+                    iconBg = MintSoft,
+                    iconTint = Mint,
+                    onClick = onWebAdmin
                 )
             )
         ),

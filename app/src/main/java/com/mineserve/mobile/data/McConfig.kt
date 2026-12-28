@@ -588,9 +588,42 @@ enum class PhpVersion(
 }
 
 @Serializable
+enum class BackupScopeItem(
+    val code: Char,
+    val displayName: String,
+    val summary: String
+) {
+    Worlds('W', "世界存档", "主世界、下界、末地或基岩版 worlds/ 目录"),
+    Configs('C', "配置与权限", "server.properties、白名单、OP 权限、核心配置与 config/"),
+    Addons('A', "模组 / 插件 / 附加包", "mods/、plugins/、行为包、资源包与数据包"),
+    Core('K', "服务端核心与库", "server.jar、bedrock_server、libraries/、versions/ 与启动脚本"),
+    OtherFiles('O', "其他文件与目录", "服务器目录下除日志、锁文件与临时备份外的其余内容");
+
+    companion object {
+        val DefaultCustom: Set<BackupScopeItem> = setOf(Worlds, Configs, Addons)
+
+        fun toCodes(items: Set<BackupScopeItem>): String =
+            entries.filter { it in items }.map { it.code }.joinToString("")
+
+        fun fromCodes(codes: String): Set<BackupScopeItem> =
+            entries.filter { it.code in codes }.toSet()
+    }
+}
+
+@Serializable
 enum class AutoBackupType(val displayName: String) {
-    World("世界备份"),
+    World("仅世界"),
+    Custom("自定义范围"),
     Server("完整服务器")
+}
+
+/** WebDAV 远程备份的定时同步模式 */
+@Serializable
+enum class WebDavSyncScheduleMode {
+    /** 按固定间隔同步（精确到分钟，如每 30 分钟、每 1 小时 15 分钟） */
+    Interval,
+    /** 每天固定时刻同步（如每天 03:30） */
+    Daily
 }
 
 /**
@@ -843,6 +876,10 @@ data class McConfig(
     val autoBackupIntervalMin: Int = 0,
     /** 自动备份内容，默认仅备份世界以避免无意生成大型 ZIP。 */
     val autoBackupType: AutoBackupType = AutoBackupType.World,
+    /** 自定义备份范围勾选项（手动自定义备份与 AutoBackupType.Custom 共用）。 */
+    val backupScopeItems: Set<BackupScopeItem> = BackupScopeItem.DefaultCustom,
+    /** 手动备份时若服务器正在运行，先自动发送存盘指令再打包。 */
+    val backupSendSaveBeforeManual: Boolean = true,
     /** 保留的最大快照数量，超过则自动删除最旧的 */
     val maxSnapshots: Int = 10,
     /** Termux 环境/依赖下载源，默认镜像优先 */
@@ -902,7 +939,45 @@ data class McConfig(
      * 等于把端口暴露给同网段任意主机。需要手机以外的 AI 助手接入时，
      * 用户须显式开启。字段带默认值，老配置反序列化不受影响。
      */
-    val mcpAllowLan: Boolean = false
+    val mcpAllowLan: Boolean = false,
+    // ── WebDAV 远程备份 ──────────────────────────────────────
+    /** 启用 WebDAV 定时远程备份同步（密码存于 AndroidKeyStore，绝不落盘明文） */
+    val webDavEnabled: Boolean = false,
+    /** WebDAV 服务地址（如坚果云 https://dav.jianguoyun.com/dav/ 或 Nextcloud 地址） */
+    val webDavUrl: String = "",
+    /** WebDAV 用户名 */
+    val webDavUsername: String = "",
+    /** 远端保存子目录 */
+    val webDavRemotePath: String = "/MinexaBackups",
+    /** 远端保留最近 N 份备份（1–50） */
+    val webDavKeepCount: Int = 5,
+    /** 定时同步周期（小时，1–168；旧版兼容字段，实际间隔优先读 webDavSyncIntervalMinutes） */
+    val webDavSyncIntervalHours: Int = 6,
+    /** WebDAV 定时同步模式：按间隔（精确到分）或每天固定时刻 */
+    val webDavScheduleMode: WebDavSyncScheduleMode = WebDavSyncScheduleMode.Interval,
+    /** 按间隔同步时的分钟数（5–10080；0 表示兼容旧配置，自动折算为 webDavSyncIntervalHours * 60） */
+    val webDavSyncIntervalMinutes: Int = 0,
+    /** 每天固定同步的小时（0–23） */
+    val webDavDailyHour: Int = 3,
+    /** 每天固定同步的分钟（0–59） */
+    val webDavDailyMinute: Int = 0,
+    /** 自动同步仅在 Wi-Fi 下执行（保护移动流量） */
+    val webDavWifiOnly: Boolean = true,
+    // ── Web 管理面板（默认关闭，仅 4 项受限能力，PIN 存 AndroidKeyStore） ──
+    /** 是否启用内嵌 Web 管理面板（默认关闭） */
+    val webAdminEnabled: Boolean = false,
+    /** Web 管理面板监听端口（与 MCP 8931 隔离） */
+    val webAdminPort: Int = 8932,
+    /** 是否允许局域网/Tailscale 访问（false 仅监听 127.0.0.1，需配合隧道访问） */
+    val webAdminAllowLan: Boolean = false,
+    /** 是否允许免 PIN 只读查看服务器状态（开启后未登录仅可看状态，严禁任何管理操作与日志查看） */
+    val webAdminGuestStatusEnabled: Boolean = false,
+    /** Web 管理面板独立的 FRP 隧道配置列表（与网络页 frpProfiles 完全隔离） */
+    val webAdminFrpProfiles: List<FrpProfile> = emptyList(),
+    /** Web 管理面板独立的 STUN 直连隧道配置列表（与网络页 STUN 完全隔离，支持多实例） */
+    val webAdminStunProfiles: List<WebAdminStunProfile> = emptyList(),
+    /** PIN 变更版本号：修改或重置 PIN 时递增，自动令旧会话失效 */
+    val webAdminPinRevision: Int = 0
 ) {
     /**
      * 当前选用的运行环境 = 来源 + 版本。
@@ -954,6 +1029,11 @@ data class McConfig(
      */
     val prootProfile: ProotContainerProfile?
         get() = prootDistro.profileFor(selectedJavaVersion)
+
+    /** WebDAV 按间隔模式实际生效的分钟数（兼容旧版仅存小时的配置）。 */
+    val effectiveWebDavIntervalMinutes: Int
+        get() = (if (webDavSyncIntervalMinutes > 0) webDavSyncIntervalMinutes else webDavSyncIntervalHours * 60)
+            .coerceIn(5, 10_080)
 }
 
 /**

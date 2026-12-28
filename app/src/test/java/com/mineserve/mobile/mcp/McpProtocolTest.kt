@@ -82,10 +82,11 @@ class McpProtocolTest {
                 "upload_file", "extract_archive", "search_files", "file_hash",
                 // 模组与插件
                 "list_plugins", "search_plugins", "install_plugin", "toggle_plugin", "delete_plugin",
-                "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod",
+                "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod", "update_addons",
                 // 世界与备份
                 "list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks",
-                "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot", "backup_server",
+                "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot",
+                "backup_server", "sync_webdav_backup",
                 // BDS 专项
                 "get_bds_status", "init_bds_environment", "list_bds_addons", "toggle_bds_addon",
                 "list_bds_versions", "update_bds_core",
@@ -99,7 +100,7 @@ class McpProtocolTest {
                 "get_app_log", "clear_app_log", "get_last_run_log", "get_device_info",
                 "check_port", "http_probe",
                 // 网络与自动化
-                "get_tunnel_status", "control_tunnel", "get_ftp_status", "control_ftp",
+                "get_tunnel_status", "control_tunnel", "get_ftp_status", "control_ftp", "control_web_admin",
                 "list_automation_tasks", "run_automation_task", "toggle_automation_task",
                 "create_automation_task", "update_automation_task", "delete_automation_task",
                 // 应用配置与任务

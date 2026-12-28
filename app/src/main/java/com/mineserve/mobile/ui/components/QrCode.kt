@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,8 +52,8 @@ fun encodeQrBitmap(content: String, sizePx: Int = 720): Bitmap? {
             mapOf(
                 EncodeHintType.CHARACTER_SET to "UTF-8",
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-                // 静默区（白边）：不画的话相机找不到码的边界。2 模块是 zxing 推荐下限。
-                EncodeHintType.MARGIN to 2
+                // 静默区（白边）：ISO/IEC 18004 标准推荐 4 模块，屏幕反光与暗光下显著提升扫码成功率。
+                EncodeHintType.MARGIN to 4
             )
         )
         val w = matrix.width
@@ -86,8 +89,11 @@ fun QrCodeImage(
     size: Dp = 180.dp,
     padding: Dp = 12.dp
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, content) {
-        value = withContext(Dispatchers.Default) { encodeQrBitmap(content) }
+    if (content.isBlank()) return
+    // 切换二维码内容（如 TOML ↔ easytier://）时保留上一帧位图直到新图编码完成，避免布局闪烁跳动
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(content) {
+        bitmap = withContext(Dispatchers.Default) { encodeQrBitmap(content) }
     }
     val bmp = bitmap ?: return
 

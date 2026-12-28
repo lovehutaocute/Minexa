@@ -116,8 +116,12 @@ internal class TunnelControlsDelegate(
                 var runtime = FrpProfiles.applyTo(profile, cfg)
                 if (profile.kind == FrpProfileKind.CustomToml) {
                     // 自建 frp 的转发端口写在用户粘的那份文本里，多半还停在改端口之前的旧值。
-                    // 这里对齐**运行期副本**（保存的原文不动），否则隧道通了玩家也进不来。
-                    val aligned = FrpLocalTarget.align(runtime.frpConfigText, realPort)
+                    // 这里对齐**运行期副本**（保存的原文不动），但若指向 Web 管理面板或 MCP 端口则保留不动。
+                    val aligned = FrpLocalTarget.align(
+                        text = runtime.frpConfigText,
+                        realPort = realPort,
+                        preservePorts = setOf(cfg.webAdminPort, cfg.mcpPort)
+                    )
                     if (aligned.changed > 0) {
                         runtime = runtime.copy(frpConfigText = aligned.text)
                         tunnelManager.note(
@@ -311,7 +315,7 @@ internal class TunnelControlsDelegate(
         return EasyTierSettings.playerAddress(ip, realServerPort())
     }
 
-    /** 给玩家的整段说明。复制按钮与二维码用的是**同一份文本**，不允许各拼一套。 */
+    /** 给玩家的整段说明（人工阅读 / 复制发群）。 */
     fun easyTierShareText(): String {
         val cfg = config.value
         return str(
@@ -320,6 +324,78 @@ internal class TunnelControlsDelegate(
             cfg.easyTierNetworkSecret.trim(),
             easyTierAddress()
         )
+    }
+
+    /** 给玩家用 EasyTier GUI（如 EasyTier-EUI / 官方 easytier-gui）扫码或导入的标准 TOML 配置。 */
+    fun easyTierJoinToml(): String {
+        val cfg = config.value
+        return EasyTierSettings.toPlayerJoinToml(
+            networkName = cfg.easyTierNetworkName,
+            networkSecret = cfg.easyTierNetworkSecret
+        )
+    }
+
+    /** 给支持 `easytier://` URL Scheme 客户端扫码/点击导入的压缩协议链接。 */
+    fun easyTierShareUri(): String {
+        val cfg = config.value
+        return EasyTierSettings.toShareUri(
+            networkName = cfg.easyTierNetworkName,
+            networkSecret = cfg.easyTierNetworkSecret
+        )
+    }
+
+    /** 复制 EasyTier 玩家加入配置（TOML），可直接粘贴进 easytier-gui「作为文件编辑」或剪贴板导入。 */
+    fun copyEasyTierToml(context: android.content.Context) {
+        val toml = easyTierJoinToml()
+        if (toml.isBlank()) {
+            reportError(str(R.string.easytier_address_needs_name))
+            return
+        }
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("EasyTier TOML", toml))
+        reportMessage(str(R.string.easytier_toml_copied))
+    }
+
+    /** 导出 `.toml` 配置文件并调起系统分享（发给玩家后在官方 easytier-gui 点「导入配置」即可加入）。 */
+    fun shareEasyTierTomlFile(context: android.content.Context) {
+        val cfg = config.value
+        val toml = easyTierJoinToml()
+        if (toml.isBlank()) {
+            reportError(str(R.string.easytier_address_needs_name))
+            return
+        }
+        runCatching {
+            val dir = java.io.File(context.cacheDir, "easytier-share").apply { mkdirs() }
+            // 清掉旧临时文件，只保留当前分享的这一份
+            dir.listFiles()?.forEach { runCatching { it.delete() } }
+            val file = java.io.File(dir, EasyTierSettings.shareFileName(cfg.easyTierNetworkName))
+            file.writeText(toml, Charsets.UTF_8)
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                putExtra(android.content.Intent.EXTRA_SUBJECT, file.name)
+                clipData = android.content.ClipData.newRawUri(file.name, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = android.content.Intent.createChooser(
+                send,
+                str(R.string.easytier_guide_share_toml)
+            ).apply {
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+        }.onFailure { e ->
+            reportError(e.message ?: str(R.string.easytier_toml_share_failed))
+        }
     }
 
     fun startEasyTier() {

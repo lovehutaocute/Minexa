@@ -2,6 +2,7 @@ package com.mineserve.mobile.ui.vm
 
 import android.content.Context
 import com.mineserve.mobile.R
+import com.mineserve.mobile.data.BackupScopeItem
 import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.StorageLocation
 import com.mineserve.mobile.server.BackupManager
@@ -9,6 +10,7 @@ import com.mineserve.mobile.ui.McViewModel.RestoreConflict
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -25,12 +27,65 @@ internal class ExternalBackupsDelegate(
     private val reportMessage: (String) -> Unit,
     private val reportError: (String) -> Unit
 ) {
+    private val _externalBackupsVersion = MutableStateFlow(0L)
+    val externalBackupsVersion: StateFlow<Long> = _externalBackupsVersion.asStateFlow()
+
+    fun notifyExternalBackupsChanged() {
+        _externalBackupsVersion.value = _externalBackupsVersion.value + 1L
+    }
+
+    /** 扫描当前核心目录，预览每个自定义备份范围项包含的顶层文件/目录。 */
+    suspend fun inspectBackupScope(): BackupManager.ScopePreview? {
+        val dirName = activeDirName() ?: return null
+        return withContext(Dispatchers.IO) {
+            backupManager.inspectScopeEntries(dirName)
+        }
+    }
+
+    /** 按勾选范围执行备份（支持备份前存盘回调），返回生成的 zip 路径。 */
+    suspend fun backupWithScope(
+        scopes: Set<BackupScopeItem>,
+        beforeBackup: (suspend () -> Unit)? = null
+    ): String? {
+        val dirName = activeDirName() ?: run {
+            reportError(str(R.string.s212))
+            return null
+        }
+        if (scopes.isEmpty()) {
+            reportError("请至少选择一项要备份的内容")
+            return null
+        }
+        val coreTag = config.value.installedCores
+            .firstOrNull { it.dirName == dirName }?.core?.displayName
+        return try {
+            beforeBackup?.invoke()
+            val path = withContext(Dispatchers.IO) {
+                backupManager.backupCustomToExternal(
+                    dirName = dirName,
+                    scopes = scopes,
+                    coreTag = coreTag,
+                    origin = BackupManager.BackupOrigin.Manual
+                )
+            }
+            if (path != null) {
+                notifyExternalBackupsChanged()
+                reportMessage("备份完成：${File(path).name}")
+            } else {
+                reportError("所选范围内没有可备份的文件，或外部存储不可写")
+            }
+            path
+        } catch (e: Exception) {
+            reportError("备份失败：${e.message}")
+            null
+        }
+    }
+
     /** 创建 world 目录快照（zip 打包），返回快照文件路径或 null */
     suspend fun createSnapshot(): String? {
         val dirName = activeDirName() ?: return null
         return withContext(Dispatchers.IO) {
             backupManager.backupWorldToExternal(dirName, BackupManager.BackupOrigin.Manual)
-        }
+        }.also { if (it != null) notifyExternalBackupsChanged() }
     }
 
     /** 更新前备份存档（更新对话框「先备份存档」入口） */
@@ -58,6 +113,7 @@ internal class ExternalBackupsDelegate(
                     backupManager.backupWorldToExternal(dirName, BackupManager.BackupOrigin.Manual)
                 }
                 if (path != null) {
+                    notifyExternalBackupsChanged()
                     reportMessage(str(R.string.msg_world_backup_done, java.io.File(path).name))
                 } else {
                     reportError(str(R.string.err_world_backup_empty))
@@ -80,6 +136,7 @@ internal class ExternalBackupsDelegate(
                     backupManager.backupServerToExternal(dirName, coreTag, BackupManager.BackupOrigin.Manual)
                 }
                 if (path != null) {
+                    notifyExternalBackupsChanged()
                     reportMessage(str(R.string.msg_server_backup_done, java.io.File(path).name))
                 } else {
                     reportError(str(R.string.err_server_backup_fail))
@@ -103,36 +160,61 @@ internal class ExternalBackupsDelegate(
                 val ok = withContext(Dispatchers.IO) {
                     backupManager.deleteExternalBackup(name)
                 }
-                if (ok) reportMessage(str(R.string.msg_backup_deleted, name))
-                else reportError(str(R.string.err_backup_delete_fail, name))
+                if (ok) {
+                    notifyExternalBackupsChanged()
+                    reportMessage(str(R.string.msg_backup_deleted, name))
+                } else reportError(str(R.string.err_backup_delete_fail, name))
             } catch (e: Exception) {
                 reportError(str(R.string.err_backup_delete_fail, e.message))
             }
         }
     }
 
-    /** 从手机其他位置导入备份 zip 到外部备份目录（SAF 选择） */
-    fun importBackupToExternal(uri: android.net.Uri) {        scope.launch {
+    /** 从手机其他位置导入备份 zip 到外部备份目录（SAF 选择，校验完整性且不覆盖同名旧备份） */
+    fun importBackupToExternal(uri: android.net.Uri) {
+        scope.launch {
             try {
                 if (!com.mineserve.mobile.server.ExternalBackupStore.ensure()) {
                     reportError(str(R.string.err_ext_dir_unavailable))
                     return@launch
                 }
-                val fileName = withContext(Dispatchers.IO) {
+                val rawName = withContext(Dispatchers.IO) {
                     app.contentResolver.query(
                         uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
                     )?.use { c ->
                         if (c.moveToFirst()) c.getString(0) else null
-                    } ?: "backup_${System.currentTimeMillis()}.zip"
-                }
-                val safeName = fileName?.takeIf { it.endsWith(".zip") } ?: "backup_${System.currentTimeMillis()}.zip"
-                val target = java.io.File(com.mineserve.mobile.server.ExternalBackupStore.rootDir, safeName)
-                withContext(Dispatchers.IO) {
-                    app.contentResolver.openInputStream(uri)?.use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
                     }
                 }
-                reportMessage(str(R.string.msg_backup_imported, safeName))
+                val baseName = rawName?.let { File(it).name }
+                    ?.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && it.endsWith(".zip", ignoreCase = true) }
+                    ?: "backup_${System.currentTimeMillis()}.zip"
+                val root = com.mineserve.mobile.server.ExternalBackupStore.rootDir
+                var target = File(root, baseName)
+                if (target.exists()) {
+                    val stem = baseName.removeSuffix(".zip").removeSuffix(".ZIP")
+                    target = File(root, "${stem}_${System.currentTimeMillis()}.zip")
+                }
+                val tmp = File(root, ".${target.name}.import.tmp")
+                withContext(Dispatchers.IO) {
+                    if (tmp.exists()) tmp.delete()
+                    val ins = app.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("无法读取所选文件")
+                    ins.use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (!backupManager.validateZipFile(tmp)) {
+                        tmp.delete()
+                        throw IllegalStateException("导入的 ZIP 文件已损坏或格式无效")
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+                notifyExternalBackupsChanged()
+                reportMessage(str(R.string.msg_backup_imported, target.name))
             } catch (e: Exception) {
                 reportError(str(R.string.err_backup_import_fail, e.message))
             }
@@ -144,8 +226,10 @@ internal class ExternalBackupsDelegate(
         scope.launch {
             try {
                 val ok = withContext(Dispatchers.IO) { backupManager.renameExternalBackup(oldName, newName) }
-                if (ok) reportMessage(str(R.string.bk_rename_done, newName))
-                else reportError(str(R.string.bk_rename_fail))
+                if (ok) {
+                    notifyExternalBackupsChanged()
+                    reportMessage(str(R.string.bk_rename_done, newName))
+                } else reportError(str(R.string.bk_rename_fail))
             } catch (e: Exception) {
                 reportError(str(R.string.bk_rename_fail))
             }
@@ -167,6 +251,30 @@ internal class ExternalBackupsDelegate(
 
     private val _restoreConflict = kotlinx.coroutines.flow.MutableStateFlow<RestoreConflict?>(null)
     val restoreConflict: kotlinx.coroutines.flow.StateFlow<RestoreConflict?> = _restoreConflict.asStateFlow()
+
+    /** 从外部 zip 局部安全合并还原自定义范围备份（仅覆盖 zip 内包含的条目，不误删未备份内容）。 */
+    fun restoreCustomFromExternal(zipName: String) {
+        val dirName = activeDirName() ?: run { reportError(str(R.string.s212)); return }
+        val file = File(com.mineserve.mobile.server.ExternalBackupStore.rootDir, zipName)
+        scope.launch {
+            try {
+                if (!file.isFile) {
+                    reportError(str(R.string.err_restore_zip_missing, zipName))
+                    return@launch
+                }
+                val ok = withContext(Dispatchers.IO) {
+                    backupManager.restoreCustomFromExternal(file, dirName)
+                }
+                if (ok) {
+                    reportMessage("已按备份范围安全还原：$zipName（未包含在备份中的文件保持不变）")
+                } else {
+                    reportError("自定义备份还原失败：压缩包损坏或写入受限")
+                }
+            } catch (e: Exception) {
+                reportError("自定义备份还原失败：${e.message}")
+            }
+        }
+    }
 
     /** 从外部 zip 还原世界（zip 内 world/ 前缀） */
     fun restoreWorldFromExternal(zipName: String) {

@@ -218,21 +218,46 @@ internal class RuntimeSessionLogger(
         }
     }
 
+    fun onConsoleLogRotated(logFile: File) {
+        synchronized(sessionLogLock) {
+            closeSessionLogStreamLocked()
+            if (lastMcLogFile == logFile) {
+                lastMcLogStartOffset = 0L
+            }
+            val session = currentSession
+            if (session != null && !session.isFrozen && session.logFile == logFile) {
+                session.resetStartOffset(0L)
+            }
+        }
+    }
+
     fun prepareMcLogFile(serverDir: File): File {
-        synchronized(sessionLogLock) { closeSessionLogStreamLocked() }
         val file = File(serverDir, RuntimePaths.MC_CONSOLE_LOG_NAME)
-        file.parentFile?.mkdirs()
-        file.createNewFile()
-        lastMcLogFile = file
-        lastMcLogStartOffset = file.length()
-        currentSession = LaunchSession(
-            id = "${System.currentTimeMillis()}-${serverDir.name}",
-            dirName = serverDir.name,
-            logFile = file,
-            startOffset = lastMcLogStartOffset,
-            startedAt = System.currentTimeMillis()
-        )
+        synchronized(sessionLogLock) {
+            closeSessionLogStreamLocked()
+            file.parentFile?.mkdirs()
+            rotateConsoleLogIfNeeded(file)
+            file.createNewFile()
+            lastMcLogFile = file
+            lastMcLogStartOffset = file.length()
+            currentSession = LaunchSession(
+                id = "${System.currentTimeMillis()}-${serverDir.name}",
+                dirName = serverDir.name,
+                logFile = file,
+                startOffset = lastMcLogStartOffset,
+                startedAt = System.currentTimeMillis()
+            )
+        }
         return file
+    }
+
+    private fun rotateConsoleLogIfNeeded(file: File) {
+        if (!file.isFile || file.length() <= CONSOLE_LOG_MAX_BYTES) return
+        val prev = File(file.parentFile, file.name + ".1")
+        runCatching { prev.delete() }
+        if (!runCatching { file.renameTo(prev) }.getOrDefault(false)) {
+            runCatching { FileOutputStream(file, false).close() }
+        }
     }
 
     suspend fun readRecentMcLog(
@@ -281,6 +306,7 @@ internal class RuntimeSessionLogger(
         private const val APP_LOG_QUEUE_LIMIT = 4096
         private const val INSTALL_CAPTURE_MAX_LINES = 4000
         private const val APP_LOG_MAX_BYTES = 4L * 1024 * 1024
+        internal const val CONSOLE_LOG_MAX_BYTES = ServerProcessRunner.DEFAULT_MAX_LOG_BYTES
         private const val LOG_TAIL_WINDOW_BYTES = 256L * 1024L
         private val APP_LOG_KEEP_MARKERS = listOf(
             "[startMc]", "[bootstrap]", "[java]", "[crash]", "[restart]", "[core]",

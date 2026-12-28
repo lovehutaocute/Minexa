@@ -3,7 +3,10 @@ package com.mineserve.mobile.server.tunnel
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.StandardSocketOptions
 import java.security.SecureRandom
@@ -13,7 +16,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * STUN（RFC 5389）over TCP 的最小实现，用于 NAT1（全锥形 NAT）打洞。
+ * STUN（RFC 5389）over TCP 的实现，用于 NAT1（全锥形 NAT）打洞。
  *
  * 与常见的 STUN over UDP 不同，这里刻意走 **TCP**：隧道要接受的是 TCP 入站
  * 连接（Minecraft Java 版），只有用 TCP 向 STUN 服务器发起探测，NAT 才会为
@@ -25,43 +28,80 @@ object StunClient {
     const val DEFAULT_PORT = 3478
 
     /**
-     * 内置的 STUN 服务器列表。
+     * 内置的纯 STUN 服务器列表（均经实网验证支持 **TCP** 3478）。
      *
-     * 列表内每一台都经实网验证支持 **TCP** 3478 —— 大量常见 STUN 服务器
-     * （stun.l.google.com、stun.miwifi.com、stun.qq.com、stun.ekiga.net 等）
-     * 只提供 UDP，TCP 连得上却永远不回包，放进列表只会白等一轮超时。
-     * 顺序即尝试顺序。
-     *
-     * ⚠️ **刻意不放 TURN 服务器**（原先列表里的 `turn.cloudflare.com`、
-     * `global.turn.twilio.com` 已移除）。它们同样会应答 Binding Request，看上去
-     * 完全可用，但那是 **TURN** 不是 STUN：连接被当作一次「未认证的会话」管理，
-     * 过一阵就会被服务端单方面关掉。对一次性的探测无所谓，对本功能却致命 ——
-     * 隧道把这条连接当作**保活长连接**用（见 [StunTcpSession] 的说明），被掐一次
-     * 就得整条重建、公网端口随之改变。2026-10-16 的隧道日志正是如此：
-     * 两次探测都由 `global.turn.twilio.com` 胜出，随后「保活连接已断开」。
+     * 顺序即默认尝试顺序。刻意不放 TURN 服务器（`turn.*` / `global.turn.*`），
+     * 以便在退化到 STUN 长连接保活模式时尽量减少被对端单方面掐断的概率。
      */
     val DEFAULT_SERVERS = listOf(
         "fwa.lifesizecloud.com",
+        "stun.radiojar.com",
         "stun.freeswitch.org",
         "stun.nextcloud.com",
-        "stun.telnyx.com",
         "stun.sonetel.com",
-        "stun.voip.blackberry.com"
+        "stun.voip.blackberry.com",
+        "stun.fitauto.ru",
+        "stun.telnyx.com",
+        "stun.hot-chilli.net"
     )
 
-    private const val MAGIC_COOKIE_1 = 0x21
-    private const val MAGIC_COOKIE_2 = 0x12
-    private const val MAGIC_COOKIE_3 = 0xA4
-    private const val MAGIC_COOKIE_4 = 0x42
+    /**
+     * 仅用于**一次性地址探测**的高可用补充节点（含国内低延迟 80 端口与 Anycast 节点）。
+     *
+     * 为什么与 [DEFAULT_SERVERS] 分开：
+     * - 校园网/企业网/部分宽带会封锁 TCP 3478，但放行 TCP 80；`turn.cloud-rtc.com:80`
+     *   在国内实测 ~70ms 且走 80 端口，可显著提升首轮探测成功率与速度。
+     * - TURN 节点不适合当长连接保活对端，但如今 NAT 保活已解耦给独立 HTTP Keep-Alive
+     *   （[StunHttpKeepAlive]），探测只做「一问一答」即可关闭，TURN 节点的短连接特性
+     *   不再影响稳定性或端口保持。
+     */
+    val EXTRA_PROBE_SERVERS = listOf(
+        "turn.cloud-rtc.com:80",
+        "turn.cloudflare.com",
+        "global.turn.twilio.com"
+    )
 
-    /** 单条 STUN 消息不会很大；超出上限说明对端根本不是 STUN 服务器。 */
+    /** 默认探测全集：纯 STUN + 80 端口/Anycast 补充节点，去重保序。 */
+    fun defaultProbeServers(): List<StunServer> =
+        (DEFAULT_SERVERS + EXTRA_PROBE_SERVERS).mapNotNull { parseServer(it) }.distinct()
+
+    /** 纯 STUN 列表（退化为 STUN 保活时优先选用）。 */
+    fun defaultPureStunServers(): List<StunServer> =
+        DEFAULT_SERVERS.mapNotNull { parseServer(it) }.distinct()
+
     private const val MAX_BUFFER = 8192
-
     internal const val HEADER_SIZE = 20
-
     internal val MAGIC_COOKIE: ByteArray = byteArrayOf(0x21, 0x12, 0xA4.toByte(), 0x42)
 
-    private val random = SecureRandom()
+    // ── 轻量 DNS 缓存（避免重连时因 DNS 瞬时抖动丢掉本地端口） ──
+
+    private data class CachedDns(val address: InetAddress, val expiresAt: Long)
+
+    private const val DNS_CACHE_TTL_MS = 5 * 60 * 1000L
+    private val dnsCache = ConcurrentHashMap<String, CachedDns>()
+
+    /**
+     * 解析服务器 IPv4 地址（优先取 IPv4，带 5 分钟缓存）。
+     *
+     * STUN 直连绑定的是 IPv4 映射，若域名同时有 A 和 AAAA 记录，`InetSocketAddress(host, port)`
+     * 在双栈网络下可能连上 IPv6，导致 STUN 返回 IPv6 映射（被本实现忽略）而白白失败。
+     * 显式筛选 [Inet4Address] 可直接提升双栈（5G / 家庭 IPv6）环境下的探测成功率。
+     */
+    internal fun resolveIpv4(host: String): InetAddress {
+        val now = System.currentTimeMillis()
+        dnsCache[host]?.let { cached ->
+            if (cached.expiresAt > now) return cached.address
+        }
+        val all = InetAddress.getAllByName(host)
+        val ipv4 = all.firstOrNull { it is Inet4Address } ?: all.first()
+        dnsCache[host] = CachedDns(ipv4, now + DNS_CACHE_TTL_MS)
+        return ipv4
+    }
+
+    /** 连接失败时失效对应域名的 DNS 缓存，防止连到已迁移的旧 IP。 */
+    internal fun invalidateDns(host: String) {
+        dnsCache.remove(host)
+    }
 
     /**
      * 解析一行服务器配置：接受 `host`、`host:port`，以及带 `stun://` 前缀的写法。
@@ -100,6 +140,65 @@ object StunClient {
             .toList()
 }
 
+/**
+ * STUN / KeepAlive / 监听套接字共用的端口复用选项工具。
+ *
+ * ## 为什么必须同时尽力启用 `SO_REUSEADDR` 和 `SO_REUSEPORT`
+ *
+ * Linux 内核在 `inet_csk_bind_conflict` 中规定：
+ * - 若同一本地端口 P 上已经存在 `TCP_LISTEN` 套接字，新的出站套接字要 `bind(P)`，
+ *   **必须双方都带有 `SO_REUSEPORT`** 才能放行（仅有 `SO_REUSEADDR` 会报 `EADDRINUSE`）。
+ * - 双方都启用 `SO_REUSEPORT` 后（Android 13+ / Linux），保活重连和周期 STUN 复检
+ *   可以**完全不关闭监听套接字**直接复用本地端口 P —— 零入站断窗、零踢人、端口不变概率拉满。
+ * - 在 Android 8–12（API 26–32）或 Windows JVM 上 `StandardSocketOptions.SO_REUSEPORT`
+ *   不可用，本工具会静默回退到 `SO_REUSEADDR` 并返回 `false`，由上层走兼容路径。
+ */
+internal object StunSocketOptions {
+
+    /**
+     * 判断当前运行环境是否支持 `java.net.Socket#setOption`（JDK 9+ JVM 或 Android 13+ / API 33+）。
+     *
+     * 在本地 JVM 单测里 `Build.VERSION.SDK_INT` 为 0（android.jar stub 常量），因此
+     * `SDK_INT == 0` 视为桌面 JVM，可以调用 `setOption`；在 Android 真机上仅 API >= 33 调用。
+     */
+    private fun supportsJavaNetSetOption(): Boolean {
+        val sdk = try {
+            android.os.Build.VERSION.SDK_INT
+        } catch (_: Throwable) {
+            0
+        }
+        return sdk == 0 || sdk >= android.os.Build.VERSION_CODES.TIRAMISU
+    }
+
+    /** 给普通出站 [Socket] 设置 `SO_REUSEADDR` 并尽力启用 `SO_REUSEPORT`。返回是否启用了 `SO_REUSEPORT`。 */
+    @android.annotation.SuppressLint("NewApi")
+    fun enableReuse(socket: Socket): Boolean {
+        runCatching { socket.reuseAddress = true }
+        if (!supportsJavaNetSetOption()) return false
+        runCatching { socket.setOption(StandardSocketOptions.SO_REUSEADDR, true) }
+        return try {
+            socket.setOption(StandardSocketOptions.SO_REUSEPORT, true)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** 给监听 [ServerSocket] 设置 `SO_REUSEADDR` 并尽力启用 `SO_REUSEPORT`。返回是否启用了 `SO_REUSEPORT`。 */
+    @android.annotation.SuppressLint("NewApi")
+    fun enableReuse(serverSocket: ServerSocket): Boolean {
+        runCatching { serverSocket.reuseAddress = true }
+        if (!supportsJavaNetSetOption()) return false
+        runCatching { serverSocket.setOption(StandardSocketOptions.SO_REUSEADDR, true) }
+        return try {
+            serverSocket.setOption(StandardSocketOptions.SO_REUSEPORT, true)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}
+
 /** 一台 STUN 服务器。 */
 data class StunServer(val host: String, val port: Int = StunClient.DEFAULT_PORT) {
     override fun toString(): String = if (port == StunClient.DEFAULT_PORT) host else "$host:$port"
@@ -114,25 +213,13 @@ data class StunMappedAddress(val host: String, val port: Int) {
 class StunException(message: String) : IOException(message)
 
 /**
- * 与单台 STUN 服务器之间的一条 **长连接** TCP 会话。
+ * 与单台 STUN 服务器之间的一条 TCP 会话。
  *
- * ## 为什么必须保持长连接
+ * 既可以用于一次性探测（获取 `(localAddress, localPort)` 与公网映射后立刻关闭，
+ * 把保活交给独立的 [StunHttpKeepAlive]），也可以在不支持 HTTP 保活的环境下退化为
+ * STUN 长连接保活会话。
  *
- * NAT 映射由出站流量创建，并在空闲一段时间后回收。要让映射一直有效，就得
- * 持续有流量经过「本地端口 P」。Windows 版 MSL 的做法是每 15 秒用 P 作为源
- * 端口新建一条到公网 80 端口的连接；但该做法在 **Linux/Android 上不可行**：
- *
- * - Linux 内核的 bind 冲突检查中，若已存在的同端口 socket 处于 `TCP_LISTEN`
- *   状态，则新 bind 必须双方都带 `SO_REUSEPORT` 才不冲突。而 Android 的
- *   `ServerSocket` 默认只设 `SO_REUSEADDR` 不设 `SO_REUSEPORT`；
- * - 反过来，若已存在的 socket 处于 **ESTABLISHED** 且双方都带 `SO_REUSEADDR`，
- *   则不冲突——`ServerSocket.bind` 在 POSIX 上默认设置 `SO_REUSEADDR`。
- *
- * 因此这里改为：**探测用的这条连接本身就是保活连接**，连上后立刻给它打上
- * `SO_REUSEADDR`，使随后把监听套接字绑定到同一本地端口 P 得以成功；之后周期性
- * 在这条连接上重发 Binding Request，既保活了 NAT 映射，又能顺带发现公网地址变化。
- *
- * 所有阻塞 IO 都在调用方指定的线程上执行，本类自身不创建线程。
+ * 所有阻塞 IO 都在调用方指定的线程上执行，本类自身不创建额外业务线程（仅一条守护读线程）。
  */
 class StunTcpSession private constructor(
     private val socket: Socket,
@@ -141,74 +228,41 @@ class StunTcpSession private constructor(
     /**
      * 想要复用旧本地端口却没占到时，内核给出的原因。
      *
-     * `null` = 没尝试复用，或复用成功。日志需要它才能说清「公网地址为什么变了」——
-     * 光写「实得 34808」看不出是端口被占、还是 bind 被内核拒绝。
+     * `null` = 没尝试复用，或复用成功。
      */
-    val bindNote: String? = null
+    val bindNote: String? = null,
+    /** 本连接是否成功启用了 `SO_REUSEPORT`。 */
+    val reusePortEnabled: Boolean = false
 ) {
 
     companion object {
         /** 单条 STUN 消息不会很大，超出上限说明对端不是 STUN 服务器。 */
         private const val MAX_READ_BUFFER = 8192
+
         /**
-         * 建立会话：向 STUN 服务器发起 TCP 连接，并完成端口复用准备。
+         * 建立会话：向 STUN 服务器发起 TCP 连接，并完成 `SO_REUSEADDR` / `SO_REUSEPORT` 准备。
          *
-         * ## 关于本地端口
-         *
-         * 这里**刻意不指定**本地端口，由内核分配一个临时端口 P。NAT 会为这个 P
-         * 建立映射，随后隧道就把 `ServerSocket` 绑到 P 上——**入站连接到达的是 P，
-         * 转发目标是 MC 服务端端口，两者不同**。（早先的版本试图把探测连接绑到
-         * MC 端口上，那是错的：MC 服务端正监听该端口，bind 必然 EADDRINUSE。）
-         *
-         * ## 为什么连接后要设 SO_REUSEADDR
-         *
-         * 映射建立后，服务端 socket 还要把 `ServerSocket` 绑到**同一个本地端口 P**。
-         * Linux 内核的 bind 冲突检查在既有 socket 处于 ESTABLISHED 时，要求双方都带
-         * `SO_REUSEADDR`（`ServerSocket.bind` 默认会设，探测连接需要手动补）。
-         * 因此在 connect 之后立刻补设，后续绑定才能成功。
-         *
-         * 失败时抛 [StunException]，由上层换一台服务器重试。
-         *
-         * ## [reuseLocalPort]：保住公网端口的关键
-         *
-         * 指定本地端口时，新连接会**先 `bind` 到该端口再 connect**。这一步是
-         * 「隧道重建后公网地址不变」的唯一手段：本地端口相同 + STUN 服务器相同
-         * 意味着五元组完全相同，NAT 只能复用既有映射，也就给出同一个外部端口。
-         * 否则内核会随机挑一个新的临时端口，公网端口必然跟着变。
-         *
-         * `SO_REUSEADDR` **必须在 bind 之前设置**：Linux 只在该标志存在时允许
-         * `bind` 处于 `TIME_WAIT` 的端口（我们自己发起关闭时旧端口会落到该状态）。
-         * 另外，被玩家占用的已建立连接同样持有该本地端口，它们从监听套接字继承了
-         * `SO_REUSEADDR`，因此这里带上该标志才能绑得上。
-         *
-         * 端口保不住时**不影响可用性**：bind 失败会退回随机端口；bind 成功但
-         * connect 失败（个别系统不允许 bind 固定端口后再 connect，Windows 会报
-         * `Address already in use`）也会整条重试一次。地址稳定是尽力而为，
-         * 不能因此让隧道起不来。
+         * @param reuseLocalPort 指定时先 `bind` 到该本地端口再 `connect`，用于保住公网端口不变或
+         *   对多台 STUN 服务器做同端口 NAT 类型交叉验证。
+         * @param allowRandomFallback 当 [reuseLocalPort] 无法抢占时是否回退到内核随机端口。
+         *   多服务器轮换保端口场景传 `false`（换下一台服务器继续保旧端口，而不是过早退回随机端口）。
          */
         fun connect(
             server: StunServer,
             connectTimeoutMs: Int = 5000,
-            reuseLocalPort: Int? = null
+            reuseLocalPort: Int? = null,
+            allowRandomFallback: Boolean = true
         ): StunTcpSession {
             if (reuseLocalPort != null) {
-                // 抢占旧端口有竞态：上一条连接（或它 accept 出来的玩家连接）刚关闭时，
-                // 端口可能还残留几十毫秒。实测 2026-10-17 的日志里就出现过一次
-                // 「原本地端口未占到（实得 34808）」，公网地址随之变化。
-                // 端口一旦丢掉就再也拿不回来（下次只能拿到另一个随机端口），
-                // 所以这里值得多试几次——只在**端口没抢到**时重试，总共约半秒。
                 var lastReason: String? = null
                 for (attempt in 0 until portReuseAttempts) {
-                    // connect 抛异常时要分清两类原因：
-                    //  - 服务器不可达（超时/拒绝连接）⇒ 立刻抛给上层换服务器，重试只是把失败拖慢 4 倍；
-                    //  - **端口本身拿不到** ⇒ 旧连接刚关时端口可能还在 TIME_WAIT，内核会用
-                    //    EADDRNOTAVAIL（Linux/Android）/ WSAEADDRINUSE（Windows）直接拒绝同一
-                    //    四元组重建。这是「端口没抢到」，与 bind 被拒等价，走同一条退路：
-                    //    重试几次，实在不行退回随机端口 —— 隧道必须起得来，端口漂移可以接受。
                     val reused = try {
                         openSession(server, connectTimeoutMs, reuseLocalPort)
                     } catch (e: Exception) {
-                        if (!isPortUnavailable(e)) throw StunException(e.message ?: e.toString())
+                        if (!isPortUnavailable(e)) {
+                            StunClient.invalidateDns(server.host)
+                            throw StunException(e.message ?: e.toString())
+                        }
                         lastReason = e.message ?: "端口暂不可用"
                         if (attempt < portReuseAttempts - 1) {
                             runCatching { Thread.sleep(portReuseBackoffMs[attempt].toLong()) }
@@ -216,25 +270,32 @@ class StunTcpSession private constructor(
                         continue
                     }
                     if (reused.localPort == reuseLocalPort) return reused
-                    // 绑到了别的端口（bind 被拒/端口被占）：关掉重来，否则这条连接会
-                    // 占着一个随机端口，反而让公网地址白白改变。
                     lastReason = reused.bindNote ?: "内核未分配该端口"
                     reused.close()
                     if (attempt < portReuseAttempts - 1) {
                         runCatching { Thread.sleep(portReuseBackoffMs[attempt].toLong()) }
                     }
                 }
-                // 实在保不住：退回随机端口，功能不受影响（只是公网端口会变）。
-                return openSession(server, connectTimeoutMs, null, lastReason)
+                if (!allowRandomFallback) {
+                    throw StunException("无法复用本地端口 $reuseLocalPort（${lastReason ?: "端口暂不可用"}）")
+                }
+                return try {
+                    openSession(server, connectTimeoutMs, null, lastReason)
+                } catch (e: Exception) {
+                    StunClient.invalidateDns(server.host)
+                    throw StunException(e.message ?: e.toString())
+                }
             }
             return try {
                 openSession(server, connectTimeoutMs, null)
             } catch (e: Exception) {
+                StunClient.invalidateDns(server.host)
                 throw StunException(e.message ?: e.toString())
             }
         }
 
-        /** 建立一条会话：可选先占住 [localPort]，随后 connect 并启动读线程。 */        private fun openSession(
+        /** 建立一条会话：可选先占住 [localPort]，随后 connect 并启动读线程。 */
+        private fun openSession(
             server: StunServer,
             connectTimeoutMs: Int,
             localPort: Int?,
@@ -242,76 +303,43 @@ class StunTcpSession private constructor(
         ): StunTcpSession {
             val socket = Socket()
             var bindNote = bindFailure
+            var reusePort = false
             try {
                 socket.tcpNoDelay = true
-                // bind 失败不抛异常：此时 socket 仍是未绑定状态，随后的 connect 会让
-                // 内核重新分配随机端口，功能不受影响，只是公网端口会变。
-                if (localPort != null) bindNote = bindLocalPort(socket, localPort)
-                socket.connect(InetSocketAddress(server.host, server.port), connectTimeoutMs)
-                enableReuseAddress(socket)
+                runCatching { socket.keepAlive = true }
+                // 必须在 bind / connect 之前设置 SO_REUSEADDR + SO_REUSEPORT
+                reusePort = StunSocketOptions.enableReuse(socket)
+                if (localPort != null) {
+                    // 绑定失败直接抛出（由上层 connect() 决定短重试或回退随机端口），
+                    // 避免绑定失败后还对远端 STUN 服务器发起无意义的随机端口连接。
+                    socket.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), localPort))
+                }
+                val remoteIp = StunClient.resolveIpv4(server.host)
+                socket.connect(InetSocketAddress(remoteIp, server.port), connectTimeoutMs)
+                // 连接后再补设一次，保证底层 fd 在所有 Android 版本上均带有复用标志
+                if (!reusePort) {
+                    reusePort = StunSocketOptions.enableReuse(socket)
+                } else {
+                    StunSocketOptions.enableReuse(socket)
+                }
             } catch (e: Exception) {
                 runCatching { socket.close() }
                 throw e
             }
-            val session = StunTcpSession(socket, server.toString(), bindNote)
+            val session = StunTcpSession(socket, server.toString(), bindNote, reusePort)
             session.startReader()
             return session
         }
 
-        /**
-         * 给已连接的 socket 打上 `SO_REUSEADDR`。
-         *
-         * bind 冲突检查读取的是对端 socket **当前** 的 `sk_reuse` 标志，因此在
-         * connect 之后设置同样有效——这正是本实现能在保活连接存活期间把监听
-         * 套接字绑定到同一本地端口的原因。
-         *
-         * 注意这里用的是 `java.net.StandardSocketOptions.SO_REUSEADDR`（类型为
-         * `SocketOption<Boolean>`），而不是 `java.net.SocketOptions.SO_REUSEADDR`
-         * ——后者只是个 `int` 常量，`Socket.setOption` 并不接受它。在 Android 上
-         * `StandardSocketOptions.SO_REUSEADDR` 底层映射到 `SOL_SOCKET` 的
-         * `SO_REUSEADDR`，正是内核 bind 冲突检查所读的那个标志。
-         */
-        private fun enableReuseAddress(socket: Socket) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                socket.setOption(StandardSocketOptions.SO_REUSEADDR, true)
-            } else {
-                // Android 9–12 (API 28–32) 没有 java.net.Socket#setOption（API 33 新增），
-                // 直接调 reuseAddress = true 同样设置内核 SOL_SOCKET / SO_REUSEADDR。
-                socket.reuseAddress = true
-            }
-        }
-
-        /**
-         * 尽力把 socket 绑到指定本地端口。
-         *
-         * 返回 `null` 表示成功，否则返回失败原因（供日志说明「公网地址为什么变了」）。
-         * `reuseAddress` 必须**先于** `bind` 设置（见 [connect] 的说明）；这里的
-         * `InetSocketAddress(port)` 是通配地址，不限定源 IP。
-         */
-        private fun bindLocalPort(socket: Socket, port: Int): String? = try {
-            socket.reuseAddress = true
-            socket.bind(InetSocketAddress(port))
-            null
-        } catch (e: Exception) {
-            "${e.message ?: e.toString()}"
-        }
-
-        /**
-         * 这个异常是不是「本地端口暂时拿不到」。
-         *
-         * 只有这一类才值得在固定端口上重试；服务器不可达（超时 / 拒绝连接）必须立刻抛出，
-         * 否则一次连不上会被拖成 [portReuseAttempts] 倍耗时。
-         *
-         * 判据是异常类型 + 消息：Linux/Android 用 `EADDRNOTAVAIL`（Cannot assign requested
-         * address），Windows 用 `WSAEADDRINUSE`（Address already in use）。JVM 不会把 errno
-         * 暴露出来，只能按文案匹配，因此这里宽松匹配，宁可笑纳「不像网络故障」的异常。
-         */
-        private fun isPortUnavailable(e: Exception): Boolean {
+        /** 判断异常是否属于「本地端口暂时拿不到」（值得在固定端口上短重试）。 */
+        internal fun isPortUnavailable(e: Exception): Boolean {
             if (e is java.net.BindException) return true
             val msg = (e.message ?: "").lowercase()
             return msg.contains("cannot assign requested address") ||
                 msg.contains("address already in use") ||
-                msg.contains("bind failed")
+                msg.contains("bind failed") ||
+                msg.contains("eaddrnotavail") ||
+                msg.contains("eaddrinuse")
         }
 
         /** 占用旧端口的重试次数与间隔（毫秒）：端口残留通常只有几十毫秒。 */
@@ -321,6 +349,9 @@ class StunTcpSession private constructor(
 
     /** 本地端口 —— NAT 映射的内侧端点，隧道监听套接字要绑定的就是它。 */
     val localPort: Int get() = socket.localPort
+
+    /** 本地出站 IP（如 Wi-Fi 局域网 IP），供 UPnP 映射与网络切换检测使用。 */
+    val localHostAddress: String get() = socket.localAddress?.hostAddress.orEmpty()
 
     private val pending = ConcurrentHashMap<String, PendingTxn>()
     private val alive = AtomicBoolean(true)
@@ -349,9 +380,6 @@ class StunTcpSession private constructor(
     private fun startReader() {
         val thread = Thread({ readLoop() }, "stun-reader")
         thread.isDaemon = true
-        // 最后一道闸：readLoop 内部已全量捕获 Throwable，但只要有任何一条漏出去，
-        // Android 就会走默认未捕获异常处理器杀掉整个进程（用户看到的是「闪退」，
-        // 而不是「隧道断了」）。这条线程只负责守护连接，出任何事都让它静默失效。
         thread.setUncaughtExceptionHandler { _, e ->
             shutdown("探测连接读线程异常：${e.message}")
         }
@@ -360,17 +388,8 @@ class StunTcpSession private constructor(
 
     private fun readLoop() {
         val chunk = ByteArray(4096)
-        // 与 EdgeCube 的 `_buffer`（List<int>）等价：只保存**尚未凑成完整消息的残片**，
-        // 每次收到数据后立刻把完整消息切走，因此正常情况下它始终只有几字节。
-        // 若改用固定大小的数组并按其占用量判死，长连接下会把正常的残余误判成
-        // 「非 STUN 服务器」而断开——这正是此前「跑一阵就重连」的原因。
         val pendingBytes = java.io.ByteArrayOutputStream()
         try {
-            // ⚠️ getInputStream() 必须在 try 内。close() 与 startReader() 之间有竞态：
-            // 并行探测（S0.3）下多台服务器几乎同时握手成功，没抢到先手的那台会被
-            // 立刻 close()，而此时它的读线程可能还没被调度到这一行。对已关闭的
-            // socket 取流会抛 SocketException("Socket is closed")，一旦逃出本线程，
-            // Android 默认未捕获异常处理器会直接杀进程（2026-10-16 实测崩溃栈）。
             val input: InputStream = socket.getInputStream()
             while (true) {
                 val read = input.read(chunk)
@@ -381,41 +400,36 @@ class StunTcpSession private constructor(
                 pendingBytes.write(chunk, 0, read)
                 val data = pendingBytes.toByteArray()
 
-                // 按 STUN 分帧规则逐条切出完整消息。
                 var offset = 0
                 while (data.size - offset >= StunClient.HEADER_SIZE) {
                     val payloadLength = ((data[offset + 2].toInt() and 0xFF) shl 8) or
                         (data[offset + 3].toInt() and 0xFF)
+                    if (payloadLength > MAX_READ_BUFFER) {
+                        shutdown("响应长度异常（$payloadLength 字节，非 STUN 服务器？）")
+                        return
+                    }
                     val total = StunClient.HEADER_SIZE + payloadLength
                     if (data.size - offset < total) break
                     handleMessage(data, offset, total)
                     offset += total
                 }
 
-                // 只保留未消费的残片；全部消费完则清空。
                 pendingBytes.reset()
                 if (offset < data.size) {
                     pendingBytes.write(data, offset, data.size - offset)
                 }
-                // 残片超过上限说明对端不是 STUN 服务器（正常 STUN 消息都很小）。
                 if (pendingBytes.size() > MAX_READ_BUFFER) {
                     shutdown("响应数据异常（非 STUN 服务器？）")
                     return
                 }
             }
         } catch (e: Throwable) {
-            // 必须捕获 Throwable：这条线程上任何逃逸的异常（含 StackOverflowError、
-            // 数组越界等 Error 子类）都会直接终结进程，表现为「点几下就闪退」。
-            // 读线程只负责守护连接，出错时应让连接静默失效，由保活逻辑兜底。
             shutdown("探测连接出错：${e.message}")
         }
     }
 
     private fun handleMessage(buffer: ByteArray, start: Int, length: Int) {
-        // 防御性边界检查：这是解析不可信网络数据，任何越界都必须在此挡住，
-        // 否则会以 ArrayIndexOutOfBoundsException 逃逸到读线程。
         if (length < StunClient.HEADER_SIZE || start + StunClient.HEADER_SIZE > buffer.size) return
-        // 校验 magic cookie，非 STUN 报文直接忽略。
         val cookie = StunClient.MAGIC_COOKIE
         if (buffer[start + 4] != cookie[0] ||
             buffer[start + 5] != cookie[1] ||
@@ -428,7 +442,6 @@ class StunTcpSession private constructor(
         System.arraycopy(buffer, start + 8, txId, 0, 12)
         val txn = pending.remove(hex(txId)) ?: return
 
-        // 0x0101 = Binding Success Response，0x0111 = Binding Error Response。
         when (type) {
             0x0111 -> {
                 txn.error = "STUN 服务器返回错误：${parseErrorCode(buffer, start, length) ?: "未知"}"
@@ -452,11 +465,6 @@ class StunTcpSession private constructor(
 
     // ── 事务 ──────────────────────────────────────────────────
 
-    /**
-     * 发起一次 Binding 事务，返回本连接的公网映射地址。
-     *
-     * 同一会话可重复调用（用于保活与公网地址变化检测）。
-     */
     @Throws(StunException::class)
     fun requestMapping(timeoutMs: Int = 5000): StunMappedAddress {
         if (isClosed) throw StunException("探测连接已关闭")
@@ -498,7 +506,6 @@ class StunTcpSession private constructor(
         }
         pending.clear()
         closedLatch.countDown()
-        // 关掉 socket 让阻塞中的 read 立刻返回，否则读线程会一直挂在它上面。
         runCatching { socket.close() }
     }
 
@@ -510,10 +517,6 @@ class StunTcpSession private constructor(
 }
 
 // ── 报文编解码（模块内可见，便于 JVM 单测做字节级断言） ────────
-//
-// 这几个函数原本是文件级 private，导致「解析不可信网络数据」这条最容易出错的
-// 路径完全无法被单测覆盖（只能靠真机联调撞）。改成 internal：外部 API 没有变化，
-// 但 StunClientTest 可以逐字节验证 XOR 解掩码、属性对齐与越界防御。
 
 /** Binding Request：类型 0x0001、长度 0、magic cookie、12 字节事务 ID。 */
 internal fun buildBindingRequest(txId: ByteArray): ByteArray {
@@ -532,9 +535,7 @@ internal fun buildBindingRequest(txId: ByteArray): ByteArray {
 
 /**
  * 遍历属性，优先取 XOR-MAPPED-ADDRESS（0x0020），回退 MAPPED-ADDRESS（0x0001）。
- *
- * 只接受 IPv4（family = 0x01）：隧道要绑定的是 IPv4 监听端口，
- * 拿到 IPv6 映射对本功能没有意义。
+ * 只接受 IPv4（family = 0x01）。
  */
 internal fun parseMappedAddress(buffer: ByteArray, start: Int, length: Int): StunMappedAddress? {
     val payloadLength = ((buffer[start + 2].toInt() and 0xFF) shl 8) or (buffer[start + 3].toInt() and 0xFF)
@@ -555,7 +556,6 @@ internal fun parseMappedAddress(buffer: ByteArray, start: Int, length: Int): Stu
                 val ip = ByteArray(4)
                 System.arraycopy(buffer, valueStart + 4, ip, 0, 4)
                 if (type == 0x0020) {
-                    // XOR-MAPPED-ADDRESS：端口与地址分别与 magic cookie 异或。
                     port = port xor 0x2112
                     ip[0] = (ip[0].toInt() xor 0x21).toByte()
                     ip[1] = (ip[1].toInt() xor 0x12).toByte()
@@ -567,7 +567,6 @@ internal fun parseMappedAddress(buffer: ByteArray, start: Int, length: Int): Stu
                 if (fallback == null) fallback = address
             }
         }
-        // 属性值按 4 字节对齐填充。
         offset = valueStart + attrLength + ((4 - (attrLength % 4)) % 4)
     }
     return fallback
@@ -600,12 +599,10 @@ internal fun parseErrorCode(buffer: ByteArray, start: Int, length: Int): String?
 internal fun ipv4ToString(ip: ByteArray): String =
     "${ip[0].toInt() and 0xFF}.${ip[1].toInt() and 0xFF}.${ip[2].toInt() and 0xFF}.${ip[3].toInt() and 0xFF}"
 
-/** 复用 [StunClient] 的随机源，保持单一 CSPRNG 实例。 */
 private fun StunClient.secureRandom(): SecureRandom = sharedRandom
 
 private val sharedRandom = SecureRandom()
 
-/** 便捷判断：字符串是否是合法 IPv4 字面量（用于日志与地址拼装）。 */
 internal fun isIpv4Literal(text: String): Boolean =
     text.split('.').let { parts ->
         parts.size == 4 && parts.all { p ->
@@ -615,15 +612,6 @@ internal fun isIpv4Literal(text: String): Boolean =
 
 /**
  * 判断一个 IPv4 字面量是否为**可被外网访问**的公网地址。
- *
- * ## 为什么必须有这个判断
- *
- * STUN 探测「成功」只说明拿到了一份映射，不代表这份映射有用。运营商 CGNAT
- * （100.64.0.0/10）下拿到的就是一个 100.64.x.x 地址 —— 它不是公网地址，外部
- * 连接永远到不了。此前本实现在这种情况下**照原样把地址展示给用户并宣布就绪**，
- * 用户把地址发出去发现没人连得上，且日志里看不出任何异常。
- *
- * 现在改为：非公网地址一律判定为「直连不可用」，并说明是哪一段。
  *
  * 排除清单依据 RFC 6890（含 RFC 1918 私网、RFC 6598 CGNAT、RFC 3927 链路本地）。
  *

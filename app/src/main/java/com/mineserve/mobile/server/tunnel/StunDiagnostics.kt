@@ -2,10 +2,6 @@ package com.mineserve.mobile.server.tunnel
 
 /**
  * STUN 直连的可用性结论。
- *
- * 之所以要有这个东西：此前探测失败时界面只能显示一句"隧道启动失败"，
- * 用户无从判断是自己网络的问题、服务器列表的问题，还是根本不该用 STUN。
- * 把结论做成枚举后，界面可以给出「为什么不行 + 该换什么」的确定说法。
  */
 enum class StunVerdict {
     /** 尚未探测过。 */
@@ -25,10 +21,21 @@ enum class StunVerdict {
 }
 
 /**
+ * 同端口双 STUN 交叉验证得出的 NAT 映射类型。
+ */
+enum class StunNatType {
+    /** 尚未验证（如仅配置了单台服务器，或第二台验证超时）。 */
+    Unknown,
+
+    /** 端点独立映射（全锥形/锥形 NAT）：对不同外部服务器保持同一个公网端口，适合打洞。 */
+    Cone,
+
+    /** 对称型 NAT（NAT4）：对不同目标分配不同外网端口，纯 STUN 直连通常无法穿透。 */
+    Symmetric
+}
+
+/**
  * 探测失败的原因分类。
- *
- * 同类失败应当有同样的处置方式：例如 [Unreachable] 值得重试（可能是网络瞬断），
- * 而 [NonPublicAddress] 是确定性结论，重试 3 轮只是白等 45 秒。
  */
 enum class StunFailCategory {
     /** 未失败。 */
@@ -55,9 +62,6 @@ enum class StunFailCategory {
 
 /**
  * STUN 直连的运行期诊断快照，供「STUN 直连」卡片展示。
- *
- * 全部字段都由 [StunTunnelBackend] 在运行中填充；界面只做展示与文案拼装，
- * 不在这里做任何网络判定，避免「后端说通、界面说不行」这类自相矛盾。
  */
 data class StunDiagnostics(
     /** 当前结论。 */
@@ -73,12 +77,11 @@ data class StunDiagnostics(
     val localPort: Int = 0,
 
     /**
-     * 探测到但**不是公网**的地址。用于把「为什么不行」说具体：
-     * 「运营商给了 100.64.3.7:51234，这是 CGNAT 段」比「不可用」有用得多。
+     * 探测到但**不是公网**的地址。
      */
     val nonPublicAddress: String = "",
 
-    /** 最近一次探测耗时（毫秒）。并行探测后这一项应当明显下降。 */
+    /** 最近一次探测耗时（毫秒）。 */
     val probeDurationMs: Long = 0,
 
     /** 最近一次探测尝试的服务器台数。 */
@@ -96,14 +99,26 @@ data class StunDiagnostics(
     /** 最近一次地址变化的时刻（毫秒时间戳），0 表示从未变化。 */
     val lastAddressChangeAt: Long = 0,
 
-    /** 因「入站后迟迟不发数据」被回收的连接数（S0.1 的防护效果）。 */
+    /** 因「入站后迟迟不发数据」被回收的连接数。 */
     val idleTimeouts: Int = 0,
 
     /** 因达到并发上限被拒绝的连接数。 */
     val limitRejects: Int = 0,
 
     /** 当前活跃连接数。 */
-    val activeConnections: Int = 0
+    val activeConnections: Int = 0,
+
+    /** 同端口双 STUN 验证得到的 NAT 映射类型。 */
+    val natType: StunNatType = StunNatType.Unknown,
+
+    /** 是否已通过局域网路由器 UPnP IGD 放行了当前映射端口。 */
+    val upnpMapped: Boolean = false,
+
+    /** 监听套接字是否启用了 `SO_REUSEPORT`（启用后保活重连与复检无需关闭监听，零中断）。 */
+    val reusePortActive: Boolean = false,
+
+    /** 是否正在使用独立的 HTTP/1.1 Keep-Alive 保活（与 STUN 服务器解耦）。 */
+    val httpKeepAliveActive: Boolean = false
 ) {
     /** 是否有可供界面展示的结论（未探测时为 false）。 */
     val hasResult: Boolean get() = verdict != StunVerdict.Unknown

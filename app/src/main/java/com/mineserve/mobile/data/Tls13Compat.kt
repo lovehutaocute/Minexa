@@ -83,6 +83,14 @@ internal object Tls13Compat {
         connection.sslSocketFactory = factory
     }
 
+    /** 获取当前平台适用的 [SSLSocketFactory]（Android 8/9 优先返回 Conscrypt TLS 1.3 工厂，供原始 SSLSocket 使用）。 */
+    fun socketFactory(): SSLSocketFactory {
+        if (isLegacyTlsPlatform()) {
+            getOrCreateSocketFactory()?.let { return it }
+        }
+        return SSLSocketFactory.getDefault() as SSLSocketFactory
+    }
+
     private fun getOrCreateSocketFactory(): SSLSocketFactory? {
         cachedSocketFactory?.let { return it }
         return synchronized(lock) {

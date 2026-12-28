@@ -14,6 +14,8 @@ import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.ServerRepository
 import com.mineserve.mobile.data.UsageTracker
 import com.mineserve.mobile.mcp.McpServerManager
+import com.mineserve.mobile.webadmin.WebAdminServerManager
+import com.mineserve.mobile.webadmin.WebAdminTunnelManager
 import com.mineserve.mobile.runtime.TermuxBootstrapInstaller
 import com.mineserve.mobile.runtime.TermuxEnvState
 import com.mineserve.mobile.runtime.TermuxRuntime
@@ -48,6 +50,14 @@ class McApplication : Application(), Configuration.Provider {
 
     /** 内嵌 MCP 服务器管理器（局域网 AI 助手接入） */
     lateinit var mcpServerManager: McpServerManager
+        private set
+
+    /** 内嵌 Web 管理面板管理器（默认关闭，PIN 登录，支持免 PIN 只读与核心/依赖切换） */
+    lateinit var webAdminServerManager: WebAdminServerManager
+        private set
+
+    /** Web 管理面板专属多隧道管理器（仅 FRP + STUN，与网络页 TunnelManager 彻底隔离） */
+    lateinit var webAdminTunnelManager: WebAdminTunnelManager
         private set
 
     /** 应用级内置 AI Agent 管理器（独立按需下载运行时，复用 McpServerManager 真实工具引擎） */
@@ -294,6 +304,12 @@ class McApplication : Application(), Configuration.Provider {
         scope().launch { runCatching { bdsEnvironment.refresh() } }
         container = AppContainer(this)
         mcpServerManager = McpServerManager(this, repository)
+        webAdminTunnelManager = WebAdminTunnelManager(
+            frpcRuntime = tunnelManager.frpcRuntime,
+            frpcProcessManager = tunnelManager.frpcProcessManager,
+            logSink = { termuxRuntime.emitLog(it) }
+        )
+        webAdminServerManager = WebAdminServerManager(this, repository)
         aiAgentManager = AiAgentManager(this, repository, mcpServerManager)
         aiOverlayCoordinator = com.mineserve.mobile.service.AiAgentOverlayCoordinator(this, aiAgentManager, appScope)
         aiOverlayCoordinator.start()
@@ -322,6 +338,7 @@ class McApplication : Application(), Configuration.Provider {
         })
 
         mcpServerManager.start()
+        webAdminServerManager.start()
         // 通知通道注册涉及 NotificationManagerService Binder IPC，挪到 IO 线程；
         // McForegroundService.ensureForeground() 与 ServerEventNotifier.notify() 均会按需幂等补建。
         scope().launch { runCatching { ensureNotificationChannels() } }
@@ -352,6 +369,7 @@ class McApplication : Application(), Configuration.Provider {
                     current
                 }
                 com.mineserve.mobile.data.AutomationScheduler.register(this@McApplication, effective.automationTasks)
+                com.mineserve.mobile.service.WebDavBackupWorker.syncSchedule(this@McApplication, effective)
             }
         }
 

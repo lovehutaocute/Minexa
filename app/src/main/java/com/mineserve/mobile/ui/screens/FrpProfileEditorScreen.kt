@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.data.FrpProfile
 import com.mineserve.mobile.data.FrpProfileKind
 import com.mineserve.mobile.data.FrpProfiles
+import com.mineserve.mobile.data.defaultWebAdminFrpToml
 import com.mineserve.mobile.server.tunnel.MeFrpApi
 import com.mineserve.mobile.server.tunnel.SakuraFrpApi
 import com.mineserve.mobile.ui.BackBar
@@ -100,27 +101,39 @@ import com.mineserve.mobile.ui.components.AppDialog
 fun FrpProfileEditorScreen(
     vm: McViewModel,
     profileId: String?,
+    isWebAdmin: Boolean = false,
     onBack: () -> Unit
 ) {
     val config by vm.config.collectAsState()
-    val all = config.frpProfiles
+    val all = if (isWebAdmin) config.webAdminFrpProfiles else config.frpProfiles
     val original = all.firstOrNull { it.id == profileId }
     val isNew = original == null
+    val targetPort = if (isWebAdmin) config.webAdminPort else serverPortOf(vm)
 
     // 新配置在这里就把 id 定下来：之后无论保存几次、改几次名，它都是同一份配置，
     // 不会因为「还没保存所以没有 id」而重复新增。
-    val draftId = remember(profileId) { original?.id ?: UUID.randomUUID().toString() }
+    val draftId = remember(profileId, isWebAdmin) { original?.id ?: UUID.randomUUID().toString() }
 
-    var name by remember(profileId) {
-        mutableStateOf(original?.name ?: FrpProfiles.defaultName(FrpProfileKind.CustomToml, all))
+    var name by remember(profileId, isWebAdmin) {
+        mutableStateOf(
+            original?.name ?: if (isWebAdmin) {
+                "面板 FRP ${all.size + 1}"
+            } else {
+                FrpProfiles.defaultName(FrpProfileKind.CustomToml, all)
+            }
+        )
     }
-    var kind by remember(profileId) { mutableStateOf(original?.kind ?: FrpProfileKind.CustomToml) }
-    var configText by remember(profileId) { mutableStateOf(original?.configText.orEmpty()) }
-    var token by remember(profileId) { mutableStateOf(original?.token.orEmpty()) }
-    var tunnelId by remember(profileId) { mutableStateOf(original?.tunnelId.orEmpty()) }
-    var tunnelLabel by remember(profileId) { mutableStateOf(original?.tunnelLabel.orEmpty()) }
-    var error by remember(profileId) { mutableStateOf<String?>(null) }
-    var confirmDelete by remember(profileId) { mutableStateOf(false) }
+    var kind by remember(profileId, isWebAdmin) { mutableStateOf(original?.kind ?: FrpProfileKind.CustomToml) }
+    var configText by remember(profileId, isWebAdmin) {
+        mutableStateOf(
+            original?.configText ?: if (isWebAdmin) defaultWebAdminFrpToml(config.webAdminPort) else ""
+        )
+    }
+    var token by remember(profileId, isWebAdmin) { mutableStateOf(original?.token.orEmpty()) }
+    var tunnelId by remember(profileId, isWebAdmin) { mutableStateOf(original?.tunnelId.orEmpty()) }
+    var tunnelLabel by remember(profileId, isWebAdmin) { mutableStateOf(original?.tunnelLabel.orEmpty()) }
+    var error by remember(profileId, isWebAdmin) { mutableStateOf<String?>(null) }
+    var confirmDelete by remember(profileId, isWebAdmin) { mutableStateOf(false) }
 
     /**
      * 切换类型时同步默认名。
@@ -131,7 +144,7 @@ fun FrpProfileEditorScreen(
     fun changeKind(next: FrpProfileKind) {
         val wasAuto = name.isBlank() || name == FrpProfiles.defaultName(kind, all)
         kind = next
-        if (wasAuto) name = FrpProfiles.defaultName(next, all)
+        if (wasAuto && !isWebAdmin) name = FrpProfiles.defaultName(next, all)
         // 类型变了，之前选中的隧道属于上一个平台，必须清掉：
         // 否则会把 A 平台的隧道 id 送到 B 平台，启动时必然失败。
         tunnelId = ""
@@ -141,7 +154,9 @@ fun FrpProfileEditorScreen(
 
     fun currentDraft(): FrpProfile = FrpProfile(
         id = draftId,
-        name = name.trim().ifBlank { FrpProfiles.defaultName(kind, all) },
+        name = name.trim().ifBlank {
+            if (isWebAdmin) "面板 FRP ${all.size + 1}" else FrpProfiles.defaultName(kind, all)
+        },
         kind = kind,
         configText = configText,
         token = token.trim(),
@@ -162,9 +177,13 @@ fun FrpProfileEditorScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             BackBar(
-                title = stringResource(
-                    if (isNew) R.string.net_frp_edit_title_new else R.string.net_frp_edit_title_edit
-                ),
+                title = if (isWebAdmin) {
+                    if (isNew) "新增 Web 面板 FRP 配置" else "编辑 Web 面板 FRP 配置"
+                } else {
+                    stringResource(
+                        if (isNew) R.string.net_frp_edit_title_new else R.string.net_frp_edit_title_edit
+                    )
+                },
                 onBack = onBack
             )
 
@@ -227,8 +246,11 @@ fun FrpProfileEditorScreen(
                     Spacer(Modifier.height(6.dp))
                     HintNote(stringResource(R.string.s601))
                     Spacer(Modifier.height(4.dp))
-                    // 端口提示里带上真源端口：自建 frp 最容易填错的就是这里
-                    HintNote(stringResource(R.string.net_frp_edit_toml_note, serverPortOf(vm)))
+                    // 端口提示里带上目标端口（游戏服为 serverPort，Web 面板为 webAdminPort）
+                    HintNote(
+                        if (isWebAdmin) "Web 面板本地监听端口为 $targetPort，请确保 localPort = $targetPort（与网络页游戏隧道相互独立）"
+                        else stringResource(R.string.net_frp_edit_toml_note, targetPort)
+                    )
                 }
 
                 FrpProfileKind.SakuraFrp -> McCard(title = stringResource(R.string.net_frp_edit_kind_sakura)) {
@@ -241,7 +263,7 @@ fun FrpProfileEditorScreen(
                     SakuraTunnelSection(
                         token = token.trim(),
                         selectedTunnelId = tunnelId,
-                        defaultPort = serverPortOf(vm),
+                        defaultPort = targetPort,
                         onSelect = { t ->
                             tunnelId = t.id
                             tunnelLabel = FrpProfiles.tunnelLabel(
@@ -295,7 +317,8 @@ fun FrpProfileEditorScreen(
                     if (problem != null) {
                         error = problem
                     } else {
-                        vm.saveFrpProfile(draft)
+                        if (isWebAdmin) vm.saveWebAdminFrpProfile(draft)
+                        else vm.saveFrpProfile(draft)
                         onBack()
                     }
                 },
@@ -333,7 +356,8 @@ fun FrpProfileEditorScreen(
                 Button(
                     onClick = {
                         confirmDelete = false
-                        vm.deleteFrpProfile(draftId)
+                        if (isWebAdmin) vm.deleteWebAdminFrpProfile(draftId)
+                        else vm.deleteFrpProfile(draftId)
                         onBack()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Coral),

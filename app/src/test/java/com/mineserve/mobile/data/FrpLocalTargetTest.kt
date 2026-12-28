@@ -161,4 +161,19 @@ class FrpLocalTargetTest {
         assertEquals(1, r.changed)
         assertEquals("localPort = 25566   # 游戏端口\n", r.text)
     }
+
+    @Test
+    fun `指向 Web 管理面板或 MCP 的保留端口不会被改写为游戏端口`() {
+        val panelToml = """
+            [[proxies]]
+            name = "minexa-web-panel"
+            type = "tcp"
+            localIP = "127.0.0.1"
+            localPort = 8932
+            remotePort = 18932
+        """.trimIndent()
+        val r = FrpLocalTarget.align(panelToml, realPort = 25565, preservePorts = setOf(8932, 8931))
+        assertEquals(0, r.changed)
+        assertEquals(panelToml, r.text)
+    }
 }

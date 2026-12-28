@@ -188,6 +188,21 @@ export function renderDashboardHtml(nonce, csrfToken) {
   .hist-item:first-child { border-top: 0; padding-top: 0; }
   .pager { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; flex-wrap: wrap; gap: 8px; }
   .danger-zone { margin-top: 16px; padding-top: 14px; border-top: 1px dashed rgba(248,113,113,.3); }
+  .is-hidden { display: none; }
+  .mt-0 { margin-top: 0; }
+  .mt-8 { margin-top: 8px; }
+  .mb-8 { margin-bottom: 8px; }
+  .mb-10 { margin-bottom: 10px; }
+  .mb-12 { margin-bottom: 12px; }
+  .mb-16 { margin-bottom: 16px; }
+  .m-0 { margin: 0; }
+  .row-start { justify-content: flex-start; }
+  .w-220 { max-width: 220px; }
+  .stat-list { margin-top: 8px; font-size: 14px; line-height: 1.8; }
+  .json-tall { min-height: 220px; }
+  .dev-label { color: #cbd5e1; font-size: 12.5px; }
+  .chk-compact { margin-top: 0; }
+  .hist-json { color: #cbd5e1; }
   @media (max-width: 720px) {
     .filter-bar { grid-template-columns: 1fr; }
   }
@@ -200,7 +215,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
         <span class="badge">MINEXA UNIFIED CONTROL CENTER</span>
         <h1>Minexa 统一管理后台</h1>
       </div>
-      <div class="btns" style="margin-top:0">
+      <div class="btns mt-0">
         <button class="sec" id="btnRefreshAll">刷新全部数据</button>
         <button class="danger" id="btnLogout">退出登录</button>
       </div>
@@ -210,8 +225,8 @@ export function renderDashboardHtml(nonce, csrfToken) {
 
     <!-- 快捷网站入口 -->
     <div class="card">
-      <div class="row" style="margin-bottom:10px">
-        <h2 style="margin:0">Minexa 公开网站快捷入口</h2>
+      <div class="row mb-10">
+        <h2 class="m-0">Minexa 公开网站快捷入口</h2>
         <span class="muted">点击直接在新标签页打开对应官网或文档</span>
       </div>
       <div class="links-grid">
@@ -262,14 +277,14 @@ export function renderDashboardHtml(nonce, csrfToken) {
 
     <!-- Tab 1: 人数统计 -->
     <section id="panel-usage" class="card panel active">
-      <div class="row" style="margin-bottom:12px">
-        <h2 style="margin:0">使用人数统计（mcc.xn--fjqu03a.top）</h2>
+      <div class="row mb-12">
+        <h2 class="m-0">使用人数统计（mcc.xn--fjqu03a.top）</h2>
         <button class="sec" id="btnUsageRefresh">刷新人数</button>
       </div>
       <div class="grid2">
         <div class="subcard">
           <div class="muted">当前统计明细</div>
-          <div style="margin-top:8px; font-size:14px; line-height:1.8">
+          <div class="stat-list">
             <div>总累计人数：<strong id="uTotal">-</strong></div>
             <div>已记录设备数：<strong id="uDevices">-</strong></div>
             <div>最近 24 小时新增：<strong id="u24h">-</strong></div>
@@ -278,15 +293,15 @@ export function renderDashboardHtml(nonce, csrfToken) {
         </div>
         <div class="subcard">
           <div class="muted">App 上报说明</div>
-          <p class="muted" style="margin:8px 0 0">
+          <p class="muted mt-8">
             手机端 App 启动时自动向 <code class="mono">https://mcc.xn--fjqu03a.top/pulse</code> 上报一次匿名设备哈希（每天最多一次），此后台已改为必须登录后才能查看人数。
           </p>
         </div>
       </div>
       <div class="danger-zone">
-        <div class="muted" style="margin-bottom:8px">危险操作：清空所有已统计人数与设备记录（不可撤销）。如确实需要重置，请在下方输入 <code class="mono">RESET</code>。</div>
-        <div class="row" style="justify-content:flex-start">
-          <input id="resetConfirmInput" type="text" placeholder="输入 RESET 确认清空" style="max-width:220px">
+        <div class="muted mb-8">危险操作：清空所有已统计人数与设备记录（不可撤销）。如确实需要重置，请在下方输入 <code class="mono">RESET</code>。</div>
+        <div class="row row-start">
+          <input id="resetConfirmInput" class="w-220" type="text" placeholder="输入 RESET 确认清空">
           <button class="danger" id="btnUsageReset">清空人数统计</button>
         </div>
       </div>
@@ -294,8 +309,8 @@ export function renderDashboardHtml(nonce, csrfToken) {
 
     <!-- Tab 2: 崩溃日志 -->
     <section id="panel-crash" class="card panel">
-      <div class="row" style="margin-bottom:12px">
-        <h2 style="margin:0">崩溃日志统计（crash.xn--fjqu03a.top）</h2>
+      <div class="row mb-12">
+        <h2 class="m-0">崩溃日志统计（crash.xn--fjqu03a.top）</h2>
         <span class="muted" id="crashFilterMeta">App 端保留通过 X-Key 向 /report 上报崩溃</span>
       </div>
       <div class="filter-bar">
@@ -303,7 +318,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
         <select id="cVer"><option value="">全部版本</option></select>
         <select id="cModel"><option value="">全部机型</option></select>
         <select id="cAndroid"><option value="">全部系统</option></select>
-        <div class="btns" style="margin-top:0">
+        <div class="btns mt-0">
           <button id="btnCrashFilter">筛选</button>
           <button class="sec" id="btnCrashResetFilter">重置</button>
         </div>
@@ -311,7 +326,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
       <div id="crashList" class="muted">切换到此页签或刷新后自动加载...</div>
       <div class="pager">
         <span class="muted" id="crashPageInfo">-</span>
-        <div class="btns" style="margin-top:0">
+        <div class="btns mt-0">
           <button class="sec" id="btnCrashPrev">上一页</button>
           <button class="sec" id="btnCrashNext">下一页</button>
         </div>
@@ -320,9 +335,9 @@ export function renderDashboardHtml(nonce, csrfToken) {
 
     <!-- Tab 3: 支付链接管理 -->
     <section id="panel-donate" class="panel">
-      <div class="card" style="margin-bottom:16px">
-        <div class="row" style="margin-bottom:10px">
-          <h2 style="margin:0">双平台同步状态（donate.xn--fjqu03a.top）</h2>
+      <div class="card mb-16">
+        <div class="row mb-10">
+          <h2 class="m-0">双平台同步状态（donate.xn--fjqu03a.top）</h2>
           <span class="muted" id="curVersionLabel">当前版本：未初始化</span>
         </div>
         <div class="grid2">
@@ -331,7 +346,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
               <strong>Cloudflare KV（主源）</strong>
               <span id="cfPill" class="pill warn">加载中</span>
             </div>
-            <div class="muted" id="cfMeta" style="margin-top:8px"></div>
+            <div class="muted mt-8" id="cfMeta"></div>
             <div class="btns">
               <button class="sec" id="btnRetryCf">单独重试 Cloudflare</button>
               <button class="sec" id="btnRecoverGh">从 GitHub 恢复主源</button>
@@ -342,7 +357,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
               <strong>GitHub 仓库（备用源）</strong>
               <span id="ghPill" class="pill warn">加载中</span>
             </div>
-            <div class="muted" id="ghMeta" style="margin-top:8px"></div>
+            <div class="muted mt-8" id="ghMeta"></div>
             <div class="btns">
               <button class="sec" id="btnRetryGh">单独重试 GitHub</button>
             </div>
@@ -350,10 +365,10 @@ export function renderDashboardHtml(nonce, csrfToken) {
         </div>
       </div>
 
-      <div class="card" style="margin-bottom:16px">
+      <div class="card mb-16">
         <div class="row">
-          <h2 style="margin:0">修改收款链接与寄语（提交后自动双端同步）</h2>
-          <button class="sec" id="btnToggleJson">切换 JSON 编辑</button>
+          <h2 class="m-0">修改收款链接与寄语（提交后自动双端同步）</h2>
+          <button class="sec" id="btnToggleJson">切换到 JSON 编辑</button>
         </div>
 
         <div id="formEditor">
@@ -363,12 +378,12 @@ export function renderDashboardHtml(nonce, csrfToken) {
 
           <div class="grid2">
             <div class="subcard">
-              <label class="chk" style="margin-top:0"><input id="fWxEn" type="checkbox"> 启用微信赞赏码</label>
+              <label class="chk chk-compact"><input id="fWxEn" type="checkbox"> 启用微信赞赏码</label>
               <label for="fWxUrl">微信收款链接（wxp://... 或 weixin://wxpay/...）</label>
               <input id="fWxUrl" type="text" class="mono" placeholder="wxp://...">
             </div>
             <div class="subcard">
-              <label class="chk" style="margin-top:0"><input id="fAliEn" type="checkbox"> 启用支付宝收款码</label>
+              <label class="chk chk-compact"><input id="fAliEn" type="checkbox"> 启用支付宝收款码</label>
               <label for="fAliUrl">支付宝收款链接（https://qr.alipay.com/...）</label>
               <input id="fAliUrl" type="text" class="mono" placeholder="https://qr.alipay.com/...">
             </div>
@@ -378,9 +393,9 @@ export function renderDashboardHtml(nonce, csrfToken) {
           <input id="fNote" type="text" placeholder="例如：更新支付宝收款码">
         </div>
 
-        <div id="jsonEditor" style="display:none">
+        <div id="jsonEditor" class="is-hidden">
           <label for="fJson">原始 JSON 配置</label>
-          <textarea id="fJson" class="mono" style="min-height:220px"></textarea>
+          <textarea id="fJson" class="mono json-tall"></textarea>
         </div>
 
         <div class="btns">
@@ -559,8 +574,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
         }
 
         const dev = document.createElement('span');
-        dev.className = 'muted';
-        dev.style.color = '#cbd5e1';
+        dev.className = 'dev-label';
         dev.textContent = (r.model || '未知机型') + ' · Android ' + (r.android || '?') + ' · ' + (r.abi || '?');
         head.appendChild(dev);
 
@@ -741,18 +755,16 @@ export function renderDashboardHtml(nonce, csrfToken) {
         left.appendChild(sub);
 
         const actions = document.createElement('div');
-        actions.className = 'btns';
-        actions.style.marginTop = '0';
+        actions.className = 'btns mt-0';
 
         const btnView = document.createElement('button');
         btnView.className = 'sec';
         btnView.textContent = '查看 JSON';
         const pre = document.createElement('pre');
-        pre.className = 'mono';
-        pre.style.display = 'none';
+        pre.className = 'mono hist-json is-hidden';
         pre.textContent = JSON.stringify(item.config, null, 2);
         btnView.addEventListener('click', () => {
-          pre.style.display = pre.style.display === 'none' ? 'block' : 'none';
+          pre.classList.toggle('is-hidden');
         });
 
         const btnRb = document.createElement('button');
@@ -784,6 +796,17 @@ export function renderDashboardHtml(nonce, csrfToken) {
       });
     }
 
+    function syncJsonFromForm() {
+      if (jsonMode) return;
+      document.getElementById('fJson').value = JSON.stringify(readConfigFromEditor(), null, 2);
+    }
+
+    ['fEnabled', 'fMsg', 'fWxEn', 'fWxUrl', 'fAliEn', 'fAliUrl'].forEach((id) => {
+      const el = document.getElementById(id);
+      el.addEventListener('input', syncJsonFromForm);
+      el.addEventListener('change', syncJsonFromForm);
+    });
+
     document.getElementById('btnToggleJson').addEventListener('click', () => {
       try {
         if (!jsonMode) {
@@ -796,8 +819,9 @@ export function renderDashboardHtml(nonce, csrfToken) {
         return;
       }
       jsonMode = !jsonMode;
-      document.getElementById('formEditor').style.display = jsonMode ? 'none' : 'block';
-      document.getElementById('jsonEditor').style.display = jsonMode ? 'block' : 'none';
+      document.getElementById('formEditor').classList.toggle('is-hidden', jsonMode);
+      document.getElementById('jsonEditor').classList.toggle('is-hidden', !jsonMode);
+      document.getElementById('btnToggleJson').textContent = jsonMode ? '切换回表单编辑' : '切换到 JSON 编辑';
     });
 
     document.getElementById('btnValidate').addEventListener('click', async () => {

@@ -216,26 +216,37 @@ class McForegroundService : Service() {
     private fun recordWidgetEvents(line: String) {
         val dir = cachedDirName ?: return
         val context = this@McForegroundService
-        chatRegex.find(line)?.let {
-            EventLogStore.add(context, dir, WidgetEventType.CHAT, it.groupValues[1], it.groupValues[2])
+        val lt = line.indexOf('<')
+        if (lt >= 0 && line.indexOf('>', lt + 2) > 0) {
+            chatRegex.find(line)?.let {
+                EventLogStore.add(context, dir, WidgetEventType.CHAT, it.groupValues[1], it.groupValues[2])
+            }
         }
-        joinRegex.find(line)?.let {
-            val player = it.groupValues[1]
-            EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
-            markPlayerOnlineOnJoin(context)
-            AutomationEventCoordinator.onPlayerJoined(context, player)
+        if (line.contains("joined the game")) {
+            joinRegex.find(line)?.let {
+                val player = it.groupValues[1]
+                EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
+                markPlayerOnlineOnJoin(context)
+                AutomationEventCoordinator.onPlayerJoined(context, player)
+            }
         }
-        leaveRegex.find(line)?.let {
-            EventLogStore.add(context, dir, WidgetEventType.LEAVE, it.groupValues[1])
+        if (line.contains("left the game")) {
+            leaveRegex.find(line)?.let {
+                EventLogStore.add(context, dir, WidgetEventType.LEAVE, it.groupValues[1])
+            }
         }
-        pnxJoinRegex.find(line)?.let {
-            val player = it.groupValues[1]
-            EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
-            markPlayerOnlineOnJoin(context)
-            AutomationEventCoordinator.onPlayerJoined(context, player)
+        if (line.contains("logged in with entity id", ignoreCase = true)) {
+            pnxJoinRegex.find(line)?.let {
+                val player = it.groupValues[1]
+                EventLogStore.add(context, dir, WidgetEventType.JOIN, player)
+                markPlayerOnlineOnJoin(context)
+                AutomationEventCoordinator.onPlayerJoined(context, player)
+            }
         }
-        pnxLeaveRegex.find(line)?.let {
-            EventLogStore.add(context, dir, WidgetEventType.LEAVE, it.groupValues[1])
+        if (line.contains("disconnected", ignoreCase = true)) {
+            pnxLeaveRegex.find(line)?.let {
+                EventLogStore.add(context, dir, WidgetEventType.LEAVE, it.groupValues[1])
+            }
         }
         if (line.contains("Player connected", ignoreCase = true)) {
             bdsJoinRegex.find(line)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { player ->
@@ -285,6 +296,7 @@ class McForegroundService : Service() {
                     // 没有服务端在跑时顺手收摊，别让服务空转耗电；
                     // 服务端还在跑就保持现状 —— 停服务会连带影响服务器。
                     val alive = runCatching { termux.isMcRunning() }.getOrDefault(false)
+                    Log.i(TAG, "heartbeat received: keepAlive=false, mcAlive=$alive")
                     if (!alive && !termux.isStartupPending() && stopSelfResult(startId)) {
                         stopForegroundInternal()
                         return START_NOT_STICKY
@@ -296,13 +308,18 @@ class McForegroundService : Service() {
                         syncLocksFromConfig()
                         refreshServerStatusNow()
                         val standby = standbyActiveCached || StandbyPingManager.activeTarget() != null
-                        if (KeepAliveLockPolicy.shouldScheduleHeartbeat(true, mcAlive || mcStarting, standby)) {
+                        val rearmed = KeepAliveLockPolicy.shouldScheduleHeartbeat(true, mcAlive || mcStarting, standby)
+                        if (rearmed) {
                             heartbeatArmed = true
                             KeepAliveWatchdog.schedule(this@McForegroundService)
                         } else {
                             heartbeatArmed = false
                             KeepAliveWatchdog.cancel(this@McForegroundService)
                         }
+                        Log.i(
+                            TAG,
+                            "heartbeat ok: mcAlive=$mcAlive, mcStarting=$mcStarting, standby=$standby, rearmed=$rearmed, wakeLock=${wakeLock?.isHeld == true}, wifiLock=${wifiLock?.isHeld == true}"
+                        )
                     }
                 }
             }
@@ -610,13 +627,15 @@ class McForegroundService : Service() {
                         }
                         val interactive = isDeviceInteractive()
                         val pollConsole = KeepAliveLockPolicy.shouldPollConsoleStatus(tick, interactive)
-                        if (alive && readyNow && (pollConsole || tick % 2 == 0)) {
+                        if (alive && readyNow) {
                             try {
                                 val config = runCatching {
                                     app.repository.configFlow.first()
                                 }.getOrNull()
                                 if (config != null) {
-                                    if (tick % 2 == 0) maybeAutoBackup(config)
+                                    // 每个 watchdog tick（30s）均检查自动备份与 WebDAV 计划窗口，消除 60s 粒度误差
+                                    maybeAutoBackup(config)
+                                    maybeWebDavScheduledSync(config)
                                     if (pollConsole) {
                                         // list 命令获取在线玩家数（所有核心支持）
                                         termux.sendCommand("list")
@@ -664,23 +683,27 @@ class McForegroundService : Service() {
         }
     }
 
-    /** 按配置周期触发自动备份（服务器运行时由 watchdog 调用）。 */
+    /** 按配置周期触发自动备份（服务器运行时由 watchdog 调用，严格按设定分钟数触发，不叠加隐藏偏移）。 */
     private fun maybeAutoBackup(config: com.mineserve.mobile.data.McConfig) {
         val active = config.installedCores.find { it.name == config.activeCoreName } ?: return
-        val baseIntervalMs = config.autoBackupIntervalMin * 60_000L
-        if (baseIntervalMs <= 0 || autoBackupRunning) return
-        // 多服务器自动备份错峰：每个服务器在基础间隔上叠加 0–10 分钟的唯一偏移，
-        // 避免多个服务器在同一时刻同时打包造成 IO 高峰
-        val staggerOffset = (active.dirName.hashCode() and 0x7fffffff) % 600_000L
-        val intervalMs = baseIntervalMs + staggerOffset
+        val intervalMinutes = config.autoBackupIntervalMin
+        if (intervalMinutes <= 0 || autoBackupRunning) return
+        val intervalMs = intervalMinutes.toLong() * 60_000L
         if (!ExternalBackupStore.hasPermission(this)) {
             termux.emitLog("[backup] 自动备份跳过：未授予外部存储访问权限")
             return
         }
         val prefs = getSharedPreferences("auto_backup", MODE_PRIVATE)
         val key = "last_${active.dirName}_${config.autoBackupType.name}"
-        if (System.currentTimeMillis() - prefs.getLong(key, 0L) < intervalMs) return
+        val nowMs = System.currentTimeMillis()
+        val lastStartMs = prefs.getLong(key, 0L)
+        // 允许 15 秒巡检相位宽限（watchdog 每 30s 检查一次），同时用触发开始时间记账，避免打包耗时造成周期漂移
+        val elapsed = nowMs - lastStartMs
+        if (lastStartMs > 0L && elapsed >= 0L && elapsed < (intervalMs - 15_000L).coerceAtLeast(60_000L)) {
+            return
+        }
         autoBackupRunning = true
+        val triggerStartMs = nowMs
         // 连续失败计数：失败日志降频（仅首次失败打控制台），避免外部目录不可写时刷屏
         val failKey = "fail_${active.dirName}_${config.autoBackupType.name}"
         scope.launch {
@@ -695,6 +718,13 @@ class McForegroundService : Service() {
                         BackupManager.BackupOrigin.Automatic,
                         config.maxSnapshots
                     )
+                    com.mineserve.mobile.data.AutoBackupType.Custom -> backupManager.backupCustomToExternal(
+                        active.dirName,
+                        config.backupScopeItems.ifEmpty { setOf(com.mineserve.mobile.data.BackupScopeItem.Worlds) },
+                        active.core.displayName,
+                        BackupManager.BackupOrigin.Automatic,
+                        config.maxSnapshots
+                    )
                     com.mineserve.mobile.data.AutoBackupType.Server -> backupManager.backupServerToExternal(
                         active.dirName,
                         active.core.displayName,
@@ -702,21 +732,32 @@ class McForegroundService : Service() {
                         config.maxSnapshots
                     )
                 }
-                // 无论成败都推进节流时间戳：原先只在成功时写入，失败路径每个 watchdog
-                // tick（约 60s）都会完整重跑一次打包，造成周期性 IO 峰值。
-                prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                // 使用触发开始时间记账，避免打包耗时（如 150MB 耗时数十秒）把下次备份越推越晚
+                prefs.edit().putLong(key, triggerStartMs).apply()
                 if (path != null) {
                     prefs.edit().putInt(failKey, 0).apply()
                     termux.emitLog("[backup] 自动备份完成: ${java.io.File(path).name}")
+                    if (config.webDavEnabled) {
+                        WebDavBackupWorker.enqueueOneShot(this@McForegroundService, config)
+                    }
                 } else {
                     reportAutoBackupFailure(prefs, failKey, "外部目录不可写或没有可备份的数据")
                 }
             } catch (e: Exception) {
-                prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                prefs.edit().putLong(key, triggerStartMs).apply()
                 reportAutoBackupFailure(prefs, failKey, e.message ?: "未知错误")
             } finally {
                 autoBackupRunning = false
             }
+        }
+    }
+
+    /** 前台守护运行时兜底检查 WebDAV 计划窗口，确保短分钟间隔与每日固定时刻在厂商省电策略下也能准时触发。 */
+    private fun maybeWebDavScheduledSync(config: com.mineserve.mobile.data.McConfig) {
+        if (!config.webDavEnabled || config.webDavUrl.isBlank()) return
+        val lastSuccess = com.mineserve.mobile.server.WebDavBackupSyncer.readLastSuccessTimeMs(this)
+        if (com.mineserve.mobile.server.WebDavBackupSyncer.isSyncDue(config, lastSuccess)) {
+            WebDavBackupWorker.enqueueOneShot(this, config)
         }
     }
 

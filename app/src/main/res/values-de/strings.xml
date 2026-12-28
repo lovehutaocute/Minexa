@@ -1355,6 +1355,8 @@
     <string name="auto_type_stop">Server stoppen</string>
     <string name="auto_type_world_backup">Weltsicherung</string>
     <string name="auto_type_full_backup">Vollsicherung</string>
+    <string name="auto_type_custom_backup">Benutzerdef. Sicherung</string>
+    <string name="auto_type_webdav_sync">WebDAV-Sync</string>
     <string name="auto_type_restart">Server neu starten</string>
     <string name="auto_type_broadcast">Ansage im Spiel</string>
     <string name="auto_type_command">Eigener Befehl</string>
@@ -1717,6 +1719,11 @@
     <string name="stun_stat_conn">Aktive Verbindungen %1$d</string>
     <string name="stun_stat_idle">Leerlauf-Verbindungen freigegeben %1$d (verbunden, aber nichts gesendet)</string>
     <string name="stun_stat_limit">Wegen Parallelitätslimit abgelehnt %1$d</string>
+    <string name="stun_nat_cone">Cone-NAT (direkt OK)</string>
+    <string name="stun_nat_symmetric">Symmetrisches NAT (eingeschränkt)</string>
+    <string name="stun_nat_symmetric_warn">Symmetrisches NAT (NAT4) erkannt: Dein Netz vergibt je Ziel unterschiedliche externe Ports, sodass STUN-Direktverbindungen meist fehlschlagen. Nutze lieber FRP oder EasyTier.</string>
+    <string name="stun_stat_upnp">UPnP freigegeben</string>
+    <string name="stun_stat_reuseport">Unterbrechungsfreies Keep-Alive</string>
     <string name="stun_advanced">Erweiterte Einstellungen</string>
     <string name="stun_advanced_hide">Einstellungen ausblenden</string>
     <string name="net_log_empty">Noch kein Tunnel-Log. Tippe auf „Tunnel starten“, dann erscheint die Laufzeitausgabe hier</string>
@@ -2267,7 +2274,15 @@
     <string name="easytier_guide_step2_d">Netzwerkname und Geheimnis müssen exakt übereinstimmen — ein falsches Zeichen, und sie kommen nicht hinein.</string>
     <string name="easytier_guide_step3_t">Mit dieser Adresse verbinden</string>
     <string name="easytier_guide_step3_d">Sobald der Client „verbunden“ anzeigt, füge in Minecraft einen Server mit der Adresse unten hinzu.</string>
-    <string name="easytier_guide_qr_hint">Scannen, um Netzwerkname, Geheimnis und Verbindungsadresse zu sehen</string>
+    <string name="easytier_guide_qr_hint">Mit EasyTier GUI scannen, um automatisch zu importieren und beizutreten</string>
+    <string name="easytier_guide_qr_mode_toml">Konfig-Code (TOML)</string>
+    <string name="easytier_guide_qr_mode_uri">Link-Code (easytier://)</string>
+    <string name="easytier_guide_qr_hint_toml">In EasyTier GUI (z. B. EasyTier-EUI) scannen, um direkt beizutreten; im offiziellen easytier-gui unten „.toml teilen“ nutzen oder unter „Als Datei bearbeiten“ einfügen.</string>
+    <string name="easytier_guide_qr_hint_uri">Für EasyTier-Clients, die easytier://-Links per Scan oder Deep-Link importieren.</string>
+    <string name="easytier_guide_copy_toml">TOML kopieren</string>
+    <string name="easytier_guide_share_toml">.toml teilen</string>
+    <string name="easytier_toml_copied">EasyTier-TOML-Konfiguration kopiert — direkt im Client importieren oder einfügen</string>
+    <string name="easytier_toml_share_failed">Export der Konfigurationsdatei fehlgeschlagen; bitte stattdessen TOML kopieren</string>
     <string name="easytier_guide_qr_title">Zum Beitreten scannen</string>
     <string name="easytier_guide_steps_title">Drei Schritte für Spieler</string>
     <string name="easytier_guide_values_title">Was du deinen Spielern sendest</string>
@@ -2755,7 +2770,7 @@
     <string name="diag_status_running">Läuft</string>
     <string name="diag_crash_pill_none">Keine Abstürze</string>
     <string name="diag_crash_pill_found">Logs gefunden</string>
-    <string name="auto_header_sub">Zeitgesteuerte Aufgaben, Stopp-Sicherung &amp; Standby-Weckruf</string>
+    <string name="auto_header_sub">Zeitgesteuerte Aufgaben &amp; Standby-Weckruf</string>
     <string name="auto_active_pill">%1$d aktiv</string>
     <string name="auto_none_active_pill">0 aktiv</string>
     <string name="auto_result_missed_window">Geplantes Zeitfenster verpasst; auf nächste Ausführung verschoben</string>
@@ -2836,6 +2851,8 @@
     <string name="auto_type_save_world_desc">Weltdaten auf den Datenträger schreiben</string>
     <string name="auto_type_world_backup_desc">Weltordner speichern und archivieren</string>
     <string name="auto_type_full_backup_desc">Komplettes Serververzeichnis sichern</string>
+    <string name="auto_type_custom_backup_desc">Ausgewählte Bereiche aus den Backup-Einstellungen sichern</string>
+    <string name="auto_type_webdav_sync_desc">Neuestes Backup sofort in die WebDAV-Cloud hochladen</string>
     <string name="auto_type_optimize_chunks_desc">Ungenutzte Welt-Chunks bereinigen</string>
     <string name="auto_type_clean_logs_desc">Alte Log- und Absturzdateien entfernen</string>
     <string name="auto_type_broadcast_desc">Ankündigung im Spiel an alle senden</string>

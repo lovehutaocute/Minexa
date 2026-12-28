@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Minexa Web 管理面板</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--card2:#1c2330;--line:#2b3444;--ink:#e6edf3;--muted:#8b949e;--indigo:#6366f1;--mint:#22c55e;--amber:#f59e0b;--coral:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.45}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+.hide{display:none!important}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.between{justify-content:space-between}
+h1,h2,h3{margin:0}
+.title{font-size:19px;font-weight:700;letter-spacing:.2px}
+.sub{font-size:12px;color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--card2);border:1px solid var(--line)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.dot.on{background:var(--mint);box-shadow:0 0 8px var(--mint)}
+.pill.remote{color:var(--amber);border-color:rgba(245,158,11,.45)}
+.pill.guest{color:#a5b4fc;border-color:rgba(99,102,241,.5);background:rgba(99,102,241,.14)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:12px}
+.metric{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px}
+.metric .k{font-size:11px;color:var(--muted)}
+.metric .v{font-size:21px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+.bar{height:6px;background:#0b0f15;border-radius:999px;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;background:var(--indigo);transition:width .35s}
+.btn{appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--ink);padding:9px 14px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;transition:transform .08s,opacity .15s}
+.btn:active{transform:scale(.97)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--indigo);border-color:var(--indigo);color:#fff}
+.btn.mint{background:var(--mint);border-color:var(--mint);color:#04150b}
+.btn.danger{background:var(--coral);border-color:var(--coral);color:#fff}
+.btn.small{padding:6px 10px;font-size:12px}
+input[type=text],input[type=password],select.field{width:100%;background:#0b0f15;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13.5px;outline:none}
+input:focus,select.field:focus{border-color:var(--indigo)}
+select.field:disabled{opacity:.5;cursor:not-allowed}
+.env-box{margin-top:14px;padding:12px;background:var(--card2);border:1px solid var(--line);border-radius:12px}
+.env-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px}
+.env-row{display:flex;gap:8px;align-items:center}
+.env-row select.field{flex:1;min-width:0}
+.banner{background:rgba(99,102,241,.12);border:1px solid rgba(99,102,241,.35);border-radius:12px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;color:#c7d2fe}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.chip{background:var(--card2);border:1px solid var(--line);color:var(--muted);padding:4px 9px;border-radius:999px;font-size:11.5px;cursor:pointer}
+.chip:hover{color:var(--ink);border-color:var(--indigo)}
+.logbox{background:#090d12;border:1px solid var(--line);border-radius:12px;padding:10px;height:320px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.l-err{color:#fca5a5}.l-warn{color:#fcd34d}.l-info{color:#c9d1d9}
+.login-box{max-width:380px;margin:12vh auto 0}
+.err{color:#fca5a5;font-size:12.5px;margin-top:8px}
+.ok{color:#86efac;font-size:12.5px;margin-top:8px}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;max-width:420px;width:100%}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:10px 16px;border-radius:10px;border:1px solid var(--line);font-size:13px;z-index:60}
+</style>
+</head>
+<body>
+
+<div id="loginView" class="wrap login-box hide">
+  <div class="card">
+    <div class="row between" style="margin-bottom:10px">
+      <div>
+        <div class="title">Minexa Web 面板</div>
+        <div class="sub">PIN + 会话 Cookie 安全认证</div>
+      </div>
+      <span id="loginRemoteBadge" class="pill remote hide">远程隧道</span>
+    </div>
+    <p class="sub" style="margin:6px 0 12px">请输入 Minexa App「Web 管理面板」中显示的 PIN 码。本面板仅开放状态查看、核心与已安装依赖切换、开关服、白名单指令与脱敏日志尾部。</p>
+    <input id="pinInput" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="输入 6-16 位 PIN">
+    <div id="loginErr" class="err"></div>
+    <button id="btnLogin" class="btn primary" style="width:100%;margin-top:12px" type="button">登录面板</button>
+  </div>
+</div>
+
+<div id="appView" class="wrap hide">
+  <div id="guestBanner" class="banner row between hide">
+    <span>当前处于<strong>免 PIN 只读状态模式</strong>，仅可查看服务器运行状态与环境概览，无法执行管理操作或查看控制台日志。</span>
+    <button id="btnBannerLogin" class="btn small primary" type="button">输入 PIN 解锁管理</button>
+  </div>
+
+  <div class="card">
+    <div class="row between">
+      <div>
+        <div class="row">
+          <span class="title" id="srvName">Minexa</span>
+          <span id="statusPill" class="pill"><i id="statusDot" class="dot"></i><span id="statusText">加载中</span></span>
+          <span id="guestBadge" class="pill guest hide">只读查看</span>
+          <span id="appRemoteBadge" class="pill remote hide">远程访问</span>
+        </div>
+        <div class="sub" id="srvMeta" style="margin-top:4px">--</div>
+      </div>
+      <div class="row">
+        <button id="btnRefresh" class="btn small" type="button">刷新</button>
+        <button id="btnUnlock" class="btn small primary hide" type="button">PIN 登录</button>
+        <button id="btnLogout" class="btn small" type="button">退出</button>
+      </div>
+    </div>
+
+    <div id="phaseWrap" class="hide" style="margin-top:10px">
+      <div class="row between"><span class="sub" id="phaseLabel">启动中…</span><span class="sub" id="phasePct">0%</span></div>
+      <div class="bar"><i id="phaseBar" style="width:0%"></i></div>
+    </div>
+
+    <div class="grid">
+      <div class="metric"><div class="k">在线玩家</div><div class="v" id="mPlayers">0 / 20</div></div>
+      <div class="metric"><div class="k">实时 TPS</div><div class="v" id="mTps">--</div></div>
+      <div class="metric">
+        <div class="k">内存占用</div>
+        <div class="v" id="mMem">0 MB</div>
+        <div class="bar"><i id="memBar" style="width:0%"></i></div>
+      </div>
+      <div class="metric"><div class="k">运行时长</div><div class="v" id="mUptime">--</div></div>
+    </div>
+
+    <div id="envSection" class="env-box">
+      <div class="row between">
+        <span style="font-size:13px;font-weight:700">核心与已安装依赖</span>
+        <span id="envHint" class="sub">当前运行环境概览</span>
+      </div>
+      <div id="envReadOnlySummary" class="sub hide" style="margin-top:8px;line-height:1.6"></div>
+      <div id="envAdminControls" class="env-grid hide">
+        <div>
+          <div class="sub" style="margin-bottom:4px">服务器核心（已安装）</div>
+          <div class="env-row">
+            <select id="coreSelect" class="field"></select>
+            <button id="btnApplyCore" class="btn small primary" style="white-space:nowrap" type="button">切换</button>
+          </div>
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px">运行依赖（仅列已安装项）</div>
+          <div class="env-row">
+            <select id="runtimeSelect" class="field"></select>
+            <button id="btnApplyRuntime" class="btn small primary" style="white-space:nowrap" type="button">切换</button>
+          </div>
+          <div id="runtimeNote" class="sub" style="margin-top:4px"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="adminPowerRow" class="row" style="margin-top:14px">
+      <button id="btnStart" class="btn mint" type="button">启动服务器</button>
+      <button id="btnRestart" class="btn" type="button">重启服务器</button>
+      <button id="btnStop" class="btn danger" type="button">关闭服务器</button>
+    </div>
+  </div>
+
+  <div id="cmdCard" class="card">
+    <div class="row between" style="margin-bottom:8px">
+      <h3 style="font-size:15px">白名单指令</h3>
+      <span class="sub">仅放行安全白名单，高危需二次确认</span>
+    </div>
+    <div class="row" style="flex-wrap:nowrap">
+      <input id="cmdInput" type="text" placeholder="例如：list / save-all / say 欢迎 / whitelist add 玩家">
+      <button id="btnSendCmd" class="btn primary" style="white-space:nowrap" type="button">发送</button>
+    </div>
+    <div class="chips" id="quickChips">
+      <button class="chip" data-cmd="list" type="button">list</button>
+      <button class="chip" data-cmd="tps" type="button">tps</button>
+      <button class="chip" data-cmd="save-all" type="button">save-all</button>
+      <button class="chip" data-cmd="whitelist list" type="button">whitelist list</button>
+      <button class="chip" data-cmd="time query daytime" type="button">time query</button>
+    </div>
+    <div id="cmdOut" class="sub" style="margin-top:8px;white-space:pre-wrap;font-family:monospace"></div>
+  </div>
+
+  <div id="logCard" class="card">
+    <div class="row between" style="margin-bottom:8px">
+      <div>
+        <h3 style="font-size:15px">控制台日志尾部（已自动脱敏）</h3>
+        <div class="sub" id="logMeta">最近 120 行 · 自动屏蔽 Token / PIN / API Key</div>
+      </div>
+      <div class="row">
+        <select id="logLines" class="btn small">
+          <option value="80">80 行</option>
+          <option value="120" selected>120 行</option>
+          <option value="250">250 行</option>
+          <option value="500">500 行</option>
+        </select>
+        <button id="btnAutoLog" class="btn small primary" type="button">自动刷新: 开</button>
+        <button id="btnCopyLog" class="btn small" type="button">复制</button>
+      </div>
+    </div>
+    <div id="logBox" class="logbox">暂无日志</div>
+  </div>
+</div>
+
+<div id="pinModal" class="modal-bg hide">
+  <div class="modal">
+    <h3 style="font-size:16px;margin-bottom:6px">PIN 登录解锁管理</h3>
+    <p class="sub" style="margin:0 0 10px">输入 App「Web 管理面板」显示的 PIN 码后即可切换核心/依赖、开关服、发白名单指令及查看脱敏日志。</p>
+    <input id="modalPinInput" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="输入 6-16 位 PIN">
+    <div id="modalLoginErr" class="err"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button id="btnModalCancel" class="btn small" type="button">取消</button>
+      <button id="btnModalLogin" class="btn small primary" type="button">确认登录</button>
+    </div>
+  </div>
+</div>
+
+<div id="confirmModal" class="modal-bg hide">
+  <div class="modal">
+    <h3 style="font-size:16px;margin-bottom:8px">高风险操作二次确认</h3>
+    <p id="confirmDesc" class="sub" style="font-size:13px;color:var(--ink);margin:0 0 14px"></p>
+    <div class="row" style="justify-content:flex-end">
+      <button id="btnConfirmCancel" class="btn small" type="button">取消</button>
+      <button id="btnConfirmOk" class="btn small danger" type="button">确认执行</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hide"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+let autoLog=true,pollTimer=null,pendingConfirm=null,lastRawLogs="";
+let accessMode="login_required",guestStatusEnabled=false;
+let lastCoreSignature="",lastRuntimeSignature="";
+
+function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.remove("hide");clearTimeout(t._tm);t._tm=setTimeout(()=>t.classList.add("hide"),2600)}
+
+async function api(path,opts={}){
+  const headers=Object.assign({"X-Minexa-Panel":"1"},opts.headers||{});
+  if(opts.body&&!headers["Content-Type"])headers["Content-Type"]="application/json";
+  const r=await fetch(path,{method:opts.method||"GET",headers,body:opts.body?JSON.stringify(opts.body):undefined,credentials:"same-origin"});
+  const data=await r.json().catch(()=>({}));
+  if(r.status===401&&!opts.ignoreUnauthorized){
+    clearInterval(pollTimer);pollTimer=null;
+    if(path!=="/api/auth/state"){checkAuth()}
+    else{applyMode("login_required",false)}
+    throw new Error("会话已失效，请重新输入 PIN");
+  }
+  return {ok:r.ok,status:r.status,data};
+}
+
+function applyMode(mode,isRemote){
+  accessMode=mode;
+  clearInterval(pollTimer);pollTimer=null;
+  $("#pinModal").classList.add("hide");
+  if(mode==="login_required"){
+    $("#appView").classList.add("hide");
+    $("#loginView").classList.remove("hide");
+    $("#loginRemoteBadge").classList.toggle("hide",!isRemote);
+    $("#pinInput").focus();
+    return;
+  }
+  const isAdmin=(mode==="admin");
+  $("#loginView").classList.add("hide");
+  $("#appView").classList.remove("hide");
+  $("#appRemoteBadge").classList.toggle("hide",!isRemote);
+  $("#guestBanner").classList.toggle("hide",isAdmin);
+  $("#guestBadge").classList.toggle("hide",isAdmin);
+  $("#btnUnlock").classList.toggle("hide",isAdmin);
+  $("#btnLogout").classList.toggle("hide",!isAdmin);
+  $("#adminPowerRow").classList.toggle("hide",!isAdmin);
+  $("#cmdCard").classList.toggle("hide",!isAdmin);
+  $("#logCard").classList.toggle("hide",!isAdmin);
+  $("#envReadOnlySummary").classList.toggle("hide",isAdmin);
+  $("#envAdminControls").classList.toggle("hide",!isAdmin);
+  refreshAll();
+  pollTimer=setInterval(()=>{refreshStatus();if(accessMode==="admin"&&autoLog)refreshLogs()},3000);
+}
+
+function fmtUptime(s){if(!s||s<=0)return "--";const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sec=s%60;return h?`${h}h ${m}m`:m?`${m}m ${sec}s`:`${sec}s`}
+
+async function checkAuth(){
+  try{
+    const {data}=await api("/api/auth/state",{ignoreUnauthorized:true});
+    guestStatusEnabled=!!data.guestStatusEnabled;
+    const mode=data.accessMode||(data.authorized?"admin":"login_required");
+    applyMode(mode,!!data.remoteAccess);
+    if(mode==="login_required"&&data.retryAfterSec>0){
+      $("#loginErr").textContent=`已锁定，请 ${data.retryAfterSec} 秒后重试`;
+    }
+  }catch(e){applyMode("login_required",false);$("#loginErr").textContent=e.message}
+}
+
+async function submitPin(pin,errEl,btnEl){
+  const clean=(pin||"").trim();
+  if(!clean){errEl.textContent="请输入 PIN";return false}
+  btnEl.disabled=true;errEl.textContent="";
+  try{
+    const {ok,data}=await api("/api/login",{method:"POST",body:{pin:clean},ignoreUnauthorized:true});
+    if(ok){
+      applyMode("admin",!!data.remoteAccess);
+      toast("PIN 验证通过，已进入管理模式");
+      return true;
+    }
+    errEl.textContent=data.error||"登录失败";
+    return false;
+  }catch(e){errEl.textContent=e.message;return false}
+  finally{btnEl.disabled=false}
+}
+
+function renderEnvSection(data){
+  const running=!!data.isRunning;
+  const cores=data.installedCores||[];
+  const runtimes=data.installedRuntimes||[];
+  const curRt=data.currentRuntime||{};
+  const isAdmin=(accessMode==="admin"&&!data.readOnly);
+
+  $("#envHint").textContent=isAdmin?(running?"服务器运行中，停服后可切换核心或依赖":"停服状态可直接切换核心与已安装依赖"):"只读展示当前核心与已安装运行依赖";
+
+  if(!isAdmin){
+    const coreNames=cores.length?cores.map(c=>`${c.name} (${c.coreDisplayName} ${c.version})`).join("、"):"暂无已安装核心";
+    const rtNames=runtimes.length?runtimes.map(r=>r.label).join("、"):"暂无已安装 Java/PHP 依赖";
+    $("#envReadOnlySummary").innerHTML=
+      `<div>当前运行依赖：<strong>${escapeHtml(curRt.displayLabel||"--")}</strong></div>`+
+      `<div>已安装核心（${cores.length}）：${escapeHtml(coreNames)}</div>`+
+      `<div>已安装依赖（${runtimes.length}）：${escapeHtml(rtNames)}</div>`;
+    return;
+  }
+
+  const coreSig=JSON.stringify(cores.map(c=>[c.name,c.active,c.coreDisplayName,c.version]));
+  const coreSel=$("#coreSelect");
+  if(coreSig!==lastCoreSignature){
+    lastCoreSignature=coreSig;
+    if(!cores.length){
+      coreSel.innerHTML='<option value="">暂无已安装核心</option>';
+    }else{
+      coreSel.innerHTML=cores.map(c=>`<option value="${escapeHtml(c.name)}"${c.active?" selected":""}>${escapeHtml(c.name)} (${escapeHtml(c.coreDisplayName)} ${escapeHtml(c.version)})</option>`).join("");
+    }
+  }
+  coreSel.disabled=running||!cores.length;
+  $("#btnApplyCore").disabled=running||!cores.length;
+
+  const rtSel=$("#runtimeSelect");
+  const rtSig=JSON.stringify([curRt.isBds,curRt.bdsReady,runtimes.map(r=>[r.id,r.selected,r.label])]);
+  if(rtSig!==lastRuntimeSignature){
+    lastRuntimeSignature=rtSig;
+    if(curRt.isBds){
+      rtSel.innerHTML=`<option value="">${escapeHtml(curRt.displayLabel||"BDS 专属运行环境")}</option>`;
+    }else if(!runtimes.length){
+      rtSel.innerHTML='<option value="">暂无已安装运行依赖</option>';
+    }else{
+      rtSel.innerHTML=runtimes.map(r=>`<option value="${escapeHtml(r.id)}"${r.selected?" selected":""}>${escapeHtml(r.label)}</option>`).join("");
+    }
+  }
+  const canSwitchRt=!running&&!curRt.isBds&&runtimes.length>0;
+  rtSel.disabled=!canSwitchRt;
+  $("#btnApplyRuntime").disabled=!canSwitchRt;
+  $("#runtimeNote").textContent=curRt.isBds
+    ?(curRt.bdsReady?"BDS 使用专属 box64 容器环境（已就绪）":"BDS 专属环境尚未初始化，请在 App 依赖管理页初始化")
+    :`当前已选：${curRt.displayLabel||"--"}`;
+}
+
+async function refreshStatus(){
+  try{
+    const {ok,data}=await api("/api/status");if(!ok)return;
+    $("#srvName").textContent=data.serverName||"Minexa";
+    const rtShort=data.currentRuntime&&data.currentRuntime.displayLabel?` · ${data.currentRuntime.displayLabel}`:"";
+    $("#srvMeta").textContent=`${data.coreName||"--"} ${data.mcVersion||""} · 端口 ${data.serverPort||25565}${rtShort}`;
+    $("#appRemoteBadge").classList.toggle("hide",!data.remoteAccess);
+    const running=!!data.isRunning;
+    $("#statusDot").classList.toggle("on",running);
+    $("#statusText").textContent=running?(data.startupPhaseLabel||"运行中"):"已停止";
+    const showPhase=running&&data.startupPhase&&data.startupPhase!=="Ready"&&data.startupPhase!=="Idle";
+    $("#phaseWrap").classList.toggle("hide",!showPhase);
+    if(showPhase){const pct=Math.round((data.startupProgress||0)*100);$("#phaseLabel").textContent=data.startupPhaseLabel||"启动中";$("#phasePct").textContent=pct+"%";$("#phaseBar").style.width=pct+"%"}
+    $("#mPlayers").textContent=`${data.playersOnline||0} / ${data.maxPlayers||20}`;
+    const tps=Number(data.tps||0);
+    const tpsEl=$("#mTps");
+    tpsEl.textContent=running&&tps>0?tps.toFixed(1):"--";
+    tpsEl.style.color=!running||tps<=0?"var(--ink)":tps>=19?"var(--mint)":tps>=15?"var(--amber)":"var(--coral)";
+    const used=Number(data.usedMemoryMb||0),max=Number(data.maxMemoryMb||0);
+    $("#mMem").textContent=max>0?`${used} / ${max} MB`:`${used} MB`;
+    $("#memBar").style.width=(max>0?Math.min(100,Math.round(used/max*100)):0)+"%";
+    $("#mUptime").textContent=fmtUptime(data.uptimeSeconds);
+    $("#btnStart").disabled=running;$("#btnStop").disabled=!running;$("#btnRestart").disabled=!running;
+    renderEnvSection(data);
+  }catch(_){}
+}
+
+function escapeHtml(s){return String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+
+async function refreshLogs(){
+  if(accessMode!=="admin")return;
+  try{
+    const n=$("#logLines").value||120;
+    const {ok,data}=await api(`/api/logs?lines=${encodeURIComponent(n)}`);if(!ok)return;
+    const lines=data.lines||[];lastRawLogs=lines.join("\n");
+    $("#logMeta").textContent=`${data.serverName||"--"} · 共 ${lines.length} 行 · 已脱敏`;
+    const box=$("#logBox");
+    const nearBottom=box.scrollTop+box.clientHeight>=box.scrollHeight-40;
+    box.innerHTML=lines.length?lines.map(l=>{
+      const cls=/error|exception|fatal|crash/i.test(l)?"l-err":/warn/i.test(l)?"l-warn":"l-info";
+      return `<div class="${cls}">${escapeHtml(l)}</div>`;
+    }).join(""):'<span class="sub">暂无日志</span>';
+    if(nearBottom)box.scrollTop=box.scrollHeight;
+  }catch(_){}
+}
+
+function refreshAll(){refreshStatus();if(accessMode==="admin")refreshLogs()}
+
+async function askDoubleConfirm(action,command,onConfirmed){
+  const {ok,data}=await api("/api/confirm",{method:"POST",body:{action,command:command||""}});
+  if(!ok){toast(data.error||"操作被拒绝");return}
+  pendingConfirm={token:data.confirmToken,fn:onConfirmed};
+  $("#confirmDesc").textContent=data.summary||"请再次确认执行此高风险操作";
+  $("#confirmModal").classList.remove("hide");
+}
+
+async function sendCommand(raw,confirmToken){
+  const cmd=(raw||"").trim();if(!cmd)return;
+  const {ok,status,data}=await api("/api/command",{method:"POST",body:{command:cmd,confirmToken:confirmToken||""}});
+  if(status===409&&data.confirmationRequired){
+    askDoubleConfirm("console_command",cmd,tok=>sendCommand(cmd,tok));return;
+  }
+  if(!ok){toast(data.error||"指令执行失败");return}
+  toast("已发送："+data.command);
+  $("#cmdInput").value="";
+  $("#cmdOut").textContent=(data.output&&data.output.length)?data.output.join("\n"):"（已投递至服务端控制台）";
+  setTimeout(refreshLogs,400);
+}
+
+function openPinModal(){
+  $("#modalLoginErr").textContent="";
+  $("#modalPinInput").value="";
+  $("#pinModal").classList.remove("hide");
+  setTimeout(()=>$("#modalPinInput").focus(),50);
+}
+
+$("#btnLogin").onclick=async()=>{if(await submitPin($("#pinInput").value,$("#loginErr"),$("#btnLogin")))$("#pinInput").value=""};
+$("#pinInput").onkeydown=e=>{if(e.key==="Enter")$("#btnLogin").click()};
+$("#btnUnlock").onclick=openPinModal;
+$("#btnBannerLogin").onclick=openPinModal;
+$("#btnModalCancel").onclick=()=>$("#pinModal").classList.add("hide");
+$("#btnModalLogin").onclick=async()=>{if(await submitPin($("#modalPinInput").value,$("#modalLoginErr"),$("#btnModalLogin")))$("#modalPinInput").value=""};
+$("#modalPinInput").onkeydown=e=>{if(e.key==="Enter")$("#btnModalLogin").click()};
+
+$("#btnRefresh").onclick=refreshAll;
+$("#btnLogout").onclick=async()=>{
+  await api("/api/logout",{method:"POST",ignoreUnauthorized:true}).catch(()=>{});
+  lastCoreSignature="";lastRuntimeSignature="";
+  applyMode(guestStatusEnabled?"guest":"login_required",false);
+  toast("已退出管理会话");
+};
+
+$("#btnApplyCore").onclick=async()=>{
+  const coreName=$("#coreSelect").value;if(!coreName)return;
+  const {ok,data}=await api("/api/core/select",{method:"POST",body:{coreName}});
+  toast(data.message||data.error||(ok?"已切换核心":"切换失败"));
+  if(ok){lastCoreSignature="";lastRuntimeSignature="";refreshStatus()}
+};
+
+$("#btnApplyRuntime").onclick=async()=>{
+  const id=$("#runtimeSelect").value;if(!id)return;
+  const {ok,data}=await api("/api/runtime/select",{method:"POST",body:{id}});
+  toast(data.message||data.error||(ok?"已切换运行依赖":"切换失败"));
+  if(ok){lastRuntimeSignature="";refreshStatus()}
+};
+
+$("#btnStart").onclick=async()=>{const {ok,data}=await api("/api/server/start",{method:"POST",body:{}});toast(data.message||data.error||(ok?"已启动":"失败"));refreshStatus()};
+$("#btnStop").onclick=()=>askDoubleConfirm("server_stop","",async tok=>{const {data}=await api("/api/server/stop",{method:"POST",body:{confirmToken:tok}});toast(data.message||data.error||"已请求停服");refreshStatus()});
+$("#btnRestart").onclick=()=>askDoubleConfirm("server_restart","",async tok=>{const {data}=await api("/api/server/restart",{method:"POST",body:{confirmToken:tok}});toast(data.message||data.error||"已请求重启");refreshStatus()});
+$("#btnSendCmd").onclick=()=>sendCommand($("#cmdInput").value);
+$("#cmdInput").onkeydown=e=>{if(e.key==="Enter")sendCommand($("#cmdInput").value)};
+$("#quickChips").onclick=e=>{const b=e.target.closest("[data-cmd]");if(b)sendCommand(b.dataset.cmd)};
+$("#logLines").onchange=refreshLogs;
+$("#btnAutoLog").onclick=()=>{autoLog=!autoLog;$("#btnAutoLog").textContent="自动刷新: "+(autoLog?"开":"关");$("#btnAutoLog").classList.toggle("primary",autoLog)};
+$("#btnCopyLog").onclick=async()=>{
+  if(!lastRawLogs)return;
+  let copied=false;
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    try{await navigator.clipboard.writeText(lastRawLogs);copied=true}catch(_){}
+  }
+  if(!copied){
+    const ta=document.createElement("textarea");
+    ta.value=lastRawLogs;ta.style.position="fixed";ta.style.opacity="0";
+    document.body.appendChild(ta);ta.select();
+    try{copied=document.execCommand("copy")}catch(_){}
+    document.body.removeChild(ta);
+  }
+  toast(copied?"已复制脱敏日志":"浏览器限制无法自动复制，请长按日志区域手动复制");
+};
+$("#btnConfirmCancel").onclick=()=>{pendingConfirm=null;$("#confirmModal").classList.add("hide")};
+$("#btnConfirmOk").onclick=async()=>{
+  const p=pendingConfirm;if(!p)return;
+  pendingConfirm=null;
+  $("#btnConfirmOk").disabled=true;
+  $("#confirmModal").classList.add("hide");
+  try{await p.fn(p.token)}finally{$("#btnConfirmOk").disabled=false}
+};
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"){
+    if(pendingConfirm){pendingConfirm=null;$("#confirmModal").classList.add("hide")}
+    if(!$("#pinModal").classList.contains("hide"))$("#pinModal").classList.add("hide");
+  }
+});
+checkAuth();
+</script>
+</body>
+</html>

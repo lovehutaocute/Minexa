@@ -12,11 +12,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,11 +44,63 @@ class PluginManager(
     companion object {
         private const val TAG = "PluginManager"
         private const val JAR_EXT = ".jar"
+        private const val PMOD_EXT = ".pmod"
         private const val DISABLED_PREFIX = "-"
         /** 模组禁用后缀（Fabric/Forge 官方约定：xxx.jar → xxx.jar.disabled） */
         private const val MOD_DISABLED_SUFFIX = ".jar.disabled"
+        private const val PMOD_DISABLED_SUFFIX = ".pmod.disabled"
         /** 历史版本遗留的禁用后缀（缺 .jar 的变体） */
         private const val LEGACY_DISABLED_SUFFIX = ".disabled"
+        /** 更新前旧文件备份目录名（位于服务器目录下，与 mods/plugins 隔离防止误加载） */
+        internal const val ADDON_BACKUPS_DIR = ".addon-backups"
+        private const val MAX_ADDON_BACKUP_BATCHES = 5
+        private const val MODRINTH_HASH_BATCH_SIZE = 100
+
+        /** 手机优化包规格（仅 Fabric 核心展示） */
+        data class OptPackModSpec(
+            val slug: String,
+            val displayName: String,
+            val roleSummary: String
+        )
+
+        val MOBILE_OPT_PACK_MODS: List<OptPackModSpec> = listOf(
+            OptPackModSpec("fabric-api", "Fabric API", "Fabric 模组运行核心前置 API"),
+            OptPackModSpec("lithium", "Lithium", "服务端物理、AI 与区块逻辑深度优化"),
+            OptPackModSpec("ferrite-core", "FerriteCore", "显著降低服务端内存占用"),
+            OptPackModSpec("krypton", "Krypton", "Netty 网络发包与压缩栈优化"),
+            OptPackModSpec("modernfix", "ModernFix", "加快启动速度并压低内存峰值"),
+            OptPackModSpec("chunky", "Chunky", "区块预生成，减少跑图卡顿掉 TPS")
+        )
+
+        /** 规范化模组/插件标识（去非字母数字、转小写），解决 ferrite-core vs ferritecore-7.0.jar 匹配偏差。 */
+        internal fun normalizeAddonKey(raw: String): String =
+            raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+
+        /** 判断文件名是否匹配给定 Modrinth slug（用于离线兜底去重）。 */
+        internal fun fileNameMatchesSlug(fileName: String, slug: String): Boolean {
+            val (baseName, _) = parseModFileName(fileName)
+            val normFile = normalizeAddonKey(baseName)
+            val normSlug = normalizeAddonKey(slug)
+            if (normSlug.isEmpty() || normFile.isEmpty()) return false
+            return normFile == normSlug || normFile.startsWith(normSlug)
+        }
+
+        /** 计算文件 SHA-1（40 位小写十六进制）。 */
+        internal fun computeSha1Hex(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-1")
+            val buf = ByteArray(64 * 1024)
+            FileInputStream(file).use { ins ->
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun hasAddonExtension(name: String): Boolean =
+            name.endsWith(JAR_EXT, ignoreCase = true) || name.endsWith(PMOD_EXT, ignoreCase = true)
 
         /**
          * 单个文件的下载尝试次数。
@@ -66,32 +121,49 @@ class PluginManager(
 
         /**
          * 解析 mods 目录文件名 → (展示基名, 是否启用)。
-         * 兼容：标准 .jar / .jar.disabled、遗留 .disabled、遗留 `-` 前缀、
+         * 兼容：标准 .jar / .pmod / .jar.disabled / .pmod.disabled、遗留 .disabled、遗留 `-` 前缀、
          * 以及历史 bug 留下的无后缀文件（一律按禁用模组处理，可通过开关自愈为标准名）。
          */
         internal fun parseModFileName(name: String): Pair<String, Boolean> = when {
             name.endsWith(MOD_DISABLED_SUFFIX, ignoreCase = true) ->
                 stripSuffixIgnoreCase(name, MOD_DISABLED_SUFFIX) to false
-            name.endsWith(LEGACY_DISABLED_SUFFIX, ignoreCase = true) ->
-                stripSuffixIgnoreCase(stripSuffixIgnoreCase(name, LEGACY_DISABLED_SUFFIX), JAR_EXT) to false
-            name.startsWith(DISABLED_PREFIX) ->
-                stripSuffixIgnoreCase(name.substring(1), JAR_EXT) to false
+            name.endsWith(PMOD_DISABLED_SUFFIX, ignoreCase = true) ->
+                stripSuffixIgnoreCase(name, PMOD_DISABLED_SUFFIX) to false
+            name.endsWith(LEGACY_DISABLED_SUFFIX, ignoreCase = true) -> {
+                val noDis = stripSuffixIgnoreCase(name, LEGACY_DISABLED_SUFFIX)
+                val stripped = stripSuffixIgnoreCase(stripSuffixIgnoreCase(noDis, JAR_EXT), PMOD_EXT)
+                stripped to false
+            }
+            name.startsWith(DISABLED_PREFIX) -> {
+                val tail = name.substring(1)
+                stripSuffixIgnoreCase(stripSuffixIgnoreCase(tail, JAR_EXT), PMOD_EXT) to false
+            }
             name.endsWith(JAR_EXT, ignoreCase = true) ->
                 stripSuffixIgnoreCase(name, JAR_EXT) to true
+            name.endsWith(PMOD_EXT, ignoreCase = true) ->
+                stripSuffixIgnoreCase(name, PMOD_EXT) to true
             else -> name to false
         }
 
-        /** 计算切换后的目标文件名：启用恢复标准 baseName.jar，禁用为标准 baseName.jar.disabled。 */
+        /** 计算切换后的目标文件名：启用恢复标准后缀，禁用追加 .disabled。 */
         internal fun modToggleTarget(fileName: String, enable: Boolean): String {
             val (baseName, _) = parseModFileName(fileName)
-            return if (enable) "$baseName$JAR_EXT" else "$baseName$MOD_DISABLED_SUFFIX"
+            val isPmod = fileName.endsWith(PMOD_EXT, ignoreCase = true) ||
+                fileName.endsWith(PMOD_DISABLED_SUFFIX, ignoreCase = true)
+            return if (isPmod) {
+                if (enable) "$baseName$PMOD_EXT" else "$baseName$PMOD_DISABLED_SUFFIX"
+            } else {
+                if (enable) "$baseName$JAR_EXT" else "$baseName$MOD_DISABLED_SUFFIX"
+            }
         }
 
         /** 判断 mods 目录里的文件是否按模组条目展示。 */
         private fun isModCandidate(f: File): Boolean {
             val name = f.name
             if (name.endsWith(JAR_EXT, ignoreCase = true) ||
+                name.endsWith(PMOD_EXT, ignoreCase = true) ||
                 name.endsWith(MOD_DISABLED_SUFFIX, ignoreCase = true) ||
+                name.endsWith(PMOD_DISABLED_SUFFIX, ignoreCase = true) ||
                 name.endsWith(LEGACY_DISABLED_SUFFIX, ignoreCase = true) ||
                 name.startsWith(DISABLED_PREFIX)
             ) return true
@@ -297,8 +369,14 @@ class PluginManager(
     // ── 更新检测缓存：key = curated.id，value = (检测时间戳, info) ──
     private val updateCache = ConcurrentHashMap<String, Pair<Long, CuratedUpdateInfo>>()
 
+    // ── 文件 SHA-1 缓存：key = absolutePath，value = Triple(lastModified, length, sha1) ──
+    private val sha1Cache = ConcurrentHashMap<String, Triple<Long, Long, String>>()
+
+    // ── 通用 Modrinth SHA-1 更新检查缓存：key = cacheKey，value = (timestamp, items) ──
+    private val addonUpdateCache = ConcurrentHashMap<String, Pair<Long, List<AddonUpdateItem>>>()
+
     /**
-     * 扫描指定核心目录下 plugins/ 文件夹的所有 .jar 文件
+     * 扫描指定核心目录下 plugins/ 文件夹的所有 .jar / .pmod 文件
      * 并行解析 plugin.yml 以加速
      */
     suspend fun scan(dirName: String): List<InstalledPlugin> = withContext(Dispatchers.IO) {
@@ -308,7 +386,7 @@ class PluginManager(
             return@withContext emptyList()
         }
         val jarFiles = pluginsDir.listFiles { f ->
-            f.isFile && f.name.endsWith(JAR_EXT, ignoreCase = true)
+            f.isFile && hasAddonExtension(f.name)
         }?.toList() ?: emptyList()
 
         // 并行解析每个 jar 的 plugin.yml
@@ -524,6 +602,7 @@ class PluginManager(
      */
     fun invalidateUpdateCache() {
         updateCache.clear()
+        addonUpdateCache.clear()
     }
 
     // ── 私有辅助 ────────────────────────────────────────────
@@ -536,7 +615,7 @@ class PluginManager(
         val rawName = f.name
         val isEnabled = !rawName.startsWith(DISABLED_PREFIX)
         val baseName = if (isEnabled) rawName else rawName.substring(1)
-        val baseNameNoExt = baseName.removeSuffix(JAR_EXT).removeSuffix(JAR_EXT.uppercase(Locale.ROOT))
+        val baseNameNoExt = stripSuffixIgnoreCase(stripSuffixIgnoreCase(baseName, JAR_EXT), PMOD_EXT)
 
         val sourceTag = when {
             curatedPlugins.any { it.targetFileName.equals(baseName, ignoreCase = true) } -> "精选"
@@ -1022,8 +1101,10 @@ class PluginManager(
 
     @Serializable
     data class ModrinthProjectInfo(
+        val id: String = "",
         val title: String = "",
         val slug: String = "",
+        val icon_url: String = "",
         val project_type: String = "",
         val server_side: String = "",
         val client_side: String = ""
@@ -1033,12 +1114,119 @@ class PluginManager(
     private data class ModrinthSearchResponse(val hits: List<ModrinthHit> = emptyList())
 
     @Serializable
-    private data class ModrinthVersion(val version_type: String = "", val files: List<ModrinthFile> = emptyList())
+    internal data class ModrinthDependency(
+        val project_id: String? = null,
+        val dependency_type: String = ""
+    )
 
     @Serializable
-    private data class ModrinthFile(val url: String = "", val primary: Boolean = false)
+    internal data class ModrinthVersion(
+        val id: String = "",
+        val project_id: String = "",
+        val version_number: String = "",
+        val version_type: String = "",
+        val changelog: String = "",
+        val files: List<ModrinthFile> = emptyList(),
+        val dependencies: List<ModrinthDependency> = emptyList()
+    )
 
-    private val modrinthJson = Json { ignoreUnknownKeys = true }
+    @Serializable
+    internal data class ModrinthFile(
+        val url: String = "",
+        val filename: String = "",
+        val primary: Boolean = false,
+        val size: Long = 0L,
+        val hashes: Map<String, String> = emptyMap()
+    )
+
+    @Serializable
+    private data class ModrinthHashesRequest(
+        val hashes: List<String>,
+        val algorithm: String = "sha1"
+    )
+
+    @Serializable
+    private data class ModrinthUpdateRequest(
+        val hashes: List<String>,
+        val algorithm: String = "sha1",
+        val loaders: List<String>,
+        val game_versions: List<String>
+    )
+
+    data class ModrinthResolvedVersion(
+        val projectId: String,
+        val versionId: String,
+        val versionNumber: String,
+        val versionType: String,
+        val fileName: String,
+        val downloadUrl: String,
+        val sha1: String?,
+        val changelog: String = "",
+        val requiredDependencyProjectIds: List<String> = emptyList()
+    )
+
+    enum class OptPackItemStatus { Installed, SkippedExisting, Unsupported, Failed }
+
+    data class OptPackInstallProgress(
+        val index: Int,
+        val total: Int,
+        val currentName: String
+    )
+
+    data class OptPackItemResult(
+        val spec: OptPackModSpec,
+        val status: OptPackItemStatus,
+        val fileName: String? = null,
+        val versionNumber: String? = null,
+        val reason: String? = null
+    )
+
+    enum class AddonTargetKind(val dirSegment: String) {
+        Mod("mods"),
+        Plugin("plugins")
+    }
+
+    data class AddonUpdateItem(
+        val kind: AddonTargetKind,
+        val fileName: String,
+        val fileSha1: String,
+        val projectId: String,
+        val slug: String,
+        val title: String,
+        val iconUrl: String,
+        val currentVersionId: String,
+        val currentVersionNumber: String,
+        val latestVersionId: String,
+        val latestVersionNumber: String,
+        val latestVersionType: String,
+        val changelog: String,
+        val downloadUrl: String,
+        val targetFileName: String,
+        val hasUpdate: Boolean
+    )
+
+    data class AddonBackupEntry(
+        val oldFileName: String,
+        val newFileName: String,
+        val backupFilePath: String
+    )
+
+    data class AddonBackupBatch(
+        val dirName: String,
+        val kind: AddonTargetKind,
+        val batchTag: String,
+        val entries: List<AddonBackupEntry>
+    )
+
+    data class AddonUpdateOutcome(
+        val oldFileName: String,
+        val newFileName: String,
+        val backupFilePath: String,
+        val ok: Boolean,
+        val error: String? = null
+    )
+
+    private val modrinthJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /** 搜索 Modrinth 模组/插件（多加载器 OR 过滤 + 版本筛选 + 排序，最多 20 条）
      * @param loaders 加载器列表（fabric/forge/quilt/neoforge/bukkit/paper 等），空表示不限
@@ -1173,28 +1361,515 @@ class PluginManager(
 
     /** 解析 Modrinth 模组/插件在指定 MC 版本+加载器下的最新 release 下载直链（严格保留加载器兼容约束） */
     fun resolveModrinthDownload(slug: String, mcVersion: String, loader: String): String? {
+        return resolveModrinthVersion(slug, mcVersion, loader, strictMcVersion = false)?.downloadUrl
+    }
+
+    /**
+     * 解析 Modrinth 模组/插件的结构化版本信息。
+     *
+     * @param strictMcVersion true 时严格限定 `mcVersion`（绝不回退到无版本查询，适用于优化包等强版本耦合模组）
+     */
+    fun resolveModrinthVersion(
+        slugOrId: String,
+        mcVersion: String,
+        loader: String,
+        strictMcVersion: Boolean = true
+    ): ModrinthResolvedVersion? {
         return try {
-            val encodedSlug = java.net.URLEncoder.encode(slug.trim(), "UTF-8")
+            val encodedSlug = java.net.URLEncoder.encode(slugOrId.trim(), "UTF-8")
             val compatibleLoaders = compatibleModrinthLoaders(loader)
-            val queries = buildModrinthVersionQueries(mcVersion, compatibleLoaders)
+            val queries = if (strictMcVersion && mcVersion.isNotBlank()) {
+                buildModrinthVersionQueries(mcVersion, compatibleLoaders).take(1)
+            } else {
+                buildModrinthVersionQueries(mcVersion, compatibleLoaders)
+            }
             for (query in queries) {
                 val body = fetchModrinthText("https://api.modrinth.com/v2/project/$encodedSlug/version$query")
-                val versions = runCatching {
-                    modrinthJson.decodeFromString<List<ModrinthVersion>>(body)
-                }.getOrNull()
-                val v = versions?.firstOrNull { it.version_type == "release" }
-                    ?: versions?.firstOrNull()
-                    ?: continue
-                val url = v.files.firstOrNull { it.primary && it.url.endsWith(".jar", ignoreCase = true) }?.url
-                    ?: v.files.firstOrNull { it.url.endsWith(".jar", ignoreCase = true) }?.url
-                    ?: v.files.firstOrNull { it.primary }?.url
-                    ?: v.files.firstOrNull()?.url
-                if (url != null) return url
+                val resolved = parseModrinthVersionList(body)
+                if (resolved != null) return resolved
             }
             null
         } catch (e: Exception) {
+            Log.w(TAG, "resolveModrinthVersion failed for '$slugOrId': ${e.message}")
             null
         }
+    }
+
+    internal fun parseModrinthVersionList(body: String): ModrinthResolvedVersion? {
+        val versions = runCatching {
+            modrinthJson.decodeFromString<List<ModrinthVersion>>(body)
+        }.getOrNull() ?: return null
+        val v = versions.firstOrNull { it.version_type == "release" }
+            ?: versions.firstOrNull()
+            ?: return null
+        val file = pickBestModrinthFile(v.files) ?: return null
+        val fileName = file.filename.trim().ifEmpty {
+            file.url.substringAfterLast('/').substringBefore('?').ifBlank { "${v.project_id}.jar" }
+        }
+        val reqDeps = v.dependencies
+            .filter { it.dependency_type.equals("required", ignoreCase = true) && !it.project_id.isNullOrBlank() }
+            .mapNotNull { it.project_id?.trim() }
+            .distinct()
+        return ModrinthResolvedVersion(
+            projectId = v.project_id,
+            versionId = v.id,
+            versionNumber = v.version_number,
+            versionType = v.version_type.ifBlank { "release" },
+            fileName = fileName,
+            downloadUrl = file.url,
+            sha1 = file.hashes["sha1"],
+            changelog = v.changelog.trim(),
+            requiredDependencyProjectIds = reqDeps
+        )
+    }
+
+    internal fun pickBestModrinthFile(files: List<ModrinthFile>): ModrinthFile? {
+        if (files.isEmpty()) return null
+        return files.firstOrNull { it.primary && (hasAddonExtension(it.filename) || hasAddonExtension(it.url)) }
+            ?: files.firstOrNull { hasAddonExtension(it.filename) || hasAddonExtension(it.url) }
+            ?: files.firstOrNull { it.primary }
+            ?: files.firstOrNull()
+    }
+
+    // ── 手机优化包一键安装（仅 Fabric 核心） ────────────────────────
+
+    /**
+     * 通过 SHA-1 识别目录内已安装文件对应的 Modrinth projectId 与 slug 集合（用于精准去重）。
+     */
+    internal fun identifyInstalledModrinthProjects(files: List<File>): Pair<Set<String>, Set<String>> {
+        if (files.isEmpty()) return emptySet<String>() to emptySet()
+        val hashes = files.mapNotNull { runCatching { sha1OfFileCached(it) }.getOrNull() }.distinct()
+        if (hashes.isEmpty()) return emptySet<String>() to emptySet()
+        val projectIds = mutableSetOf<String>()
+        val slugs = mutableSetOf<String>()
+        runCatching {
+            hashes.chunked(MODRINTH_HASH_BATCH_SIZE).forEach { chunk ->
+                val req = modrinthJson.encodeToString(ModrinthHashesRequest(chunk, "sha1"))
+                val body = postModrinthJson("https://api.modrinth.com/v2/version_files", req)
+                val map = modrinthJson.decodeFromString<Map<String, ModrinthVersion>>(body)
+                map.values.forEach { v -> if (v.project_id.isNotBlank()) projectIds += v.project_id }
+            }
+            if (projectIds.isNotEmpty()) {
+                val idsJson = modrinthJson.encodeToString(projectIds.toList())
+                val projBody = fetchModrinthText(
+                    "https://api.modrinth.com/v2/projects?ids=${java.net.URLEncoder.encode(idsJson, "UTF-8")}"
+                )
+                val projects = modrinthJson.decodeFromString<List<ModrinthProjectInfo>>(projBody)
+                projects.forEach { p -> if (p.slug.isNotBlank()) slugs += p.slug.lowercase(Locale.ROOT) }
+            }
+        }
+        return projectIds to slugs
+    }
+
+    /**
+     * 批量安装 Fabric 手机优化包，严格按当前 MC 版本匹配并复用 [installModFromUrl]。
+     *
+     * 采用「SHA-1 反查 Modrinth projectId/slug + 规范化文件名」双保险去重，避免重复安装冲突。
+     */
+    suspend fun installMobileOptPack(
+        dirName: String,
+        mcVersion: String,
+        loader: String = "fabric",
+        selectedSlugs: List<String> = MOBILE_OPT_PACK_MODS.map { it.slug },
+        onItemProgress: (index: Int, total: Int, spec: OptPackModSpec, downloaded: Long, totalBytes: Long, speed: Long) -> Unit = { _, _, _, _, _, _ -> }
+    ): List<OptPackItemResult> = withContext(Dispatchers.IO) {
+        val specs = MOBILE_OPT_PACK_MODS.filter { it.slug in selectedSlugs }
+        if (specs.isEmpty()) return@withContext emptyList()
+        val dir = modsDirOf(dirName).apply { mkdirs() }
+        val existingFiles = dir.listFiles { f -> f.isFile && isModCandidate(f) }?.toList() ?: emptyList()
+        val existingNames = existingFiles.map { it.name }.toMutableList()
+        val (knownProjectIdsRaw, knownSlugsRaw) = identifyInstalledModrinthProjects(existingFiles)
+        val installedProjectIds = knownProjectIdsRaw.toMutableSet()
+        val installedSlugs = knownSlugsRaw.toMutableSet()
+
+        val results = mutableListOf<OptPackItemResult>()
+        val depVisited = mutableSetOf<String>()
+
+        suspend fun installDependencyIfMissing(depProjectId: String) {
+            if (depProjectId.isBlank() || depProjectId in installedProjectIds || !depVisited.add(depProjectId)) return
+            val projInfo = fetchModrinthProjectInfo(depProjectId)
+            val depSlug = projInfo?.slug?.lowercase(Locale.ROOT).orEmpty()
+            if (depSlug.isNotEmpty() && (depSlug in installedSlugs || existingNames.any { fileNameMatchesSlug(it, depSlug) })) {
+                installedProjectIds += depProjectId
+                return
+            }
+            val resolved = resolveModrinthVersion(depProjectId, mcVersion, loader, strictMcVersion = true) ?: return
+            runCatching {
+                val saved = installModFromUrl(resolved.downloadUrl, resolved.fileName, dirName)
+                existingNames += saved.name
+                installedProjectIds += depProjectId
+                if (depSlug.isNotEmpty()) installedSlugs += depSlug
+            }.onFailure { e ->
+                Log.w(TAG, "opt-pack required dep '$depProjectId' failed: ${e.message}")
+            }
+        }
+
+        specs.forEachIndexed { idx, spec ->
+            val slugLower = spec.slug.lowercase(Locale.ROOT)
+            val alreadyBySlugOrName = slugLower in installedSlugs || existingNames.any { fileNameMatchesSlug(it, spec.slug) }
+            if (alreadyBySlugOrName) {
+                results += OptPackItemResult(spec, OptPackItemStatus.SkippedExisting, reason = "已安装")
+                return@forEachIndexed
+            }
+            try {
+                val resolved = resolveModrinthVersion(spec.slug, mcVersion, loader, strictMcVersion = true)
+                if (resolved == null) {
+                    results += OptPackItemResult(
+                        spec = spec,
+                        status = OptPackItemStatus.Unsupported,
+                        reason = "Modrinth 暂无 $loader $mcVersion 对应版本"
+                    )
+                    return@forEachIndexed
+                }
+                if (resolved.projectId.isNotBlank() && resolved.projectId in installedProjectIds) {
+                    results += OptPackItemResult(spec, OptPackItemStatus.SkippedExisting, reason = "已安装")
+                    return@forEachIndexed
+                }
+                onItemProgress(idx + 1, specs.size, spec, 0L, 0L, 0L)
+                val saved = installModFromUrl(resolved.downloadUrl, resolved.fileName, dirName) { d, t, s ->
+                    onItemProgress(idx + 1, specs.size, spec, d, t, s)
+                }
+                existingNames += saved.name
+                if (resolved.projectId.isNotBlank()) installedProjectIds += resolved.projectId
+                installedSlugs += slugLower
+                // 补装必需依赖（如某优化模组需要 fabric-api 且用户未勾）
+                resolved.requiredDependencyProjectIds.forEach { depId ->
+                    installDependencyIfMissing(depId)
+                }
+                results += OptPackItemResult(
+                    spec = spec,
+                    status = OptPackItemStatus.Installed,
+                    fileName = saved.name,
+                    versionNumber = resolved.versionNumber
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "installMobileOptPack item '${spec.slug}' failed: ${e.message}")
+                results += OptPackItemResult(
+                    spec = spec,
+                    status = OptPackItemStatus.Failed,
+                    reason = e.message ?: "下载失败"
+                )
+            }
+        }
+        invalidateUpdateCache()
+        results
+    }
+
+    // ── 通用 Modrinth SHA-1 模组/插件更新检查与备份更新 ─────────────
+
+    private fun sha1OfFileCached(file: File): String {
+        val mtime = file.lastModified()
+        val len = file.length()
+        val cached = sha1Cache[file.absolutePath]
+        if (cached != null && cached.first == mtime && cached.second == len) {
+            return cached.third
+        }
+        val sha1 = computeSha1Hex(file)
+        sha1Cache[file.absolutePath] = Triple(mtime, len, sha1)
+        return sha1
+    }
+
+    private fun addonDirOf(dirName: String, kind: AddonTargetKind): File = when (kind) {
+        AddonTargetKind.Mod -> modsDirOf(dirName)
+        AddonTargetKind.Plugin -> pluginsDirOf(dirName)
+    }
+
+    internal fun listEnabledAddonFiles(dir: File, kind: AddonTargetKind): List<File> {
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        return dir.listFiles { f ->
+            if (!f.isFile || !hasAddonExtension(f.name)) return@listFiles false
+            when (kind) {
+                AddonTargetKind.Mod -> parseModFileName(f.name).second
+                AddonTargetKind.Plugin -> !f.name.startsWith(DISABLED_PREFIX)
+            }
+        }?.sortedBy { it.name.lowercase(Locale.ROOT) } ?: emptyList()
+    }
+
+    internal fun buildAddonUpdateItems(
+        kind: AddonTargetKind,
+        fileHashes: List<Pair<String, String>>,
+        currentByHash: Map<String, ModrinthVersion>,
+        projectsById: Map<String, ModrinthProjectInfo>,
+        latestByHash: Map<String, ModrinthVersion>
+    ): List<AddonUpdateItem> {
+        return fileHashes.mapNotNull { (fileName, hash) ->
+            val current = currentByHash[hash] ?: return@mapNotNull null
+            val project = projectsById[current.project_id]
+            val latest = latestByHash[hash]
+            val latestFile = latest?.let { pickBestModrinthFile(it.files) }
+            val validTargetName = latestFile?.filename?.trim()?.takeIf { hasAddonExtension(it) }
+                ?: latestFile?.url?.substringAfterLast('/')?.substringBefore('?')?.takeIf { hasAddonExtension(it) }
+            val hasUpdate = latest != null &&
+                latest.id.isNotBlank() &&
+                latest.id != current.id &&
+                latestFile != null &&
+                latestFile.url.startsWith("http", ignoreCase = true) &&
+                validTargetName != null
+            AddonUpdateItem(
+                kind = kind,
+                fileName = fileName,
+                fileSha1 = hash,
+                projectId = current.project_id,
+                slug = project?.slug.orEmpty(),
+                title = project?.title?.ifBlank { null } ?: parseModFileName(fileName).first,
+                iconUrl = project?.icon_url.orEmpty(),
+                currentVersionId = current.id,
+                currentVersionNumber = current.version_number.ifBlank { "?" },
+                latestVersionId = if (hasUpdate) latest!!.id else current.id,
+                latestVersionNumber = if (hasUpdate) latest!!.version_number.ifBlank { "?" } else current.version_number.ifBlank { "?" },
+                latestVersionType = if (hasUpdate) latest!!.version_type.ifBlank { "release" } else current.version_type.ifBlank { "release" },
+                changelog = if (hasUpdate) latest!!.changelog.trim() else "",
+                downloadUrl = if (hasUpdate) latestFile!!.url else "",
+                targetFileName = if (hasUpdate) validTargetName!! else fileName,
+                hasUpdate = hasUpdate
+            )
+        }.sortedWith(compareByDescending<AddonUpdateItem> { it.hasUpdate }.thenBy { it.title.lowercase(Locale.ROOT) })
+    }
+
+    /**
+     * 扩展版通用更新检查：通过已安装 `.jar` / `.pmod` 文件的 SHA-1 向 Modrinth 批量反查当前版本与可更新版本。
+     * 5 分钟内同文件集复用缓存；传入 `forceRefresh = true` 时强制联网刷新。
+     */
+    suspend fun checkInstalledUpdates(
+        dirName: String,
+        kind: AddonTargetKind,
+        mcVersion: String,
+        loader: String,
+        forceRefresh: Boolean = false
+    ): List<AddonUpdateItem> = withContext(Dispatchers.IO) {
+        val dir = addonDirOf(dirName, kind)
+        val files = listEnabledAddonFiles(dir, kind)
+        if (files.isEmpty()) return@withContext emptyList()
+
+        val fileHashes = files.map { f -> f.name to sha1OfFileCached(f) }
+        val cleanMc = mcVersion.trim()
+        val loaders = compatibleModrinthLoaders(loader)
+        val cacheKey = "${dir.absolutePath}|${kind.name}|$cleanMc|${loaders.joinToString(",")}|" +
+            fileHashes.joinToString(";") { "${it.first}:${it.second}" }
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = addonUpdateCache[cacheKey]
+            if (cached != null && now - cached.first <= UPDATE_CHECK_COOLDOWN_MS) {
+                return@withContext cached.second
+            }
+        }
+
+        val allHashes = fileHashes.map { it.second }.distinct()
+        val currentByHash = mutableMapOf<String, ModrinthVersion>()
+        allHashes.chunked(MODRINTH_HASH_BATCH_SIZE).forEach { chunk ->
+            val req = modrinthJson.encodeToString(ModrinthHashesRequest(chunk, "sha1"))
+            val body = postModrinthJson("https://api.modrinth.com/v2/version_files", req)
+            currentByHash += modrinthJson.decodeFromString<Map<String, ModrinthVersion>>(body)
+        }
+        if (currentByHash.isEmpty()) {
+            addonUpdateCache[cacheKey] = now to emptyList()
+            return@withContext emptyList()
+        }
+
+        val projectIds = currentByHash.values.map { it.project_id }.filter { it.isNotBlank() }.distinct()
+        val projectsById = mutableMapOf<String, ModrinthProjectInfo>()
+        projectIds.chunked(MODRINTH_HASH_BATCH_SIZE).forEach { chunk ->
+            val idsParam = java.net.URLEncoder.encode(modrinthJson.encodeToString(chunk), "UTF-8")
+            val projBody = fetchModrinthText("https://api.modrinth.com/v2/projects?ids=$idsParam")
+            modrinthJson.decodeFromString<List<ModrinthProjectInfo>>(projBody)
+                .forEach { p -> if (p.id.isNotBlank()) projectsById[p.id] = p }
+        }
+
+        val latestByHash = mutableMapOf<String, ModrinthVersion>()
+        val knownHashes = currentByHash.keys.toList()
+        if (knownHashes.isNotEmpty() && cleanMc.isNotEmpty()) {
+            knownHashes.chunked(MODRINTH_HASH_BATCH_SIZE).forEach { chunk ->
+                val req = modrinthJson.encodeToString(
+                    ModrinthUpdateRequest(
+                        hashes = chunk,
+                        algorithm = "sha1",
+                        loaders = loaders,
+                        game_versions = listOf(cleanMc)
+                    )
+                )
+                val body = postModrinthJson("https://api.modrinth.com/v2/version_files/update", req)
+                latestByHash += modrinthJson.decodeFromString<Map<String, ModrinthVersion>>(body)
+            }
+        }
+
+        val items = buildAddonUpdateItems(kind, fileHashes, currentByHash, projectsById, latestByHash)
+        addonUpdateCache[cacheKey] = now to items
+        items
+    }
+
+    /** 将待更新旧文件备份至 `{serverDir}/.addon-backups/{mods|plugins}/{batchTag}/`，校验完整后返回备份文件。 */
+    internal fun backupAddonFile(
+        serverDir: File,
+        kind: AddonTargetKind,
+        sourceFile: File,
+        batchTag: String
+    ): File {
+        require(sourceFile.isFile) { "旧文件不存在: ${sourceFile.name}" }
+        val safeBatch = sanitizeFileName(batchTag, "batch")
+        val backupDir = File(File(File(serverDir, ADDON_BACKUPS_DIR), kind.dirSegment), safeBatch).apply { mkdirs() }
+        val safeName = sanitizeFileName(sourceFile.name, "addon.jar")
+        val dest = File(backupDir, safeName)
+        sourceFile.copyTo(dest, overwrite = true)
+        if (!dest.isFile || dest.length() != sourceFile.length()) {
+            dest.delete()
+            throw RuntimeException("备份旧文件失败: ${sourceFile.name}")
+        }
+        return dest
+    }
+
+    /** 保留最近 [keepBatches] 批更新备份，清理更早批次。 */
+    internal fun pruneAddonBackups(
+        serverDir: File,
+        kind: AddonTargetKind,
+        keepBatches: Int = MAX_ADDON_BACKUP_BATCHES
+    ) {
+        val kindRoot = File(File(serverDir, ADDON_BACKUPS_DIR), kind.dirSegment)
+        if (!kindRoot.isDirectory) return
+        val batches = kindRoot.listFiles { f -> f.isDirectory }
+            ?.sortedByDescending { it.name }
+            ?: return
+        batches.drop(keepBatches.coerceAtLeast(1)).forEach { dir ->
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    /**
+     * 更新单个已安装模组/插件：
+     * 1. 先备份旧文件到独立目录 `.addon-backups/`；
+     * 2. 复用 `installModFromUrl` / `installFromUrl` 下载并校验新版本（支持保留 `.pmod` 后缀）；
+     * 3. 若新旧文件名不同，待新文件安全落盘后再删除旧文件；
+     * 4. 任一步骤失败自动从备份还原旧文件。
+     */
+    suspend fun updateInstalledAddon(
+        dirName: String,
+        item: AddonUpdateItem,
+        batchTag: String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()),
+        onProgress: (Long, Long, Long) -> Unit = { _, _, _ -> }
+    ): AddonUpdateOutcome = withContext(Dispatchers.IO) {
+        val serverDir = termux.serverDirFor(dirName)
+        val dir = addonDirOf(dirName, item.kind).apply { mkdirs() }
+        val safeOldName = sanitizeFileName(item.fileName, "")
+        val oldFile = File(dir, safeOldName)
+        if (safeOldName.isEmpty() || safeOldName != item.fileName || !oldFile.isFile) {
+            return@withContext AddonUpdateOutcome(item.fileName, item.targetFileName, "", false, "未找到已安装文件")
+        }
+        val backupFile = try {
+            backupAddonFile(serverDir, item.kind, oldFile, batchTag)
+        } catch (e: Exception) {
+            return@withContext AddonUpdateOutcome(item.fileName, item.targetFileName, "", false, e.message ?: "备份旧文件失败")
+        }
+
+        val targetName = sanitizeFileName(item.targetFileName, item.fileName)
+        try {
+            val installedFile = if (targetName.endsWith(PMOD_EXT, ignoreCase = true)) {
+                installAddonRawUrl(item.downloadUrl, targetName, dir, item.kind, onProgress)
+            } else {
+                when (item.kind) {
+                    AddonTargetKind.Mod -> installModFromUrl(item.downloadUrl, targetName, dirName, onProgress)
+                    AddonTargetKind.Plugin -> installFromUrl(item.downloadUrl, targetName, dirName, onProgress)
+                }
+            }
+            if (!installedFile.name.equals(oldFile.name, ignoreCase = true) && oldFile.exists()) {
+                metaCache.remove(oldFile.absolutePath)
+                sha1Cache.remove(oldFile.absolutePath)
+                oldFile.delete()
+            }
+            sha1Cache.remove(installedFile.absolutePath)
+            pruneAddonBackups(serverDir, item.kind)
+            invalidateUpdateCache()
+            AddonUpdateOutcome(
+                oldFileName = oldFile.name,
+                newFileName = installedFile.name,
+                backupFilePath = backupFile.absolutePath,
+                ok = true
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "updateInstalledAddon failed for ${item.fileName}: ${e.message}")
+            runCatching {
+                if (!oldFile.exists() && backupFile.isFile) {
+                    backupFile.copyTo(oldFile, overwrite = true)
+                }
+            }
+            AddonUpdateOutcome(
+                oldFileName = oldFile.name,
+                newFileName = targetName,
+                backupFilePath = backupFile.absolutePath,
+                ok = false,
+                error = e.message ?: "更新失败"
+            )
+        }
+    }
+
+    /** 保留 .pmod 后缀的原子安装（与 installModFromUrl 共用同一 downloadTo 与 ZIP 校验逻辑）。 */
+    private suspend fun installAddonRawUrl(
+        url: String,
+        targetFileName: String,
+        dir: File,
+        kind: AddonTargetKind,
+        onProgress: (Long, Long, Long) -> Unit
+    ): File {
+        val target = File(dir, sanitizeFileName(targetFileName, "addon$PMOD_EXT"))
+        val tmp = File(dir, "${target.name}.tmp")
+        val backup = if (target.exists()) File(dir, "${target.name}.bak") else null
+        if (tmp.exists()) tmp.delete()
+        try {
+            downloadTo(url, tmp, onProgress)
+            if (!tmp.exists() || tmp.length() < 1024) {
+                throw RuntimeException(context.getString(R.string.s128, tmp.length()))
+            }
+            if (kind == AddonTargetKind.Plugin) {
+                validatePluginArchive(tmp, target.name)
+            } else {
+                val valid = runCatching { JarFile(tmp).use { it.entries().hasMoreElements() } }.getOrDefault(false)
+                if (!valid) throw RuntimeException("Downloaded archive '${target.name}' is corrupted.")
+            }
+            if (backup != null) {
+                if (backup.exists()) backup.delete()
+                target.renameTo(backup)
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            backup?.takeIf { it.exists() }?.delete()
+            return target
+        } catch (e: Exception) {
+            if (tmp.exists()) tmp.delete()
+            if (backup?.exists() == true && !target.exists()) backup.renameTo(target)
+            throw e
+        }
+    }
+
+    /** 一键回滚最近一次更新批次：移除新版文件并从 `.addon-backups/` 原样还原旧文件。 */
+    suspend fun rollbackAddonUpdateBatch(batch: AddonBackupBatch): Int = withContext(Dispatchers.IO) {
+        val dir = addonDirOf(batch.dirName, batch.kind).apply { mkdirs() }
+        var restored = 0
+        for (entry in batch.entries) {
+            val backupFile = File(entry.backupFilePath)
+            if (!backupFile.isFile) continue
+            val newFile = File(dir, sanitizeFileName(entry.newFileName, ""))
+            val oldFile = File(dir, sanitizeFileName(entry.oldFileName, ""))
+            if (oldFile.name.isEmpty()) continue
+            runCatching {
+                if (newFile.isFile && !newFile.name.equals(oldFile.name, ignoreCase = true)) {
+                    metaCache.remove(newFile.absolutePath)
+                    sha1Cache.remove(newFile.absolutePath)
+                    newFile.delete()
+                }
+                backupFile.copyTo(oldFile, overwrite = true)
+                metaCache.remove(oldFile.absolutePath)
+                sha1Cache.remove(oldFile.absolutePath)
+                restored++
+            }.onFailure { e ->
+                Log.w(TAG, "rollback failed for ${entry.oldFileName}: ${e.message}")
+            }
+        }
+        invalidateUpdateCache()
+        restored
     }
 
     // ── Hangar（PaperMC 官方插件平台）搜索与直链解析 ─────────────
@@ -1344,13 +2019,37 @@ class PluginManager(
         }
     }
 
-    /** 读取 URL 文本（Modrinth 要求 User-Agent） */
+    /** 读取 URL 文本（Modrinth 要求 User-Agent；低版本 Android 启用 TLS 1.3 兼容） */
     private fun fetchModrinthText(urlStr: String): String {
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         try {
+            com.mineserve.mobile.data.Tls13Compat.configure(conn)
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
             conn.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
+            val code = conn.responseCode
+            if (code !in 200..299) throw RuntimeException("HTTP $code")
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 发送 JSON POST 到 Modrinth API（用于 version_files / version_files/update 批量 SHA-1 查询） */
+    private fun postModrinthJson(urlStr: String, jsonBody: String): String {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        try {
+            com.mineserve.mobile.data.Tls13Compat.configure(conn)
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 20_000
+            conn.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("Accept", "application/json")
+            val payload = jsonBody.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(payload.size)
+            conn.outputStream.use { it.write(payload) }
             val code = conn.responseCode
             if (code !in 200..299) throw RuntimeException("HTTP $code")
             return conn.inputStream.bufferedReader().use { it.readText() }
