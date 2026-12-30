@@ -1,5 +1,5 @@
 {
-  "version": "1.4.9",
+  "version": "1.4.10",
   "groups": [
     {
       "id": "server",
@@ -34,14 +34,14 @@
     {
       "id": "mods_plugins",
       "title": "模组与插件管理",
-      "description": "Modrinth/Hangar 插件与模组搜索、一键安装、启停与冲突检测",
-      "tools": ["list_plugins", "search_plugins", "install_plugin", "toggle_plugin", "delete_plugin", "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod"]
+      "description": "Modrinth/Hangar 插件与模组搜索、一键安装、批量检查更新、启停与冲突检测",
+      "tools": ["list_plugins", "search_plugins", "install_plugin", "toggle_plugin", "delete_plugin", "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod", "update_addons"]
     },
     {
       "id": "worlds_backups",
       "title": "世界存档、区块优化与备份",
-      "description": "世界列表、切换、新建、删除、Anvil 区块清理、内部快照与外部备份",
-      "tools": ["list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks", "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot", "backup_server"]
+      "description": "世界列表、切换、新建、删除、Anvil 区块清理、内部快照、外部备份与 WebDAV 云同步",
+      "tools": ["list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks", "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot", "backup_server", "sync_webdav_backup"]
     },
     {
       "id": "bds",
@@ -63,9 +63,9 @@
     },
     {
       "id": "network_automation",
-      "title": "内网穿透、FTP 与自动化",
-      "description": "FRP/Playit/STUN/EasyTier 隧道控制、FTP 启停与自动化任务增删改执行",
-      "tools": ["get_tunnel_status", "control_tunnel", "get_ftp_status", "control_ftp", "list_automation_tasks", "run_automation_task", "toggle_automation_task", "create_automation_task", "update_automation_task", "delete_automation_task"]
+      "title": "内网穿透、Web 面板、FTP 与自动化",
+      "description": "FRP/Playit/STUN/EasyTier 隧道控制、Web 管理面板启停、FTP 启停与自动化任务增删改执行",
+      "tools": ["get_tunnel_status", "control_tunnel", "control_web_admin", "get_ftp_status", "control_ftp", "list_automation_tasks", "run_automation_task", "toggle_automation_task", "create_automation_task", "update_automation_task", "delete_automation_task"]
     },
     {
       "id": "config_jobs",
@@ -106,6 +106,7 @@
     "install_mod": "安装模组",
     "toggle_mod": "启停模组",
     "delete_mod": "删除模组",
+    "update_addons": "检查/更新模组与插件",
     "list_worlds": "列出世界存档",
     "switch_world": "切换当前世界",
     "create_world": "新建世界存档",
@@ -114,6 +115,7 @@
     "create_snapshot": "创建世界快照",
     "restore_snapshot": "还原世界快照",
     "backup_server": "创建外部备份",
+    "sync_webdav_backup": "同步备份至 WebDAV",
     "get_bds_status": "查询 BDS 运行环境",
     "list_bds_versions": "查询 BDS 可用版本",
     "update_bds_core": "安全更换 BDS 核心",
@@ -125,9 +127,12 @@
     "get_crash_insight": "分析最新崩溃根因",
     "get_tunnel_status": "查询内网穿透状态",
     "control_tunnel": "启停内网穿透",
+    "control_web_admin": "查询/启停 Web 管理面板",
     "get_ftp_status": "查询 FTP 服务状态",
     "control_ftp": "启停 FTP 服务",
     "list_automation_tasks": "列出自动化任务",
+    "run_automation_task": "立即执行自动化任务",
+    "toggle_automation_task": "启停自动化任务",
     "create_automation_task": "创建自动化任务",
     "update_automation_task": "修改自动化任务",
     "delete_automation_task": "删除自动化任务",

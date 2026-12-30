@@ -854,8 +854,8 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
     }
 
     companion object {
-        const val RUNTIME_VERSION_NAME = "1.4.9"
-        const val RUNTIME_VERSION_CODE = 17
+        const val RUNTIME_VERSION_NAME = "1.4.10"
+        const val RUNTIME_VERSION_CODE = 18
         private const val MAX_JOB_POLL_MS = 10 * 60 * 1000L
         private val JOB_ID_RE = Regex("\\bjob-\\d+\\b")
     }

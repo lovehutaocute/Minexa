@@ -42,8 +42,8 @@ val packageAiDist by tasks.registering {
     dependsOn("jar", "compileKotlin")
 
     doLast {
-        val versionName = (findProperty("aiRuntimeVersion") as? String)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.4.9"
-        val versionCode = (findProperty("aiRuntimeVersionCode") as? String)?.toIntOrNull() ?: 17
+        val versionName = (findProperty("aiRuntimeVersion") as? String)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.4.10"
+        val versionCode = (findProperty("aiRuntimeVersionCode") as? String)?.toIntOrNull() ?: 18
         val registryRepo = (findProperty("aiRegistryRepo") as? String)?.trim().takeIf { !it.isNullOrEmpty() }
             ?: "lovehutaocute/Minexa"
         val registryBranch = (findProperty("aiRegistryBranch") as? String)?.trim().takeIf { !it.isNullOrEmpty() }
