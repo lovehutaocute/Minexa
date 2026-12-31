@@ -403,6 +403,7 @@ internal class ServerLifecycleOrchestrator(
             appendNogui = coreType !in setOf(ServerCore.PowerNukkitX, ServerCore.Allay),
             jvmFlavor = config.jvmFlavor,
             javaVendor = launchVendor,
+            mobileJvmOptimizationsEnabled = config.mobileJvmOptimizationsEnabled,
             onExit = createExitHandler(config, dirName, jarPath)
         )
         repo.updateServerState { markRunningIfAlive(it) }

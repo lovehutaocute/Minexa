@@ -6,7 +6,7 @@
     <string name="notif_title_running">MC 服务运行中</string>
     <string name="notif_text_running">点击查看实时状态</string>
     <string name="tab_dashboard">概览</string>
-    <string name="tab_download">下载</string>
+    <string name="tab_download">建服</string>
     <string name="tab_server_management">服务器</string>
     <string name="tab_players">玩家</string>
     <string name="tab_files">文件</string>
@@ -3265,13 +3265,115 @@
     <string name="sm_cap_datapacks">数据包</string>
     <string name="sm_group_core">核心与游玩</string>
     <string name="sm_group_appearance">外观与信息</string>
+    <string name="sm_group_files_info">文件与信息</string>
+    <string name="sm_entry_files">文件管理</string>
+    <string name="sm_entry_files_desc">浏览、编辑与上传服务器文件</string>
+    <string name="sm_entry_installed_cores">已安装核心列表</string>
+    <string name="sm_entry_installed_cores_sub_active">%1$d 个已安装 · 当前 %2$s</string>
+    <string name="sm_entry_installed_cores_sub_empty">暂未安装核心，点击前往管理或下载</string>
+    <string name="sm_entry_installed_cores_manage">管理</string>
     <string name="sm_players_online_badge">%1$d 在线</string>
     <string name="sm_items_count">%1$d 项常用</string>
     <string name="more_tools_count">%1$d 项工具</string>
     <string name="more_group_ops">联机与运维</string>
+    <string name="more_files">文件管理</string>
+    <string name="more_files_desc">浏览、编辑与管理服务器目录</string>
     <string name="more_group_diag">诊断与生态</string>
     <string name="more_group_personalize">个性化</string>
+    <string name="dl_cores_migrated_title">已安装核心已移至「服务器」页</string>
+    <string name="dl_cores_migrated_desc">当前共 %1$d 个核心 · 选用、修复与删除统一管理</string>
+    <string name="dl_cores_migrated_go">前往</string>
+    <string name="dl_cores_migrated_dismiss">关闭提示</string>
+    <string name="ic_eyebrow">CORES</string>
+    <string name="ic_title">已安装核心</string>
+    <string name="ic_count">%1$d 个</string>
+    <string name="ic_add_core">+ 下载核心</string>
+    <string name="ic_running_banner">服务器运行中，切换或删除当前选用核心前请先停止服务器。</string>
+    <string name="ic_storage_summary">核心目录占用概览</string>
+    <string name="ic_storage_total">共 %1$s · %2$d 个实例</string>
+    <string name="ic_bds_no_verify">BDS 无校验修复</string>
+    <string name="ic_footer_prompt">需要安装新核心或更多版本？</string>
+    <string name="ic_footer_go">前往下载页</string>
+    <string name="ic_status_running">运行中</string>
+    <string name="ic_status_inactive">未选用</string>
     <string name="err_activity_not_found_file_picker">当前设备缺少系统文件选择器，无法打开或保存文件</string>
     <string name="err_activity_not_found_generic">当前设备缺少对应的系统组件，无法完成此操作</string>
     <string name="easytier_vpn_unavailable">当前系统缺少 VPN 授权组件，无法启动 EasyTier 虚拟网卡</string>
+
+    <!-- 移动端 JVM 优化（启动设置抽屉 & 诊断） -->
+    <string name="dash_jvm_opt_title">移动端 JVM 优化</string>
+    <string name="dash_jvm_opt_disabled_note">已关闭。如需节省 Java 25 内存或兼容旧版 Android 建议开启</string>
+    <string name="dash_jvm_opt_active_both">已生效：Java 25 紧凑对象头（约省 10%-20% 内存）+ Android 13 及以下防闪退保护</string>
+    <string name="dash_jvm_opt_active_compact_headers">已生效：Java 25 紧凑对象头（约省 10%-20% 内存）</string>
+    <string name="dash_jvm_opt_active_zip_mmap">已生效：Android 13 及以下防 ZIP 内存映射闪退保护</string>
+    <string name="dash_jvm_opt_standby_note">已开启：当前 Android 14+ 与所选 Java 版本无需额外注入，切换 Java 25 后自动启用紧凑对象头</string>
+    <string name="diag_check_jvm_opt">移动端 JVM 优化</string>
+    <string name="diag_jvm_opt_off">已关闭（可在概览页启动设置抽屉中开启）</string>
+    <string name="diag_jvm_opt_on_none">已开启，当前 Java 版本与系统版本无需额外注入</string>
+    <string name="diag_jvm_opt_on_active">已开启，下次启动自动注入：%1$s</string>
+
+    <!-- 设备温控降频监控 & 自动化 -->
+    <string name="thermal_level_moderate">中度降频</string>
+    <string name="thermal_level_severe">严重降频</string>
+    <string name="thermal_level_critical">临界过热</string>
+    <string name="dash_thermal_banner_title">设备处于%1$s状态</string>
+    <string name="dash_thermal_banner_title_temp">设备处于%1$s状态 · %2$s°C</string>
+    <string name="dash_thermal_banner_subtitle">系统已限制 CPU 频率，可能导致 TPS 下降，建议加强散热或降低视距</string>
+    <string name="diag_check_thermal">设备散热与温控</string>
+    <string name="diag_thermal_ok">散热正常%1$s，未触发 CPU 温控降频</string>
+    <string name="diag_thermal_light">轻度发热%1$s，暂未明显降频</string>
+    <string name="diag_thermal_moderate">中度温控降频%1$s，长时间高负载可能掉 TPS，建议改善散热</string>
+    <string name="diag_thermal_severe">严重温控降频%1$s，CPU 性能大幅受限，建议降低视距或暂停高负载插件</string>
+    <string name="diag_thermal_critical">临界过热%1$s，随时可能触发系统保护，建议尽快安全停服降温</string>
+    <string name="auto_trigger_thermal">设备温控降频</string>
+    <string name="auto_trigger_thermal_desc">当手机过热触发系统温控降频达到设定等级时自动执行（如广播提醒或安全停服）</string>
+    <string name="auto_desc_thermal">温控 ≥ %1$s</string>
+    <string name="auto_thermal_level_label">触发温控等级（及以上）</string>
+
+    <!-- Android 快捷设置磁贴 -->
+    <string name="qs_tile_default_label">Minexa 服务器</string>
+    <string name="qs_tile_no_server">未安装核心</string>
+    <string name="qs_tile_running_players">运行中 · %1$d/%2$d</string>
+    <string name="qs_tile_standby">待机唤醒中</string>
+    <string name="qs_tile_busy_hint">服务器正在启停过渡中，请稍候</string>
+    <string name="qs_tile_settings_title">下拉快捷设置磁贴</string>
+    <string name="qs_tile_settings_desc">添加到系统下拉控制中心，随时查看在线人数并一键启停服务器（遵循下方“允许操作按钮”权限开关）。</string>
+    <string name="qs_tile_add_btn">添加到下拉快捷设置</string>
+    <string name="qs_tile_add_manual_steps">下拉通知栏进入“编辑快捷开关”，将“Minexa 服务器”拖入控制中心即可使用。</string>
+    <string name="qs_tile_add_result_added">已添加到系统下拉快捷设置</string>
+    <string name="qs_tile_add_result_already">磁贴已在系统快捷设置中</string>
+    <string name="qs_tile_add_result_declined">已取消添加，你仍可从下拉栏手动拖入</string>
+
+    <!-- 文本编辑器与压缩/大日志预览 -->
+    <string name="tfe_readonly_badge">只读</string>
+    <string name="tfe_search_desc">搜索文本</string>
+    <string name="tfe_search_hint">搜索关键词…</string>
+    <string name="tfe_format_json">格式化 JSON</string>
+    <string name="tfe_json_formatted">JSON 已格式化</string>
+    <string name="tfe_json_invalid">JSON 语法有误：%1$s</string>
+    <string name="tfe_copied">已复制到剪贴板</string>
+    <string name="tfe_banner_gzip">压缩日志只读预览（原文件 %1$s），无法直接编辑保存</string>
+    <string name="tfe_banner_gzip_truncated">压缩日志只读预览（原文件 %1$s，仅展示尾部 512 KB 以避免内存溢出）</string>
+    <string name="tfe_banner_large_truncated">大文件只读尾部预览（原文件 %1$s，仅展示末尾 512 KB，编辑请先导出）</string>
+    <string name="tfe_banner_readonly">只读预览模式</string>
+
+    <!-- 可视化 MOTD 精修编辑器 -->
+    <string name="motd_open_rich_editor">打开可视化精修编辑器</string>
+    <string name="motd_editor_title">MOTD 精修编辑器</string>
+    <string name="motd_editor_subtitle">拖选文字精准上色与排版，支持真实图标与动态乱码预览</string>
+    <string name="motd_mode_visual">可视化</string>
+    <string name="motd_mode_raw">§ 源码</string>
+    <string name="motd_line_width">行%1$d %2$d/45</string>
+    <string name="motd_editor_placeholder">输入服务器标语（支持选中部分文字后点色板）…</string>
+    <string name="motd_fmt_obfuscate">乱码</string>
+    <string name="motd_fmt_reset">清样式</string>
+    <string name="motd_action_center">行居中</string>
+    <string name="motd_action_undo">撤销</string>
+    <string name="motd_gradient_title">一键经典 16 色渐变（作用于选区或当前行）</string>
+    <string name="motd_grad_sunset">落日</string>
+    <string name="motd_grad_ocean">海洋</string>
+    <string name="motd_grad_emerald">翡翠</string>
+    <string name="motd_grad_neon">霓虹</string>
+    <string name="motd_grad_rainbow">彩虹</string>
+    <string name="motd_editor_apply">应用 MOTD</string>
 </resources>

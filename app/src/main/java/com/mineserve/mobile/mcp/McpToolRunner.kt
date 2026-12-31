@@ -149,6 +149,8 @@ internal class McpToolRunner(
         "create_world" -> createWorld(args)
         "delete_world" -> deleteWorld(args)
         "optimize_chunks" -> optimizeChunks(args)
+        "get_world_map_summary" -> getWorldMapSummary(args)
+        "manage_world_waypoints" -> manageWorldWaypoints(args)
         "backup_server" -> backupServer(args)
         "sync_webdav_backup" -> syncWebDavBackup(args)
         "list_snapshots" -> listSnapshots()
@@ -872,6 +874,7 @@ internal class McpToolRunner(
         put("keepScreenOnWhileRunning", c.keepScreenOnWhileRunning)
         put("keepStatusOverlay", c.keepStatusOverlay)
         put("skipStartupProgress", c.skipStartupProgress)
+        put("mobileJvmOptimizationsEnabled", c.mobileJvmOptimizationsEnabled)
         put("advancedCustomCommandEnabled", c.advancedCustomCommandEnabled)
         put("advancedCustomCommand", c.advancedCustomCommand)
         put("installedCores", buildJsonArray { c.installedCores.forEach { add(JsonPrimitive(it.name)) } })
@@ -910,6 +913,7 @@ internal class McpToolRunner(
         when (key) {
             "localPort" -> intField(1..65535) { c, v -> c.copy(localPort = v) }
             "maxHeapMb" -> intField(128..65536) { c, v -> c.copy(maxHeapMb = v) }
+            "mobileJvmOptimizationsEnabled" -> boolField { c, v -> c.copy(mobileJvmOptimizationsEnabled = v) }
             "autoBackupIntervalMin" -> intField(0..10080) { c, v -> c.copy(autoBackupIntervalMin = v) }
             "maxSnapshots" -> intField(1..100) { c, v -> c.copy(maxSnapshots = v) }
             "autoRestartOnCrash" -> boolField { c, v -> c.copy(autoRestartOnCrash = v) }
@@ -2416,6 +2420,215 @@ internal class McpToolRunner(
         else bad("Failed to update level-name for '${core.name}'.")
     }
 
+    private suspend fun getWorldMapSummary(args: JsonObject?): McpToolResult {
+        val (_, core) = McpServers.resolve(repo, args)
+        if (core.core.isBedrock) {
+            return bad("Native WorldMap currently supports Java 1.13~26.1+ Anvil worlds; '${core.name}' uses ${core.core.displayName}.")
+        }
+        val wm = WorldManager(termux)
+        val activeName = withContext(Dispatchers.IO) { wm.readLevelName(core.dirName) }
+        val requestedWorld = McpArgs.string(args, "world")?.trim()?.takeIf { it.isNotEmpty() } ?: activeName
+        val serverDir = termux.serverDirFor(core.dirName)
+        val worldDir = wm.worldDir(core.dirName, requestedWorld)
+        if (!worldDir.isDirectory) {
+            return bad("World directory '$requestedWorld' does not exist in server '${core.name}'.")
+        }
+
+        val payload = withContext(Dispatchers.IO) {
+            val dims = com.mineserve.mobile.server.worldmap.WorldMapMetadataReader.availableDimensions(serverDir, worldDir)
+            val overworldRegions = com.mineserve.mobile.server.worldmap.WorldMapMetadataReader.listRegions(
+                com.mineserve.mobile.server.worldmap.WorldMapMetadataReader.resolveRegionDir(
+                    serverDir,
+                    worldDir,
+                    com.mineserve.mobile.server.worldmap.WorldDimension.Overworld
+                )
+            )
+            val meta = com.mineserve.mobile.server.worldmap.WorldMapMetadataReader.readLevelMetadata(worldDir)
+            val scan = com.mineserve.mobile.server.worldmap.WorldMapMetadataReader.readPlayersAndDeaths(serverDir, worldDir)
+            val waypoints = com.mineserve.mobile.server.worldmap.WorldMapWaypointStore.load(worldDir)
+            val caps = com.mineserve.mobile.server.worldmap.WorldMapLogic.resolveWaypointCapabilities(core.version)
+
+            val minRx = overworldRegions.keys.minOfOrNull { it.rx } ?: 0
+            val maxRx = overworldRegions.keys.maxOfOrNull { it.rx } ?: 0
+            val minRz = overworldRegions.keys.minOfOrNull { it.rz } ?: 0
+            val maxRz = overworldRegions.keys.maxOfOrNull { it.rz } ?: 0
+            val exploredW = if (overworldRegions.isEmpty()) 0 else (maxRx - minRx + 1) * 512
+            val exploredH = if (overworldRegions.isEmpty()) 0 else (maxRz - minRz + 1) * 512
+
+            buildJsonObject {
+                put("server", core.name)
+                put("world", requestedWorld)
+                put("mc_version", core.version)
+                put("available_dimensions", buildJsonArray { dims.forEach { add(JsonPrimitive(it.id)) } })
+                put("spawn", buildJsonObject {
+                    put("x", meta.spawnX)
+                    put("y", meta.spawnY)
+                    put("z", meta.spawnZ)
+                })
+                put("day_time", meta.dayTime)
+                put("formatted_time", com.mineserve.mobile.server.worldmap.WorldMapLogic.formatMcDayTime(meta.dayTime))
+                put("is_raining", meta.isRaining)
+                put("is_thundering", meta.isThundering)
+                put("overworld_regions", overworldRegions.size)
+                put("explored_width_blocks", exploredW)
+                put("explored_height_blocks", exploredH)
+                put("waypoint_sync_capabilities", buildJsonObject {
+                    put("summary", caps.summaryLabel)
+                    put("tellraw_card", caps.supportsTellrawCard)
+                    put("actionbar_guide", caps.supportsActionBarGuide)
+                    put("lodestone_compass", caps.supportsLodestoneCompass)
+                    put("locator_bar", caps.supportsLocatorBar)
+                })
+                put("players", buildJsonArray {
+                    scan.players.forEach { p ->
+                        add(buildJsonObject {
+                            put("name", p.name)
+                            put("dimension", p.dimension.id)
+                            put("x", p.x)
+                            put("y", p.y)
+                            put("z", p.z)
+                        })
+                    }
+                })
+                put("deaths", buildJsonArray {
+                    scan.deaths.forEach { d ->
+                        add(buildJsonObject {
+                            put("player", d.playerName)
+                            put("dimension", d.dimension.id)
+                            put("x", d.x)
+                            put("y", d.y)
+                            put("z", d.z)
+                        })
+                    }
+                })
+                put("waypoints", buildJsonArray {
+                    waypoints.forEach { wp ->
+                        add(buildJsonObject {
+                            put("id", wp.id)
+                            put("name", wp.name)
+                            put("dimension", wp.dimension.id)
+                            put("x", wp.x)
+                            wp.y?.let { put("y", it) }
+                            put("z", wp.z)
+                            put("kind", wp.kind.name)
+                            put("is_home", wp.isHome)
+                        })
+                    }
+                })
+            }
+        }
+        return McpToolResult(payload.toString())
+    }
+
+    private suspend fun manageWorldWaypoints(args: JsonObject?): McpToolResult {
+        val action = McpArgs.string(args, "action")?.trim()?.lowercase(Locale.ROOT)
+            ?: return bad("Missing required parameter 'action' (list / add / delete / broadcast_card).")
+        val (_, core) = McpServers.resolve(repo, args)
+        val wm = WorldManager(termux)
+        val activeName = withContext(Dispatchers.IO) { wm.readLevelName(core.dirName) }
+        val requestedWorld = McpArgs.string(args, "world")?.trim()?.takeIf { it.isNotEmpty() } ?: activeName
+        val worldDir = wm.worldDir(core.dirName, requestedWorld)
+        if (!worldDir.isDirectory) {
+            return bad("World directory '$requestedWorld' does not exist in server '${core.name}'.")
+        }
+
+        return when (action) {
+            "list" -> {
+                val list = withContext(Dispatchers.IO) {
+                    com.mineserve.mobile.server.worldmap.WorldMapWaypointStore.load(worldDir)
+                }
+                McpToolResult(buildJsonObject {
+                    put("world", requestedWorld)
+                    put("count", list.size)
+                    put("waypoints", buildJsonArray {
+                        list.forEach { wp ->
+                            add(buildJsonObject {
+                                put("id", wp.id)
+                                put("name", wp.name)
+                                put("dimension", wp.dimension.id)
+                                put("x", wp.x)
+                                wp.y?.let { put("y", it) }
+                                put("z", wp.z)
+                                put("kind", wp.kind.name)
+                                put("is_home", wp.isHome)
+                            })
+                        }
+                    })
+                }.toString())
+            }
+
+            "add" -> {
+                val name = McpArgs.string(args, "name")?.trim().orEmpty()
+                if (name.isBlank()) return bad("Missing required parameter 'name'.")
+                val x = McpArgs.int(args, "x") ?: return bad("Missing required integer 'x'.")
+                val z = McpArgs.int(args, "z") ?: return bad("Missing required integer 'z'.")
+                val y = McpArgs.int(args, "y")
+                val dim = com.mineserve.mobile.server.worldmap.WorldDimension.fromMcId(McpArgs.string(args, "dimension"))
+                val kindName = McpArgs.string(args, "kind")?.trim().orEmpty()
+                val kind = com.mineserve.mobile.server.worldmap.WaypointKind.entries.firstOrNull {
+                    it.name.equals(kindName, ignoreCase = true)
+                } ?: com.mineserve.mobile.server.worldmap.WaypointKind.Place
+                val isHome = McpArgs.bool(args, "is_home") ?: (kind == com.mineserve.mobile.server.worldmap.WaypointKind.Home)
+                val wp = com.mineserve.mobile.server.worldmap.MapWaypoint(
+                    name = name,
+                    dimension = dim,
+                    x = x,
+                    y = y,
+                    z = z,
+                    kind = if (isHome) com.mineserve.mobile.server.worldmap.WaypointKind.Home else kind,
+                    isHome = isHome
+                )
+                val updated = withContext(Dispatchers.IO) {
+                    com.mineserve.mobile.server.worldmap.WorldMapWaypointStore.upsert(worldDir, wp)
+                }
+                McpToolResult(buildJsonObject {
+                    put("saved_id", wp.id)
+                    put("name", wp.name)
+                    put("total_waypoints", updated.size)
+                }.toString())
+            }
+
+            "delete" -> {
+                val id = McpArgs.string(args, "id")?.trim().orEmpty()
+                val name = McpArgs.string(args, "name")?.trim().orEmpty()
+                if (id.isBlank() && name.isBlank()) return bad("Provide 'id' or 'name' to delete a waypoint.")
+                val list = withContext(Dispatchers.IO) {
+                    com.mineserve.mobile.server.worldmap.WorldMapWaypointStore.load(worldDir)
+                }
+                val match = list.firstOrNull { (id.isNotBlank() && it.id == id) || (name.isNotBlank() && it.name.equals(name, ignoreCase = true)) }
+                    ?: return bad("Waypoint not found (id='$id', name='$name').")
+                val updated = withContext(Dispatchers.IO) {
+                    com.mineserve.mobile.server.worldmap.WorldMapWaypointStore.delete(worldDir, match.id)
+                }
+                McpToolResult(buildJsonObject {
+                    put("deleted_id", match.id)
+                    put("deleted_name", match.name)
+                    put("remaining", updated.size)
+                }.toString())
+            }
+
+            "broadcast_card" -> {
+                if (!termux.isMcRunning()) return bad("Server is not running; cannot broadcast waypoint card.")
+                val id = McpArgs.string(args, "id")?.trim().orEmpty()
+                val name = McpArgs.string(args, "name")?.trim().orEmpty()
+                val target = McpArgs.string(args, "target")?.trim()?.takeIf { it.isNotEmpty() } ?: "@a"
+                val list = withContext(Dispatchers.IO) {
+                    com.mineserve.mobile.server.worldmap.WorldMapWaypointStore.load(worldDir)
+                }
+                val match = list.firstOrNull { (id.isNotBlank() && it.id == id) || (name.isNotBlank() && it.name.equals(name, ignoreCase = true)) }
+                    ?: return bad("Waypoint not found (id='$id', name='$name').")
+                val cmd = com.mineserve.mobile.server.worldmap.WorldMapLogic.buildTellrawWaypointCommand(match, target)
+                controller.sendCommand(cmd)
+                McpToolResult(buildJsonObject {
+                    put("broadcasted", match.name)
+                    put("target", target)
+                }.toString())
+            }
+
+            else -> bad("Unsupported action '$action'. Use: list / add / delete / broadcast_card.")
+        }
+    }
+
     private suspend fun optimizeChunks(args: JsonObject?): McpToolResult {
         if (termux.isMcRunning()) return bad("Server is running; stop it before scanning or pruning world chunks.")
         val (_, core) = McpServers.resolve(repo, args)
@@ -3275,6 +3488,7 @@ internal class McpToolRunner(
         }
         val command = McpArgs.string(args, "command") ?: ""
         val retentionCount = (McpArgs.int(args, "retention_count") ?: 5).coerceIn(0, 100)
+        val thermalMinLevel = (McpArgs.int(args, "thermal_min_level") ?: 2).coerceIn(2, 4)
         val enabled = McpArgs.bool(args, "enabled") ?: true
 
         val newTask = AutomationTask(
@@ -3291,6 +3505,7 @@ internal class McpToolRunner(
             cron = cron,
             command = command,
             retentionCount = retentionCount,
+            thermalMinLevel = thermalMinLevel,
             serverCondition = condition
         )
         var nextTasks = emptyList<AutomationTask>()
@@ -3347,6 +3562,7 @@ internal class McpToolRunner(
             cron = newCron,
             command = McpArgs.string(args, "command") ?: existing.command,
             retentionCount = (McpArgs.int(args, "retention_count") ?: existing.retentionCount).coerceIn(0, 100),
+            thermalMinLevel = (McpArgs.int(args, "thermal_min_level") ?: existing.thermalMinLevel).coerceIn(2, 4),
             serverCondition = newCond,
             enabled = McpArgs.bool(args, "enabled") ?: existing.enabled,
             nextRunMs = 0L
@@ -3495,7 +3711,7 @@ internal class McpToolRunner(
         )
 
         private val WRITABLE_CONFIG_KEYS = listOf(
-            "localPort", "maxHeapMb", "autoRestartOnCrash",
+            "localPort", "maxHeapMb", "mobileJvmOptimizationsEnabled", "autoRestartOnCrash",
             "selectedJavaVendor", "selectedJavaVersion", "prootDistro", "selectedPhpVersion",
             "runtimeKind", "jvmFlavor", "autoBackupIntervalMin", "autoBackupType", "backupScopeItems", "maxSnapshots", "stopAutoBackup",
             "webDavScheduleMode", "webDavSyncIntervalMinutes", "webDavDailyHour", "webDavDailyMinute", "webDavKeepCount", "webDavWifiOnly",

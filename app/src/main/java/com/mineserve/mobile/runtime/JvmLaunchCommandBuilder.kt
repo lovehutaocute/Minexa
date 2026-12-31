@@ -1,11 +1,51 @@
 package com.mineserve.mobile.runtime
 
+import android.os.Build
 import android.util.Log
 import com.mineserve.mobile.data.JavaVendor
 import com.mineserve.mobile.data.JavaVersion
 import com.mineserve.mobile.data.JvmFlavor
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 移动端 JVM 自动优化项。
+ */
+enum class MobileJvmOptimization(
+    val jvmArg: String,
+    val logTag: String
+) {
+    /** JEP 519：Java 25 紧凑对象头，降低堆对象头开销约 10%-20% */
+    CompactObjectHeaders("-XX:+UseCompactObjectHeaders", "CompactObjectHeaders(Java25)"),
+    /** 规避 Android 13 及以下部分内核/存储栈中 ZIP mmap 引发的 SIGBUS 闪退 */
+    DisableZipMmap("-Dsun.zip.disableMemoryMapping=true", "DisableZipMmap(Android<14)")
+}
+
+/**
+ * 计算在当前 Java 版本、Android API 级别及用户启动参数下实际应注入的移动端 JVM 优化项。
+ * 若用户已在启动参数中显式指定同名参数，则尊重用户设置不重复冲突。
+ */
+fun activeMobileJvmOptimizations(
+    javaVersion: JavaVersion?,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    enabled: Boolean = true,
+    userLaunchArgs: String? = null
+): List<MobileJvmOptimization> {
+    if (!enabled) return emptyList()
+    val custom = userLaunchArgs.orEmpty()
+    val result = mutableListOf<MobileJvmOptimization>()
+    if (javaVersion == JavaVersion.Java25 &&
+        !custom.contains("UseCompactObjectHeaders", ignoreCase = true)
+    ) {
+        result += MobileJvmOptimization.CompactObjectHeaders
+    }
+    if (sdkInt in 1 until 34 &&
+        !custom.contains("sun.zip.disableMemoryMapping", ignoreCase = true)
+    ) {
+        result += MobileJvmOptimization.DisableZipMmap
+    }
+    return result
+}
 
 /**
  * JVM 启动参数、`LD_PRELOAD` 环境变量及命令行完整性校验构造器。
@@ -72,7 +112,13 @@ internal class JvmLaunchCommandBuilder(
         throw RuntimeException("启动命令不完整（$tag）：$detail。请反馈此问题，日志中已记录完整命令。")
     }
 
-    fun baseJvmProperties(maxHeapMb: Int): String = buildString {
+    fun baseJvmProperties(
+        maxHeapMb: Int,
+        javaVersion: JavaVersion? = null,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        mobileOptimizationsEnabled: Boolean = true,
+        userLaunchArgs: String? = null
+    ): String = buildString {
         append("-Djava.awt.headless=true ")
         paths.systemTimeZoneId()?.let { append("-Duser.timezone=$it ") }
         append("-Dio.netty.transport.noNative=true ")
@@ -80,6 +126,14 @@ internal class JvmLaunchCommandBuilder(
         append("-Dio.netty.transport.kqueue.enabled=false ")
         append("-Dorg.jline.terminal.providers=exec,jni,ffi ")
         append(memoryFootprintArgs(maxHeapMb))
+        activeMobileJvmOptimizations(
+            javaVersion = javaVersion,
+            sdkInt = sdkInt,
+            enabled = mobileOptimizationsEnabled,
+            userLaunchArgs = userLaunchArgs
+        ).forEach { opt ->
+            append(opt.jvmArg).append(' ')
+        }
         append("-Doshi.os.linux.allowudev=false ")
         append("-Doshi.os.linux.allowsystemd=false ")
         append("-Doshi.os.linux.filesystem.checknfs=false ")

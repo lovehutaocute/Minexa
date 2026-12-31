@@ -15,6 +15,7 @@ object WidgetEventType {
     const val JOIN = "join"
     const val LEAVE = "leave"
     const val CHAT = "chat"
+    const val SYSTEM = "system"
 }
 
 /** 事件日志条目（进服/离服/聊天公告） */

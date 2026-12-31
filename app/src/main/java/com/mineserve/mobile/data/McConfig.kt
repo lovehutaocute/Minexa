@@ -811,6 +811,12 @@ data class McConfig(
      */
     val easyTierVirtualIp: String = "",
     val maxHeapMb: Int = 1024,            // -Xmx JVM 堆上限，按设备 RAM 给推荐值
+    /**
+     * 移动端 JVM 性能与兼容优化总开关（启动设置抽屉控制，默认开启）。
+     * - Java 25：自动注入 `-XX:+UseCompactObjectHeaders`（JEP 519 紧凑对象头，节省约 10%-20% 堆内存）
+     * - Android 13 及以下（API < 34）：自动注入 `-Dsun.zip.disableMemoryMapping=true`（规避旧内核 zip mmap SIGBUS 闪退）
+     */
+    val mobileJvmOptimizationsEnabled: Boolean = true,
     val autoRestartOnCrash: Boolean = false, // 默认关闭省电，避免误触发
     /**
      * 跳过「启动中」的阶段进度展示。
@@ -977,7 +983,11 @@ data class McConfig(
     /** Web 管理面板独立的 STUN 直连隧道配置列表（与网络页 STUN 完全隔离，支持多实例） */
     val webAdminStunProfiles: List<WebAdminStunProfile> = emptyList(),
     /** PIN 变更版本号：修改或重置 PIN 时递增，自动令旧会话失效 */
-    val webAdminPinRevision: Int = 0
+    val webAdminPinRevision: Int = 0,
+    /** 底栏「建服」Tab 是否默认展示旧版下载页（默认 false 进入引导式开服向导，保留旧版随时一键切换） */
+    val preferLegacyDownloadPage: Boolean = false,
+    /** 原生世界地图默认图层（terrain / elevation / activity） */
+    val worldMapDefaultLayer: String = "terrain"
 ) {
     /**
      * 当前选用的运行环境 = 来源 + 版本。

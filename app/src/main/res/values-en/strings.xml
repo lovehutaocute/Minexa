@@ -7,7 +7,7 @@
     <string name="notif_title_running" formatted="false">MC Service Running</string>
     <string name="notif_text_running" formatted="false">Tap to view real-time status</string>
     <string name="tab_dashboard" formatted="false">Overview</string>
-    <string name="tab_download" formatted="false">Download</string>
+    <string name="tab_download" formatted="false">Create</string>
     <string name="tab_players" formatted="false">Players</string>
     <string name="tab_files" formatted="false">Files</string>
     <string name="tab_settings" formatted="false">Settings</string>
@@ -3245,4 +3245,81 @@
     <string name="err_activity_not_found_file_picker">No system file picker is available on this device</string>
     <string name="err_activity_not_found_generic">Required system component is unavailable on this device</string>
     <string name="easytier_vpn_unavailable">System VPN consent component is unavailable on this device; EasyTier cannot start</string>
+
+    <!-- Mobile JVM optimizations -->
+    <string name="dash_jvm_opt_title">Mobile JVM Optimizations</string>
+    <string name="dash_jvm_opt_disabled_note">Disabled. Keep enabled to save RAM on Java 25 and prevent crashes on Android 13 or older</string>
+    <string name="dash_jvm_opt_active_both">Active: Java 25 Compact Object Headers (~10–20% less RAM) + Android &lt;14 ZIP mmap crash protection</string>
+    <string name="dash_jvm_opt_active_compact_headers">Active: Java 25 Compact Object Headers (~10–20% less RAM)</string>
+    <string name="dash_jvm_opt_active_zip_mmap">Active: Android &lt;14 ZIP memory-map crash protection</string>
+    <string name="dash_jvm_opt_standby_note">Enabled: No extra flags needed for Android 14+ &amp; current Java; Compact Headers activate automatically on Java 25</string>
+    <string name="diag_check_jvm_opt">Mobile JVM Optimizations</string>
+    <string name="diag_jvm_opt_off">Disabled (toggle in Dashboard Start Settings drawer)</string>
+    <string name="diag_jvm_opt_on_none">Enabled; no extra flags needed for this Java &amp; Android version</string>
+    <string name="diag_jvm_opt_on_active">Enabled; active flags on next launch: %1$s</string>
+
+    <!-- Thermal throttling monitoring & automation -->
+    <string name="thermal_level_moderate">Moderate Throttling</string>
+    <string name="thermal_level_severe">Severe Throttling</string>
+    <string name="thermal_level_critical">Critical Overheat</string>
+    <string name="dash_thermal_banner_title">Device thermal state: %1$s</string>
+    <string name="dash_thermal_banner_title_temp">Device thermal state: %1$s · %2$s°C</string>
+    <string name="dash_thermal_banner_subtitle">CPU frequency is being throttled, which may drop TPS. Improve cooling or lower view distance</string>
+    <string name="diag_check_thermal">Device Cooling &amp; Thermal State</string>
+    <string name="diag_thermal_ok">Normal%1$s, no CPU thermal throttling detected</string>
+    <string name="diag_thermal_light">Warm%1$s, no significant throttling yet</string>
+    <string name="diag_thermal_moderate">Moderate thermal throttling%1$s; prolonged load may lower TPS</string>
+    <string name="diag_thermal_severe">Severe thermal throttling%1$s; CPU performance is heavily capped, improve cooling</string>
+    <string name="diag_thermal_critical">Critical thermal state%1$s; stop the server soon to cool down safely</string>
+    <string name="auto_trigger_thermal">Thermal Throttling</string>
+    <string name="auto_trigger_thermal_desc">Runs when device overheating triggers system thermal throttling at or above the selected level</string>
+    <string name="auto_desc_thermal">Thermal ≥ %1$s</string>
+    <string name="auto_thermal_level_label">Minimum thermal level</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_default_label">Minexa Server</string>
+    <string name="qs_tile_no_server">No server installed</string>
+    <string name="qs_tile_running_players">Running · %1$d/%2$d</string>
+    <string name="qs_tile_standby">Standby wake</string>
+    <string name="qs_tile_busy_hint">Server is starting or stopping, please wait</string>
+    <string name="qs_tile_settings_title">Quick Settings Tile</string>
+    <string name="qs_tile_settings_desc">Add a tile to Android Quick Settings to view player count and start/stop your server (respects the action-buttons toggle below).</string>
+    <string name="qs_tile_add_btn">Add to Quick Settings</string>
+    <string name="qs_tile_add_manual_steps">Pull down Quick Settings, tap Edit, and drag \"Minexa Server\" into your active tiles.</string>
+    <string name="qs_tile_add_result_added">Added to Android Quick Settings</string>
+    <string name="qs_tile_add_result_already">Tile is already in Quick Settings</string>
+    <string name="qs_tile_add_result_declined">Canceled. You can still drag it in manually from Quick Settings</string>
+
+    <!-- Text editor & compressed/large log preview -->
+    <string name="tfe_readonly_badge">Read-only</string>
+    <string name="tfe_search_desc">Search text</string>
+    <string name="tfe_search_hint">Find in file…</string>
+    <string name="tfe_format_json">Pretty-print JSON</string>
+    <string name="tfe_json_formatted">JSON formatted</string>
+    <string name="tfe_json_invalid">Invalid JSON: %1$s</string>
+    <string name="tfe_copied">Copied to clipboard</string>
+    <string name="tfe_banner_gzip">Read-only compressed log preview (%1$s). Editing is disabled</string>
+    <string name="tfe_banner_gzip_truncated">Read-only compressed log preview (%1$s, showing last 512 KB to avoid OOM)</string>
+    <string name="tfe_banner_large_truncated">Read-only tail preview (%1$s, showing last 512 KB; export to edit full file)</string>
+    <string name="tfe_banner_readonly">Read-only preview</string>
+
+    <!-- Visual MOTD Editor -->
+    <string name="motd_open_rich_editor">Open Visual MOTD Editor</string>
+    <string name="motd_editor_title">MOTD Rich Editor</string>
+    <string name="motd_editor_subtitle">Select text to style directly with real server-icon &amp; live §k preview</string>
+    <string name="motd_mode_visual">Visual</string>
+    <string name="motd_mode_raw">§ Raw</string>
+    <string name="motd_line_width">L%1$d %2$d/45</string>
+    <string name="motd_editor_placeholder">Enter server MOTD (select any phrase to colorize)…</string>
+    <string name="motd_fmt_obfuscate">Magic</string>
+    <string name="motd_fmt_reset">Clear</string>
+    <string name="motd_action_center">Center</string>
+    <string name="motd_action_undo">Undo</string>
+    <string name="motd_gradient_title">One-tap Legacy 16-Color Gradients (selection or current line)</string>
+    <string name="motd_grad_sunset">Sunset</string>
+    <string name="motd_grad_ocean">Ocean</string>
+    <string name="motd_grad_emerald">Emerald</string>
+    <string name="motd_grad_neon">Neon</string>
+    <string name="motd_grad_rainbow">Rainbow</string>
+    <string name="motd_editor_apply">Apply MOTD</string>
 </resources>

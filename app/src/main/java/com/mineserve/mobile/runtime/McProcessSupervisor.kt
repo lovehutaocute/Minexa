@@ -281,7 +281,8 @@ internal class McProcessSupervisor(
         launchArgs: String? = null,
         appendNogui: Boolean = true,
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk,
-        javaVendor: JavaVendor = JavaVendor.Termux
+        javaVendor: JavaVendor = JavaVendor.Termux,
+        mobileJvmOptimizationsEnabled: Boolean = true
     ): Process {
         Log.i(TAG, "startMc: jar=$jarPath heap=${maxHeapMb}m dirName=$dirName vendor=$javaVendor")
         return runExclusiveServerLaunch(dirName, clearNativeAbort = true) { serverDir, logFile ->
@@ -295,7 +296,8 @@ internal class McProcessSupervisor(
                 launchArgs = launchArgs,
                 appendNogui = appendNogui,
                 jvmFlavor = jvmFlavor,
-                javaVendor = javaVendor
+                javaVendor = javaVendor,
+                mobileJvmOptimizationsEnabled = mobileJvmOptimizationsEnabled
             )
         }
     }

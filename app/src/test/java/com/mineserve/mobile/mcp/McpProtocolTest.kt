@@ -85,6 +85,7 @@ class McpProtocolTest {
                 "list_mods", "search_mods", "install_mod", "toggle_mod", "delete_mod", "update_addons",
                 // 世界与备份
                 "list_worlds", "switch_world", "create_world", "delete_world", "optimize_chunks",
+                "get_world_map_summary", "manage_world_waypoints",
                 "list_snapshots", "create_snapshot", "restore_snapshot", "delete_snapshot",
                 "backup_server", "sync_webdav_backup",
                 // BDS 专项

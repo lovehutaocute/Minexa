@@ -31,10 +31,12 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Tune
@@ -122,7 +124,9 @@ fun ServerManagementScreen(
     onProperties: () -> Unit,
     onIcon: () -> Unit,
     onWorlds: () -> Unit,
-    onPlayers: () -> Unit = {}
+    onPlayers: () -> Unit = {},
+    onInstalledCores: () -> Unit = {},
+    onFiles: () -> Unit = {}
 ) {
     val config by vm.config.collectAsState()
     val state by vm.serverState.collectAsState()
@@ -246,25 +250,34 @@ fun ServerManagementScreen(
     val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.55f)
     val bentoHeight = (BENTO_HEIGHT_BASE * fontScale).dp
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-    ) {
-        // 紧凑一级页头（与设置页对齐）：Eyebrow + 21sp 标题 + 呼吸状态胶囊
-        ServerManagementHeader(
-            statusText = statusText,
-            statusColor = statusColor,
-            pulsing = state.isRunning
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 仅保留状态栏底色遮挡条：页面标题随内容自然滚走，同时避免文字穿透系统时间/图标
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(com.mineserve.mobile.ui.pageSurface())
+                .statusBarsPadding()
         )
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = McSpacing.Page)
-                .padding(top = 4.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(McSpacing.CardGap)
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
         ) {
+            ServerManagementHeader(
+                statusText = statusText,
+                statusColor = statusColor,
+                pulsing = state.isRunning
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = McSpacing.Page)
+                    .padding(top = 2.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(McSpacing.CardGap)
+            ) {
             // 同色系「服务器实例档案卡」：采用统一 McSurfaceCard 表面，与概览启动卡明确区隔
             ServerProfileCard(
                 active = active,
@@ -272,6 +285,16 @@ fun ServerManagementScreen(
                 serverPort = serverPort,
                 iconBitmap = iconBitmap,
                 onEditClick = { showEditDialog = true }
+            )
+
+            // 已安装核心列表主入口（从「下载」页迁入）：点击进入独立二级页管理选用 / 校验修复 / 删除
+            val installedCount = config.installedCores.count {
+                it.location == com.mineserve.mobile.data.StorageLocation.Internal
+            }
+            InstalledCoresEntryCard(
+                installedCount = installedCount,
+                active = active,
+                onClick = onInstalledCores
             )
 
             // 官方 BDS 的核心版本与在线更新（Java 版核心没有这条通道，故只对 BDS 显示）
@@ -308,13 +331,26 @@ fun ServerManagementScreen(
                 }
             }
 
-            // ── 外观与信息（聚合 TonalSurfaceCard 分组列表） ──────────────
-            SectionHeaderRow(title = stringResource(R.string.sm_group_appearance))
+            // ── 文件与信息（整合文件管理入口，与服务器图标、信息编辑归为一组） ──────────────
+            SectionHeaderRow(title = stringResource(R.string.sm_group_files_info))
             TonalSurfaceCard(
                 horizontalPadding = 0.dp,
                 verticalPadding = 0.dp,
                 contentPadding = PaddingValues(0.dp)
             ) {
+                GroupedListRow(
+                    title = stringResource(R.string.sm_entry_files),
+                    description = stringResource(R.string.sm_entry_files_desc),
+                    icon = Icons.Outlined.Folder,
+                    iconBg = IndigoSoft,
+                    iconTint = Indigo,
+                    onClick = onFiles
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 60.dp, end = 14.dp),
+                    thickness = 1.dp,
+                    color = Line.copy(alpha = 0.85f)
+                )
                 GroupedListRow(
                     title = stringResource(R.string.sm_entry_icon),
                     description = stringResource(R.string.sm_entry_icon_desc),
@@ -365,6 +401,7 @@ fun ServerManagementScreen(
                     )
                 }
             }
+            }
         }
     }
 
@@ -388,8 +425,8 @@ private fun ServerManagementHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = McSpacing.Page, vertical = 10.dp),
+            .padding(horizontal = McSpacing.Page)
+            .padding(top = 2.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -417,6 +454,96 @@ private fun ServerManagementHeader(
             color = statusColor,
             pulsing = pulsing
         )
+    }
+}
+
+@Composable
+private fun InstalledCoresEntryCard(
+    installedCount: Int,
+    active: InstalledCore?,
+    onClick: () -> Unit
+) {
+    val haptic = rememberTickHaptic()
+    val subtitle = if (installedCount > 0 && active != null) {
+        val activeLabel = buildString {
+            append(active.core.displayName)
+            if (active.version.isNotBlank()) {
+                append(' ')
+                append(active.version)
+            }
+        }
+        stringResource(R.string.sm_entry_installed_cores_sub_active, installedCount, activeLabel)
+    } else if (installedCount > 0) {
+        stringResource(R.string.ic_count, installedCount)
+    } else {
+        stringResource(R.string.sm_entry_installed_cores_sub_empty)
+    }
+    McSurfaceCard(
+        onClick = {
+            haptic()
+            onClick()
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(pressedScale = 0.985f),
+        shape = McShape.Card
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            IconBadge(
+                icon = Icons.Outlined.Layers,
+                containerColor = IndigoSoft,
+                contentColor = Indigo,
+                size = 36.dp,
+                iconSize = 18.dp,
+                cornerRadius = 11.dp
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.sm_entry_installed_cores),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    color = Muted,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = Indigo
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sm_entry_installed_cores_manage),
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

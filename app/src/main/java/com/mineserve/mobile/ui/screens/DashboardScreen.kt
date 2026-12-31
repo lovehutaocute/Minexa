@@ -387,6 +387,10 @@ fun DashboardScreen(
                 )
             }
 
+            item(key = "thermal_warning") {
+                DashboardThermalWarningBanner(vm = vm)
+            }
+
             item(key = "startup_progress") {
                 // 独立的启动进度卡片：从 Hero 状态卡片中拆分，不再强行拉扯 Hero 布局
                 DashboardStartupProgressCard(vm = vm)
@@ -434,6 +438,84 @@ fun DashboardScreen(
                 vm = vm,
                 onDismiss = { showStartSettings = false }
             )
+        }
+    }
+}
+
+/**
+ * 设备温控降频提示胶囊：正常与轻度发热时完全隐藏不占空间，
+ * 仅在进入 Moderate 及以上降频时展示温和警示与电池温度。
+ */
+@Composable
+private fun DashboardThermalWarningBanner(vm: McViewModel) {
+    val thermal by remember(vm) {
+        vm.serverResources
+            .map { Triple(it.isThermalThrottling, it.thermalLevel, it.batteryTempC) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = Triple(false, com.mineserve.mobile.runtime.ThermalLevel.Normal, null))
+    val (throttling, level, batteryTempC) = thermal
+
+    AnimatedVisibility(
+        visible = throttling,
+        enter = fadeIn(tween(200)) + expandVertically(),
+        exit = fadeOut(tween(150)) + shrinkVertically()
+    ) {
+        val isSevere = level.severity >= com.mineserve.mobile.runtime.ThermalLevel.Severe.severity
+        val accent = if (isSevere) Coral else Color(0xFFD9822B)
+        val bg = if (isSevere) CoralSoft else Color(0x26D9822B)
+        val levelLabel = when (level) {
+            com.mineserve.mobile.runtime.ThermalLevel.Critical -> stringResource(R.string.thermal_level_critical)
+            com.mineserve.mobile.runtime.ThermalLevel.Severe -> stringResource(R.string.thermal_level_severe)
+            else -> stringResource(R.string.thermal_level_moderate)
+        }
+        val titleText = if (batteryTempC != null) {
+            stringResource(
+                R.string.dash_thermal_banner_title_temp,
+                levelLabel,
+                String.format(java.util.Locale.US, "%.1f", batteryTempC)
+            )
+        } else {
+            stringResource(R.string.dash_thermal_banner_title, levelLabel)
+        }
+        androidx.compose.material3.Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = McSpacing.Page)
+                .padding(bottom = 10.dp),
+            shape = McShape.Control,
+            color = bg,
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Outlined.Warning,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = titleText,
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.dash_thermal_banner_subtitle),
+                        color = Muted,
+                        fontSize = 10.sp,
+                        maxLines = 2
+                    )
+                }
+            }
         }
     }
 }
@@ -658,34 +740,63 @@ private fun DashboardCoreSelectionCard(
         else -> Coral
     }
 
+    val runtimeSummaryText = when {
+        // 官方 BDS 不跑 JVM：显示它自己的运行环境，而不是某个 Java 版本
+        isBdsCore -> stringResource(
+            if (bdsEnv.installed) R.string.dash_env_bds else R.string.dash_env_bds_missing
+        )
+        runtimeKind == RuntimeKind.Php ->
+            stringResource(R.string.dash_env_php) + " · " + selectedPhpVersion.displayName
+        else -> javaRuntimeLabel(selectedJavaRuntime)
+    }
+    val runtimeSummaryTint = if (isBdsCore && !bdsEnv.installed) Coral else Indigo
+    val runtimeSummaryBg = if (isBdsCore && !bdsEnv.installed) CoralSoft else IndigoSoft
+
     McCard(
         title = stringResource(R.string.s368),
         compact = true,
+        titleBadge = {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(runtimeSummaryBg)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = runtimeSummaryText,
+                    color = runtimeSummaryTint,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 诊断入口（警示图标）排在齿轮左侧；命中区与图标沿用原资源卡片中的收敛尺寸，
                 // 但为避免与 40dp 齿轮并排时命中区过小，这里统一到 36dp / 18dp。
                 IconButton(
                     onClick = onShowDiagnostics,
-                    modifier = Modifier.size(McIcon.TouchCompact)
+                    modifier = Modifier.size(32.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Warning,
                         contentDescription = diagnosticSummary,
                         tint = diagnosticTint,
-                        modifier = Modifier.size(McIcon.Action)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
-                // 较大的齿轮入口：命中区 40dp、图标 24dp，与标题行 14sp 字重相称。
+                // 齿轮入口：紧致对齐标题行
                 IconButton(
                     onClick = onShowSettings,
-                    modifier = Modifier.size(McIcon.Touch)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Settings,
                         contentDescription = stringResource(R.string.s378),
                         tint = Indigo,
-                        modifier = Modifier.size(McIcon.Display)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -730,12 +841,12 @@ private fun DashboardCoreSelectionCard(
                         )
                         .skinTileOverlay(SkinTileSlots.ROW_BUTTON, McShape.Control)
                         .clickable { showCoreDropdown = true }
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .clip(McShape.Small)
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
@@ -743,7 +854,7 @@ private fun DashboardCoreSelectionCard(
                         Text(
                             badgeLetter,
                             color = Color.White,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -822,32 +933,7 @@ private fun DashboardCoreSelectionCard(
             }
         }
 
-        // ── 当前运行环境摘要（真正的选择在齿轮抽屉里）──
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.dash_current_env),
-                color = Muted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                when {
-                    // 官方 BDS 不跑 JVM：显示它自己的运行环境，而不是某个 Java 版本
-                    isBdsCore -> stringResource(
-                        if (bdsEnv.installed) R.string.dash_env_bds else R.string.dash_env_bds_missing
-                    )
-                    runtimeKind == RuntimeKind.Php ->
-                        stringResource(R.string.dash_env_php) + " · " + selectedPhpVersion.displayName
-                    else -> javaRuntimeLabel(selectedJavaRuntime)
-                },
-                color = if (isBdsCore && !bdsEnv.installed) Coral else Indigo,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
+        // 运行环境摘要已并入卡片标题右侧胶囊徽章，此处不再单占一行。
         AnimatedCardVisibility(
             visible = activeCore?.core == ServerCore.PowerNukkitX &&
                 (selectedJavaVersion == JavaVersion.Java8 || selectedJavaVersion == JavaVersion.Java17)
@@ -955,7 +1041,7 @@ private fun DashboardCoreSelectionCard(
         }
 
         // ── 底部启停长条：未运行 = 一整条「启动」；运行中 = 水滴分裂成「强制停止 | 停止」──
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         StartStopBar(
             isRunning = isRunning,
             startEnabled = isBootstrapped,
@@ -1600,7 +1686,7 @@ private fun StartStopBar(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(40.dp)
     ) {
         val full = maxWidth
         val gap = 10.dp
@@ -1897,6 +1983,7 @@ private fun StartSettingsSheet(
     val autoRestartOnCrash by remember(vm) { vm.config.map { it.autoRestartOnCrash }.distinctUntilChanged() }.collectAsState(initial = false)
     val skipStartupProgress by remember(vm) { vm.config.map { it.skipStartupProgress }.distinctUntilChanged() }.collectAsState(initial = false)
     val maxHeapMb by remember(vm) { vm.config.map { it.maxHeapMb }.distinctUntilChanged() }.collectAsState(initial = 1024)
+    val mobileJvmOptimizationsEnabled by remember(vm) { vm.config.map { it.mobileJvmOptimizationsEnabled }.distinctUntilChanged() }.collectAsState(initial = true)
     val isRunning by remember(vm) { vm.serverState.map { it.isRunning }.distinctUntilChanged() }.collectAsState(initial = false)
 
     val installedLabel = stringResource(R.string.dash_java_installed)
@@ -2175,6 +2262,33 @@ private fun StartSettingsSheet(
             )
 
             Spacer(Modifier.height(14.dp))
+
+            // ③b 移动端 JVM 优化（仅 Java 运行环境显示，默认开启，动态提示当前生效项）
+            if (runtimeKind == RuntimeKind.Java) {
+                val activeMobileOpts = remember(selectedJavaRuntime.version, mobileJvmOptimizationsEnabled) {
+                    com.mineserve.mobile.runtime.activeMobileJvmOptimizations(
+                        javaVersion = selectedJavaRuntime.version,
+                        enabled = mobileJvmOptimizationsEnabled
+                    )
+                }
+                val hasCompactHeaders = com.mineserve.mobile.runtime.MobileJvmOptimization.CompactObjectHeaders in activeMobileOpts
+                val hasDisableZipMmap = com.mineserve.mobile.runtime.MobileJvmOptimization.DisableZipMmap in activeMobileOpts
+                val mobileOptNote = when {
+                    !mobileJvmOptimizationsEnabled -> stringResource(R.string.dash_jvm_opt_disabled_note)
+                    hasCompactHeaders && hasDisableZipMmap -> stringResource(R.string.dash_jvm_opt_active_both)
+                    hasCompactHeaders -> stringResource(R.string.dash_jvm_opt_active_compact_headers)
+                    hasDisableZipMmap -> stringResource(R.string.dash_jvm_opt_active_zip_mmap)
+                    else -> stringResource(R.string.dash_jvm_opt_standby_note)
+                }
+                SheetSwitchRow(
+                    title = stringResource(R.string.dash_jvm_opt_title),
+                    note = mobileOptNote,
+                    checked = mobileJvmOptimizationsEnabled,
+                    enabled = editable,
+                    onCheckedChange = vm::setMobileJvmOptimizationsEnabled
+                )
+                Spacer(Modifier.height(10.dp))
+            }
 
             // ④ 自定义启动命令
             SheetSwitchRow(

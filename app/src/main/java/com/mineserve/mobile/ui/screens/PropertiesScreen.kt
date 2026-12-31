@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -151,6 +152,7 @@ fun PropertiesScreen(vm: McViewModel, onBack: () -> Unit, showBackBar: Boolean =
         vm = vm,
         core = active.core,
         coreName = active.name,
+        dirName = active.dirName,
         onBack = onBack,
         showBackBar = showBackBar
     )
@@ -161,6 +163,7 @@ private fun DynamicPropertiesScreen(
     vm: McViewModel,
     core: ServerCore,
     coreName: String,
+    dirName: String,
     onBack: () -> Unit,
     showBackBar: Boolean
 ) {
@@ -302,6 +305,12 @@ private fun DynamicPropertiesScreen(
                 ) {
                     if (heroRows.isNotEmpty()) {
                         item(key = "hero", contentType = "hero") {
+                            val serverIconFile = remember(dirName) {
+                                java.io.File(
+                                    com.mineserve.mobile.McApplication.get(context).termuxRuntime.serverDirFor(dirName),
+                                    "server-icon.png"
+                                )
+                            }
                             heroRows.forEach { row ->
                                 MotdHeroCard(
                                     title = if (row.meta.titleRes != 0) stringResource(row.meta.titleRes) else row.key,
@@ -309,6 +318,8 @@ private fun DynamicPropertiesScreen(
                                     value = values[row.key] ?: row.meta.defaultValue,
                                     modified = changed.containsKey(row.key),
                                     maxPlayers = values["max-players"]?.toIntOrNull() ?: 20,
+                                    singleLine = row.key == "server-name" || row.key == "sub-motd",
+                                    serverIconFile = serverIconFile,
                                     onValueChange = { edit(row.key, it) },
                                     onRevert = { revert(row.key) }
                                 )
@@ -956,11 +967,14 @@ private fun MotdHeroCard(
     value: String,
     modified: Boolean,
     maxPlayers: Int,
+    singleLine: Boolean = false,
+    serverIconFile: java.io.File? = null,
     onValueChange: (String) -> Unit,
     onRevert: () -> Unit
 ) {
     // 色板插入请求：用自增 id 触发一次「末尾追加」，由输入框负责拼到本地文本上
     var motdInsert by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var showRichEditor by remember { mutableStateOf(false) }
     val glass = LocalGlassEnabled.current
     Card(
         modifier = Modifier
@@ -989,10 +1003,10 @@ private fun MotdHeroCard(
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.weight(1f))
                 if (modified) {
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         stringResource(R.string.prop_ui_revert),
                         color = Indigo,
@@ -1023,12 +1037,54 @@ private fun MotdHeroCard(
             ColorPalette(onInsert = { code -> motdInsert = System.nanoTime() to code })
 
             Spacer(Modifier.height(10.dp))
-            ServerListPreview(
-                motd = value,
+            com.mineserve.mobile.ui.components.MotdLiveServerPreview(
+                legacyMotd = value,
                 maxPlayers = maxPlayers,
-                emptyText = stringResource(R.string.prop_ui_motd_empty)
+                emptyText = stringResource(R.string.prop_ui_motd_empty),
+                serverIconFile = serverIconFile
             )
+
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { showRichEditor = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
+                shape = McShape.Row,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Indigo,
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.AutoFixHigh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    stringResource(R.string.motd_open_rich_editor),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
+    }
+    if (showRichEditor) {
+        com.mineserve.mobile.ui.components.MotdVisualEditorDialog(
+            initialMotd = value,
+            maxPlayers = maxPlayers,
+            singleLine = singleLine,
+            serverIconFile = serverIconFile,
+            onDismiss = { showRichEditor = false },
+            onApply = { updated ->
+                onValueChange(updated)
+                showRichEditor = false
+            }
+        )
     }
 }
 

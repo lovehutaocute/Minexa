@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeviceThermostat
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -59,7 +60,20 @@ internal fun automationTriggerSummary(task: AutomationTask): String = when (task
         R.string.auto_desc_low_tps,
         String.format(Locale.US, "%.1f", task.lowTpsThreshold)
     )
+    AutomationTriggerType.OnThermalThrottle -> stringResource(
+        R.string.auto_desc_thermal,
+        thermalLevelLabel(task.thermalMinLevel)
+    )
 }
+
+@Composable
+internal fun thermalLevelLabel(minLevel: Int): String = stringResource(
+    when (minLevel.coerceIn(2, 4)) {
+        3 -> R.string.thermal_level_severe
+        4 -> R.string.thermal_level_critical
+        else -> R.string.thermal_level_moderate
+    }
+)
 
 @Composable
 internal fun automationFrequencyLabel(task: AutomationTask): String = when (task.frequency) {
@@ -119,6 +133,7 @@ internal fun triggerIcon(trigger: AutomationTriggerType): ImageVector = when (tr
     AutomationTriggerType.OnPlayerJoin -> Icons.Outlined.PersonAdd
     AutomationTriggerType.OnServerEmpty -> Icons.Outlined.TimerOff
     AutomationTriggerType.OnLowTps -> Icons.Outlined.Speed
+    AutomationTriggerType.OnThermalThrottle -> Icons.Outlined.DeviceThermostat
 }
 
 internal fun triggerLabelRes(trigger: AutomationTriggerType): Int = when (trigger) {
@@ -129,6 +144,7 @@ internal fun triggerLabelRes(trigger: AutomationTriggerType): Int = when (trigge
     AutomationTriggerType.OnPlayerJoin -> R.string.auto_trigger_player_join
     AutomationTriggerType.OnServerEmpty -> R.string.auto_trigger_empty
     AutomationTriggerType.OnLowTps -> R.string.auto_trigger_low_tps
+    AutomationTriggerType.OnThermalThrottle -> R.string.auto_trigger_thermal
 }
 
 internal fun triggerDescRes(trigger: AutomationTriggerType): Int = when (trigger) {
@@ -139,6 +155,7 @@ internal fun triggerDescRes(trigger: AutomationTriggerType): Int = when (trigger
     AutomationTriggerType.OnPlayerJoin -> R.string.auto_trigger_player_join_desc
     AutomationTriggerType.OnServerEmpty -> R.string.auto_trigger_empty_desc
     AutomationTriggerType.OnLowTps -> R.string.auto_trigger_low_tps_desc
+    AutomationTriggerType.OnThermalThrottle -> R.string.auto_trigger_thermal_desc
 }
 
 internal fun taskTypeLabelRes(type: AutomationTaskType): Int = when (type) {

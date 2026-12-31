@@ -4,6 +4,7 @@ import com.mineserve.mobile.data.McConfig
 import com.mineserve.mobile.data.ServerResourceStats
 import com.mineserve.mobile.data.ServerState
 import com.mineserve.mobile.runtime.TermuxRuntime
+import com.mineserve.mobile.runtime.ThermalSnapshot
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,8 @@ internal class ServerResourcesDelegate(
     private val termuxRuntime: TermuxRuntime,
     private val config: StateFlow<McConfig>,
     private val updateServerState: ((ServerState) -> ServerState) -> Unit,
-    private val isActiveCorePaper: () -> Boolean
+    private val isActiveCorePaper: () -> Boolean,
+    private val sampleThermal: () -> ThermalSnapshot = { ThermalSnapshot() }
 ) {
     @Volatile private var cachedResourceDir: String? = null
     @Volatile private var cachedDirectoryBytes: Long? = null
@@ -70,7 +72,10 @@ internal class ServerResourcesDelegate(
             prev.deviceCpuPercent != newStats.deviceCpuPercent ||
             prev.availableBytes != newStats.availableBytes ||
             prev.directoryBytes != newStats.directoryBytes ||
-            prev.javaAvailable != newStats.javaAvailable
+            prev.javaAvailable != newStats.javaAvailable ||
+            prev.thermalLevel != newStats.thermalLevel ||
+            prev.batteryTempC != newStats.batteryTempC ||
+            prev.isThermalThrottling != newStats.isThermalThrottling
         ) {
             _serverResources.value = newStats
         }
@@ -184,6 +189,7 @@ internal class ServerResourcesDelegate(
                 cachedJavaAvailableAtMs = now
             }
             val javaAvailable = cachedJavaAvailable ?: true
+            val thermal = runCatching { sampleThermal() }.getOrDefault(ThermalSnapshot())
             val newStats = ServerResourceStats(
                 processMemoryMb = effectiveMemory,
                 cpuPercent = cpu,
@@ -191,6 +197,9 @@ internal class ServerResourcesDelegate(
                 availableBytes = available,
                 directoryBytes = directoryBytes,
                 javaAvailable = javaAvailable,
+                thermalLevel = thermal.level,
+                batteryTempC = thermal.batteryTempC,
+                isThermalThrottling = thermal.isThrottling,
                 sampledAtMs = now
             )
             publishResources(newStats, force)

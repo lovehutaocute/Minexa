@@ -38,5 +38,8 @@ data class ServerResourceStats(
     val availableBytes: Long? = null,
     val directoryBytes: Long? = null,
     val javaAvailable: Boolean = false,
+    val thermalLevel: com.mineserve.mobile.runtime.ThermalLevel = com.mineserve.mobile.runtime.ThermalLevel.Normal,
+    val batteryTempC: Float? = null,
+    val isThermalThrottling: Boolean = false,
     val sampledAtMs: Long = 0L
 )

@@ -116,6 +116,49 @@ internal class DiagnosticsDelegate(
             "java", str(R.string.diag_check_java, cfg.selectedJavaVersion.displayName), javaCheck.second,
             if (javaCheck.first) DiagnosticStatus.Pass else DiagnosticStatus.Failed, !javaCheck.first
         )
+        if (cfg.runtimeKind == com.mineserve.mobile.data.RuntimeKind.Java) {
+            val activeOpts = com.mineserve.mobile.runtime.activeMobileJvmOptimizations(
+                javaVersion = cfg.selectedJavaVersion,
+                enabled = cfg.mobileJvmOptimizationsEnabled
+            )
+            val optDetail = when {
+                !cfg.mobileJvmOptimizationsEnabled -> str(R.string.diag_jvm_opt_off)
+                activeOpts.isEmpty() -> str(R.string.diag_jvm_opt_on_none)
+                else -> str(R.string.diag_jvm_opt_on_active, activeOpts.joinToString(", ") { it.logTag })
+            }
+            checks += DiagnosticCheck(
+                "jvm-opt",
+                str(R.string.diag_check_jvm_opt),
+                optDetail,
+                if (cfg.mobileJvmOptimizationsEnabled) DiagnosticStatus.Pass else DiagnosticStatus.NotApplicable
+            )
+        }
+        val thermalSnap = runCatching {
+            com.mineserve.mobile.McApplication.get(app).thermalMonitor.sampleNow()
+        }.getOrNull()
+        if (thermalSnap != null) {
+            val tempSuffix = thermalSnap.batteryTempC?.let {
+                String.format(java.util.Locale.US, " (%.1f°C)", it)
+            }.orEmpty()
+            val thermalDetail = when (thermalSnap.level) {
+                com.mineserve.mobile.runtime.ThermalLevel.Normal ->
+                    str(R.string.diag_thermal_ok, tempSuffix)
+                com.mineserve.mobile.runtime.ThermalLevel.Light ->
+                    str(R.string.diag_thermal_light, tempSuffix)
+                com.mineserve.mobile.runtime.ThermalLevel.Moderate ->
+                    str(R.string.diag_thermal_moderate, tempSuffix)
+                com.mineserve.mobile.runtime.ThermalLevel.Severe ->
+                    str(R.string.diag_thermal_severe, tempSuffix)
+                com.mineserve.mobile.runtime.ThermalLevel.Critical ->
+                    str(R.string.diag_thermal_critical, tempSuffix)
+            }
+            checks += DiagnosticCheck(
+                "thermal",
+                str(R.string.diag_check_thermal),
+                thermalDetail,
+                if (thermalSnap.isThrottling) DiagnosticStatus.Warning else DiagnosticStatus.Pass
+            )
+        }
         // PRoot 容器分层状态：把「rootfs 没下好」与「容器好了但 Java 没装」区分开。
         // 只报一句「未安装」会把两种代价完全不同的情况混为一谈 ——
         // 前者要重新跑一次几百兆的下载，后者只需重装一个 apt 包。

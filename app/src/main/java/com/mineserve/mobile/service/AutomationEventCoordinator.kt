@@ -61,6 +61,17 @@ object AutomationEventCoordinator {
         }
     }
 
+    fun onThermalThrottle(context: Context, level: com.mineserve.mobile.runtime.ThermalLevel) {
+        if (!level.isThrottling) return
+        dispatch(context) {
+            AutomationRunner.runEventTriggeredTasks(
+                context = context,
+                trigger = AutomationTriggerType.OnThermalThrottle,
+                extraFilter = { task -> level.severity >= task.thermalMinLevel.coerceIn(2, 4) }
+            )
+        }
+    }
+
     fun onWatchdogSample(
         context: Context,
         isRunning: Boolean,

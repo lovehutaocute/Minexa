@@ -655,7 +655,8 @@ class TermuxRuntime(context: Context) {
         launchArgs: String? = null,
         appendNogui: Boolean = true,
         jvmFlavor: JvmFlavor = JvmFlavor.PatchedJdk,
-        javaVendor: JavaVendor = JavaVendor.Termux
+        javaVendor: JavaVendor = JavaVendor.Termux,
+        mobileJvmOptimizationsEnabled: Boolean = true
     ): Process = processSupervisor.startMc(
         jarPath = jarPath,
         maxHeapMb = maxHeapMb,
@@ -665,7 +666,8 @@ class TermuxRuntime(context: Context) {
         launchArgs = launchArgs,
         appendNogui = appendNogui,
         jvmFlavor = jvmFlavor,
-        javaVendor = javaVendor
+        javaVendor = javaVendor,
+        mobileJvmOptimizationsEnabled = mobileJvmOptimizationsEnabled
     )
 
     /**

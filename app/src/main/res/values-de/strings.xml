@@ -3063,4 +3063,81 @@
     <string name="err_activity_not_found_file_picker">Auf diesem Gerät ist keine System-Dateiauswahl verfügbar</string>
     <string name="err_activity_not_found_generic">Die erforderliche Systemkomponente ist auf diesem Gerät nicht verfügbar</string>
     <string name="easytier_vpn_unavailable">Die System-VPN-Berechtigungskomponente ist auf diesem Gerät nicht verfügbar; EasyTier kann nicht gestartet werden</string>
+
+    <!-- Mobile JVM-Optimierungen -->
+    <string name="dash_jvm_opt_title">Mobile JVM-Optimierungen</string>
+    <string name="dash_jvm_opt_disabled_note">Deaktiviert. Aktiviert lassen, um bei Java 25 RAM zu sparen und Android &lt;14-Abstürze zu vermeiden</string>
+    <string name="dash_jvm_opt_active_both">Aktiv: Java 25 Compact Object Headers (~10–20 % weniger RAM) + Android &lt;14 ZIP-mmap-Schutz</string>
+    <string name="dash_jvm_opt_active_compact_headers">Aktiv: Java 25 Compact Object Headers (~10–20 % weniger RAM)</string>
+    <string name="dash_jvm_opt_active_zip_mmap">Aktiv: Android &lt;14 ZIP-mmap-Absturzschutz</string>
+    <string name="dash_jvm_opt_standby_note">Aktiviert: Keine Zusatzflags für Android 14+ &amp; aktuelles Java nötig; Compact Headers greifen ab Java 25 automatisch</string>
+    <string name="diag_check_jvm_opt">Mobile JVM-Optimierungen</string>
+    <string name="diag_jvm_opt_off">Deaktiviert (in den Starteinstellungen umschaltbar)</string>
+    <string name="diag_jvm_opt_on_none">Aktiviert; für diese Java- &amp; Android-Version keine Zusatzflags nötig</string>
+    <string name="diag_jvm_opt_on_active">Aktiviert; aktive Flags beim nächsten Start: %1$s</string>
+
+    <!-- Thermische Drosselung & Automatisierung -->
+    <string name="thermal_level_moderate">Mäßige Drosselung</string>
+    <string name="thermal_level_severe">Starke Drosselung</string>
+    <string name="thermal_level_critical">Kritische Überhitzung</string>
+    <string name="dash_thermal_banner_title">Gerätestatus: %1$s</string>
+    <string name="dash_thermal_banner_title_temp">Gerätestatus: %1$s · %2$s°C</string>
+    <string name="dash_thermal_banner_subtitle">Die CPU wird thermisch gedrosselt, wodurch die TPS sinken können. Bitte Kühlung verbessern</string>
+    <string name="diag_check_thermal">Kühlung &amp; Thermik</string>
+    <string name="diag_thermal_ok">Normal%1$s, keine CPU-Drosselung</string>
+    <string name="diag_thermal_light">Leicht erwärmt%1$s, noch keine merkliche Drosselung</string>
+    <string name="diag_thermal_moderate">Mäßige thermische Drosselung%1$s; dauerhafte Last kann TPS senken</string>
+    <string name="diag_thermal_severe">Starke thermische Drosselung%1$s; CPU stark begrenzt, Kühlung verbessern</string>
+    <string name="diag_thermal_critical">Kritische Überhitzung%1$s; Server bald sicher stoppen und abkühlen lassen</string>
+    <string name="auto_trigger_thermal">Thermische Drosselung</string>
+    <string name="auto_trigger_thermal_desc">Wird ausgelöst, wenn Überhitzung die gewählte Drosselungsstufe erreicht</string>
+    <string name="auto_desc_thermal">Thermik ≥ %1$s</string>
+    <string name="auto_thermal_level_label">Minimale Thermikstufe</string>
+
+    <!-- Schnelleinstellungen-Kachel -->
+    <string name="qs_tile_default_label">Minexa-Server</string>
+    <string name="qs_tile_no_server">Kein Kern installiert</string>
+    <string name="qs_tile_running_players">Läuft · %1$d/%2$d</string>
+    <string name="qs_tile_standby">Standby-Weckmodus</string>
+    <string name="qs_tile_busy_hint">Server startet oder stoppt gerade, bitte warten</string>
+    <string name="qs_tile_settings_title">Schnelleinstellungen-Kachel</string>
+    <string name="qs_tile_settings_desc">Zur Android-Schnelleinstellungsleiste hinzufügen, um Spielerzahl zu sehen und den Server direkt zu steuern.</string>
+    <string name="qs_tile_add_btn">Zu Schnelleinstellungen hinzufügen</string>
+    <string name="qs_tile_add_manual_steps">Schnelleinstellungen öffnen, Bearbeiten tippen und „Minexa-Server“ in den aktiven Bereich ziehen.</string>
+    <string name="qs_tile_add_result_added">Zu den Schnelleinstellungen hinzugefügt</string>
+    <string name="qs_tile_add_result_already">Kachel ist bereits vorhanden</string>
+    <string name="qs_tile_add_result_declined">Abgebrochen – Kachel kann weiterhin manuell hinzugefügt werden</string>
+
+    <!-- Texteditor & komprimierte/große Logs -->
+    <string name="tfe_readonly_badge">Schreibgeschützt</string>
+    <string name="tfe_search_desc">Text suchen</string>
+    <string name="tfe_search_hint">Im Text suchen…</string>
+    <string name="tfe_format_json">JSON formatieren</string>
+    <string name="tfe_json_formatted">JSON formatiert</string>
+    <string name="tfe_json_invalid">Ungültiges JSON: %1$s</string>
+    <string name="tfe_copied">In Zwischenablage kopiert</string>
+    <string name="tfe_banner_gzip">Schreibgeschützte Vorschau komprimierter Logs (%1$s)</string>
+    <string name="tfe_banner_gzip_truncated">Schreibgeschützte Vorschau komprimierter Logs (%1$s, letzte 512 KB)</string>
+    <string name="tfe_banner_large_truncated">Schreibgeschützte End-Vorschau (%1$s, letzte 512 KB; zum Bearbeiten exportieren)</string>
+    <string name="tfe_banner_readonly">Schreibgeschützte Vorschau</string>
+
+    <!-- Visueller MOTD-Editor -->
+    <string name="motd_open_rich_editor">Visuellen MOTD-Editor öffnen</string>
+    <string name="motd_editor_title">Visueller MOTD-Editor</string>
+    <string name="motd_editor_subtitle">Text markieren und direkt einfärben – mit echtem Server-Icon &amp; §k-Vorschau</string>
+    <string name="motd_mode_visual">Visuell</string>
+    <string name="motd_mode_raw">§ Rohcode</string>
+    <string name="motd_line_width">Z%1$d %2$d/45</string>
+    <string name="motd_editor_placeholder">Server-MOTD eingeben (Text markieren zum Formatieren)…</string>
+    <string name="motd_fmt_obfuscate">Zufall</string>
+    <string name="motd_fmt_reset">Zurücksetzen</string>
+    <string name="motd_action_center">Zentrieren</string>
+    <string name="motd_action_undo">Rückgängig</string>
+    <string name="motd_gradient_title">16-Farben-Verläufe (Auswahl oder aktuelle Zeile)</string>
+    <string name="motd_grad_sunset">Sonnenuntergang</string>
+    <string name="motd_grad_ocean">Ozean</string>
+    <string name="motd_grad_emerald">Smaragd</string>
+    <string name="motd_grad_neon">Neon</string>
+    <string name="motd_grad_rainbow">Regenbogen</string>
+    <string name="motd_editor_apply">MOTD übernehmen</string>
 </resources>

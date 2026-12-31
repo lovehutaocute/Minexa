@@ -3146,4 +3146,81 @@
     <string name="err_activity_not_found_file_picker">انتخابگر فایل سیستم روی این دستگاه در دسترس نیست</string>
     <string name="err_activity_not_found_generic">بخش سیستمی موردنیاز روی این دستگاه در دسترس نیست</string>
     <string name="easytier_vpn_unavailable">بخش مجوز VPN سیستم روی این دستگاه در دسترس نیست؛ EasyTier قابل راه‌اندازی نیست</string>
+
+    <!-- بهینه‌سازی JVM موبایل -->
+    <string name="dash_jvm_opt_title">بهینه‌سازی JVM موبایل</string>
+    <string name="dash_jvm_opt_disabled_note">غیرفعال است. برای صرفه‌جویی در حافظه Java 25 و جلوگیری از کرش در اندروید ۱۳ و پایین‌تر فعال نگه دارید</string>
+    <string name="dash_jvm_opt_active_both">فعال: سرصفحه فشرده Java 25 (حدود ۱۰–۲۰٪ حافظه کمتر) + محافظت کرش ZIP در اندروید &lt;14</string>
+    <string name="dash_jvm_opt_active_compact_headers">فعال: سرصفحه فشرده Java 25 (حدود ۱۰–۲۰٪ حافظه کمتر)</string>
+    <string name="dash_jvm_opt_active_zip_mmap">فعال: محافظت در برابر کرش نگاشت حافظه ZIP در اندروید &lt;14</string>
+    <string name="dash_jvm_opt_standby_note">فعال: برای اندروید ۱۴+ و Java فعلی نیاز به پرچم اضافه نیست؛ در Java 25 به‌صورت خودکار فعال می‌شود</string>
+    <string name="diag_check_jvm_opt">بهینه‌سازی JVM موبایل</string>
+    <string name="diag_jvm_opt_off">غیرفعال (قابل تغییر در تنظیمات راه‌اندازی داشبورد)</string>
+    <string name="diag_jvm_opt_on_none">فعال؛ برای این نسخه Java و اندروید پرچم اضافه‌ای نیاز نیست</string>
+    <string name="diag_jvm_opt_on_active">فعال؛ پرچم‌های اجرا در راه‌اندازی بعدی: %1$s</string>
+
+    <!-- پایش داغ‌شدن و کاهش فرکانس -->
+    <string name="thermal_level_moderate">کاهش فرکانس متوسط</string>
+    <string name="thermal_level_severe">کاهش فرکانس شدید</string>
+    <string name="thermal_level_critical">داغ‌شدن بحرانی</string>
+    <string name="dash_thermal_banner_title">وضعیت حرارتی دستگاه: %1$s</string>
+    <string name="dash_thermal_banner_title_temp">وضعیت حرارتی دستگاه: %1$s · %2$s°C</string>
+    <string name="dash_thermal_banner_subtitle">فرکانس پردازنده محدود شده و ممکن است TPS کاهش یابد؛ خنک‌سازی را بهبود دهید</string>
+    <string name="diag_check_thermal">دما و خنک‌سازی دستگاه</string>
+    <string name="diag_thermal_ok">عادی%1$s، کاهش فرکانس حرارتی فعال نیست</string>
+    <string name="diag_thermal_light">کمی گرم%1$s، هنوز افت عملکرد محسوسی رخ نداده</string>
+    <string name="diag_thermal_moderate">کاهش فرکانس متوسط%1$s؛ بار طولانی ممکن است TPS را کم کند</string>
+    <string name="diag_thermal_severe">کاهش فرکانس شدید%1$s؛ توان پردازنده به‌شدت محدود شده است</string>
+    <string name="diag_thermal_critical">داغ‌شدن بحرانی%1$s؛ برای جلوگیری از آسیب، سرور را به‌زودی ایمن متوقف کنید</string>
+    <string name="auto_trigger_thermal">کاهش فرکانس حرارتی</string>
+    <string name="auto_trigger_thermal_desc">وقتی داغ‌شدن گوشی باعث کاهش فرکانس در سطح انتخابی شود، به‌صورت خودکار اجرا می‌شود</string>
+    <string name="auto_desc_thermal">دما ≥ %1$s</string>
+    <string name="auto_thermal_level_label">حداقل سطح حرارتی</string>
+
+    <!-- کاشی تنظیمات سریع اندروید -->
+    <string name="qs_tile_default_label">سرور Minexa</string>
+    <string name="qs_tile_no_server">هسته‌ای نصب نشده</string>
+    <string name="qs_tile_running_players">در حال اجرا · %1$d/%2$d</string>
+    <string name="qs_tile_standby">آماده‌باش بیدارباش</string>
+    <string name="qs_tile_busy_hint">سرور در حال شروع یا توقف است، لطفاً صبر کنید</string>
+    <string name="qs_tile_settings_title">کاشی تنظیمات سریع</string>
+    <string name="qs_tile_settings_desc">برای مشاهده تعداد بازیکنان و روشن/خاموش کردن سریع سرور به پنل تنظیمات سریع اندروید اضافه کنید.</string>
+    <string name="qs_tile_add_btn">افزودن به تنظیمات سریع</string>
+    <string name="qs_tile_add_manual_steps">پنل تنظیمات سریع را پایین بکشید، ویرایش را بزنید و «سرور Minexa» را به کاشی‌های فعال بکشید.</string>
+    <string name="qs_tile_add_result_added">به تنظیمات سریع اندروید اضافه شد</string>
+    <string name="qs_tile_add_result_already">این کاشی از قبل اضافه شده است</string>
+    <string name="qs_tile_add_result_declined">لغو شد؛ همچنان می‌توانید دستی اضافه کنید</string>
+
+    <!-- ویرایشگر متن و پیش‌نمایش لاگ فشرده/حجیم -->
+    <string name="tfe_readonly_badge">فقط خواندنی</string>
+    <string name="tfe_search_desc">جستجوی متن</string>
+    <string name="tfe_search_hint">جستجو در فایل…</string>
+    <string name="tfe_format_json">مرتب‌سازی JSON</string>
+    <string name="tfe_json_formatted">JSON مرتب شد</string>
+    <string name="tfe_json_invalid">خطای نحو JSON: %1$s</string>
+    <string name="tfe_copied">در کلیپ‌بورد کپی شد</string>
+    <string name="tfe_banner_gzip">پیش‌نمایش فقط‌خواندنی لاگ فشرده (%1$s)</string>
+    <string name="tfe_banner_gzip_truncated">پیش‌نمایش فقط‌خواندنی لاگ فشرده (%1$s، نمایش ۵۱۲ کیلوبایت پایانی)</string>
+    <string name="tfe_banner_large_truncated">پیش‌نمایش بخش پایانی فایل حجیم (%1$s، ۵۱۲ کیلوبایت آخر؛ برای ویرایش خروجی بگیرید)</string>
+    <string name="tfe_banner_readonly">حالت پیش‌نمایش فقط‌خواندنی</string>
+
+    <!-- ویرایشگر بصری MOTD -->
+    <string name="motd_open_rich_editor">باز کردن ویرایشگر بصری MOTD</string>
+    <string name="motd_editor_title">ویرایشگر بصری MOTD</string>
+    <string name="motd_editor_subtitle">متن را انتخاب و رنگ‌آمیزی کنید با پیش‌نمایش آیکون واقعی و کد §k</string>
+    <string name="motd_mode_visual">بصری</string>
+    <string name="motd_mode_raw">§ کد خام</string>
+    <string name="motd_line_width">خط %1$d %2$d/45</string>
+    <string name="motd_editor_placeholder">متن MOTD سرور را بنویسید (برای رنگ‌آمیزی بخشی از متن را انتخاب کنید)…</string>
+    <string name="motd_fmt_obfuscate">درهم</string>
+    <string name="motd_fmt_reset">پاک‌سازی</string>
+    <string name="motd_action_center">وسط‌چین</string>
+    <string name="motd_action_undo">بازگردانی</string>
+    <string name="motd_gradient_title">گرادیان ۱۶ رنگ کلاسیک (روی بخش انتخابی یا خط فعلی)</string>
+    <string name="motd_grad_sunset">غروب</string>
+    <string name="motd_grad_ocean">اقیانوس</string>
+    <string name="motd_grad_emerald">زمردی</string>
+    <string name="motd_grad_neon">نئون</string>
+    <string name="motd_grad_rainbow">رنگین‌کمان</string>
+    <string name="motd_editor_apply">اعمال MOTD</string>
 </resources>

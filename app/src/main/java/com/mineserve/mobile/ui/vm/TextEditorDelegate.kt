@@ -27,14 +27,31 @@ internal class TextEditorDelegate(
     fun openTextFile(file: java.io.File) = scope.launch {
         try {
             val content = withContext(Dispatchers.IO) { SafeTextFile.read(fileManagerRoot(), file) }
-            _textEditorFile.value = TextEditorFile(content.file.absolutePath, content.file.name, content.text)
+            _textEditorFile.value = TextEditorFile(
+                path = content.file.absolutePath,
+                name = content.file.name,
+                content = content.text,
+                readOnly = content.readOnly,
+                truncated = content.truncated,
+                isCompressed = content.isCompressed,
+                originalBytes = content.originalBytes
+            )
         } catch (e: Exception) { reportError(e.message ?: str(R.string.err_open_text)) }
     }
     fun closeTextFile() { _textEditorFile.value = null }
     fun saveTextFile(path: String, text: String) = scope.launch {
         try {
-            withContext(Dispatchers.IO) { SafeTextFile.write(fileManagerRoot(), java.io.File(path), text) }
-            _textEditorFile.value = TextEditorFile(path, java.io.File(path).name, text)
+            val target = java.io.File(path)
+            withContext(Dispatchers.IO) { SafeTextFile.write(fileManagerRoot(), target, text) }
+            _textEditorFile.value = TextEditorFile(
+                path = path,
+                name = target.name,
+                content = text,
+                readOnly = false,
+                truncated = false,
+                isCompressed = false,
+                originalBytes = target.length()
+            )
             reportMessage(str(R.string.msg_file_saved))
             refreshFiles()
         } catch (e: Exception) { reportError(e.message ?: str(R.string.err_save_text)) }

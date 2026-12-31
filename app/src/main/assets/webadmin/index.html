@@ -20,6 +20,8 @@ h1,h2,h3{margin:0}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .dot.on{background:var(--mint);box-shadow:0 0 8px var(--mint)}
 .pill.remote{color:var(--amber);border-color:rgba(245,158,11,.45)}
+.pill.thermal-warn{color:var(--amber);border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.14)}
+.pill.thermal-hot{color:#fca5a5;border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.16)}
 .pill.guest{color:#a5b4fc;border-color:rgba(99,102,241,.5);background:rgba(99,102,241,.14)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:12px}
 .metric{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px}
@@ -87,6 +89,7 @@ select.field:disabled{opacity:.5;cursor:not-allowed}
           <span id="statusPill" class="pill"><i id="statusDot" class="dot"></i><span id="statusText">加载中</span></span>
           <span id="guestBadge" class="pill guest hide">只读查看</span>
           <span id="appRemoteBadge" class="pill remote hide">远程访问</span>
+          <span id="thermalBadge" class="pill thermal-warn hide">温控降频</span>
         </div>
         <div class="sub" id="srvMeta" style="margin-top:4px">--</div>
       </div>
@@ -348,6 +351,17 @@ async function refreshStatus(){
       $("#srvMeta").textContent="免 PIN 只读状态 · 登录后可查看核心与运行环境详情";
     }
     $("#appRemoteBadge").classList.toggle("hide",!data.remoteAccess);
+    const th=data.thermal;
+    const thEl=$("#thermalBadge");
+    if(th&&th.throttling){
+      const lvlName=th.level==="Critical"?"临界过热":th.level==="Severe"?"严重降频":"温控降频";
+      const tempTxt=(typeof th.batteryTempC==="number")?` · ${th.batteryTempC.toFixed(1)}°C`:"";
+      thEl.textContent=lvlName+tempTxt;
+      thEl.classList.remove("hide","thermal-warn","thermal-hot");
+      thEl.classList.add(th.severity>=3?"thermal-hot":"thermal-warn");
+    }else{
+      thEl.classList.add("hide");
+    }
     const running=!!data.isRunning;
     $("#statusDot").classList.toggle("on",running);
     $("#statusText").textContent=running?(data.startupPhaseLabel||"运行中"):"已停止";

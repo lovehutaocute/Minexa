@@ -70,6 +70,7 @@ object WidgetUpdater {
     /** 状态变化触发的刷新（防抖合并高频变化）。 */
     fun refresh(context: Context) {
         val appContext = context.applicationContext
+        com.mineserve.mobile.widget.ServerTileService.requestTileUpdate(appContext)
         if (!hasInstalledWidgets(appContext)) return
         if (pending) return
         pending = true
@@ -87,9 +88,13 @@ object WidgetUpdater {
     /** 跳过防抖立即重绘全部桌面组件（用于点击后立刻给出视觉反馈）。 */
     fun refreshNow(context: Context) {
         val appContext = context.applicationContext
+        com.mineserve.mobile.widget.ServerTileService.requestTileUpdate(appContext)
         if (!hasInstalledWidgets(appContext)) return
         scope.launch { pushNow(appContext) }
     }
+
+    /** 供快捷磁贴等外部入口查询指定动作是否正处于忙碌过渡期。 */
+    fun isActionInFlight(action: String): Boolean = isActionBusy(action)
 
     /** 标记某个动作进入执行中状态，立即刷新控制台按钮文字并弹出 Toast。 */
     fun markActionBusy(context: Context, action: String, hint: String, timeoutMs: Long) {

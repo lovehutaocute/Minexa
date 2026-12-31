@@ -108,7 +108,7 @@ import com.mineserve.mobile.ui.components.AppDialog
 private enum class FileSort { Name, Time, Size }
 
 @Composable
-fun FileManagerScreen(vm: McViewModel) {
+fun FileManagerScreen(vm: McViewModel, reserveBackSlot: Boolean = true) {
     val context = LocalContext.current
     val files by vm.fileList.collectAsState()
     val currentPath by vm.currentPath.collectAsState()
@@ -212,7 +212,8 @@ fun FileManagerScreen(vm: McViewModel) {
         Column(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
             HeaderBlock(
                 eyebrow = stringResource(R.string.eyebrow_files),
-                title = stringResource(R.string.s488)
+                title = stringResource(R.string.s488),
+                reserveBackSlot = reserveBackSlot
             )
 
             // ── 路径 + 工具条 ────────────────────────────────────────

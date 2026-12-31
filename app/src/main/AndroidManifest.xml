@@ -264,6 +264,21 @@
             android:exported="false"
             android:permission="android.permission.BIND_REMOTEVIEWS" />
 
+        <service
+            android:name=".widget.ServerTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_server_tile"
+            android:label="@string/qs_tile_default_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
         <activity
             android:name="bin.mt.file.content.MTDataFilesWakeUpActivity"
             android:enabled="true"

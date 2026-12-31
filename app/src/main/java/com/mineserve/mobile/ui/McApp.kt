@@ -5,10 +5,25 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.ReportDrawn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import com.mineserve.mobile.ui.components.skinTile
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -27,12 +42,12 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +73,8 @@ import com.mineserve.mobile.ui.screens.DiagnosticsScreen
 import com.mineserve.mobile.ui.screens.DonateScreen
 import com.mineserve.mobile.ui.screens.DownloadHelpScreen
 import com.mineserve.mobile.ui.screens.DownloadScreen
+import com.mineserve.mobile.ui.screens.GuidedSetupScreen
+import com.mineserve.mobile.ui.screens.WorldMapScreen
 import com.mineserve.mobile.ui.screens.FileManagerScreen
 import com.mineserve.mobile.ui.screens.KeepAliveScreen
 import com.mineserve.mobile.ui.screens.EasyTierGuideScreen
@@ -76,6 +93,7 @@ import com.mineserve.mobile.ui.screens.ServerIconScreen
 import com.mineserve.mobile.ui.screens.TerminalScreen
 import com.mineserve.mobile.ui.screens.EnvManagerScreen
 import com.mineserve.mobile.ui.screens.FtpScreen
+import com.mineserve.mobile.ui.screens.InstalledCoresScreen
 import com.mineserve.mobile.ui.screens.MoreScreen
 import com.mineserve.mobile.ui.screens.AppearanceScreen
 import com.mineserve.mobile.ui.screens.AutomationScreen
@@ -333,10 +351,16 @@ fun McApp() {
                 val glass = com.mineserve.mobile.ui.theme.LocalGlassEnabled.current
                 // 底栏贴图（v2 `assets.navbar`）：有图就让容器色退位，图铺满整条（含手势条）。
                 val navTile = com.mineserve.mobile.ui.components.skinTile(SkinTileSlots.NAVBAR) != null
-                NavigationBar(
-                    // frostedGlass 要在 navigationBarsPadding 之前：否则玻璃只盖住内容区，
-                    // 手势条那一条会露出来。贴图同理，放在 padding 之前才能铺到手势条下面。
+                val navBg = when {
+                    navTile -> androidx.compose.ui.graphics.Color.Transparent
+                    glass -> androidx.compose.ui.graphics.Color.Transparent
+                    else -> skin.scheme.surface
+                }
+                // 紧凑底栏（56dp 内容区，较 Material3 默认 80dp 节省 24dp 高度）
+                Column(
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .background(navBg)
                         .frostedGlass(
                             shape = androidx.compose.ui.graphics.RectangleShape,
                             enabled = glass,
@@ -355,70 +379,48 @@ fun McApp() {
                             androidx.compose.ui.graphics.RectangleShape
                         )
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .navigationBarsPadding(),
-                    containerColor = when {
-                        navTile -> androidx.compose.ui.graphics.Color.Transparent
-                        glass -> androidx.compose.ui.graphics.Color.Transparent
-                        else -> skin.scheme.surface
-                    }
+                        .navigationBarsPadding()
                 ) {
-                    McTab.values().forEach { t ->
-                        val selected = tab == t && current == null
-                        val label = stringResource(t.labelRes)
-                        NavigationBarItem(
-                            // 停在「更多」时不能让下面的 Tab 也高亮：两者同为一级，只能亮一个
-                            selected = selected,
-                            onClick = { selectTab(t) },
-                            icon = {
-                                NavTabIcon(
-                                    slot = navTileSlot(t),
-                                    fallbackIcon = t.icon,
-                                    contentDescription = label,
-                                    selected = selected
-                                )
-                            },
-                            label = {
-                                Text(
-                                    label,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Indigo,
-                                selectedTextColor = Indigo,
-                                // 选中指示器底色由主题包 ext.navActiveStart 决定，
-                                // 默认值就是 primaryContainer（与改造前完全相同）。
-                                indicatorColor = skin.ext.navActiveStart,
-                                unselectedIconColor = Muted,
-                                unselectedTextColor = Muted
-                            )
+                    if (!navTile && !glass) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.8.dp)
+                                .background(com.mineserve.mobile.ui.theme.Line.copy(alpha = 0.7f))
                         )
                     }
-                    val moreSelected = current?.page == SubPage.More
-                    val moreLabel = stringResource(R.string.mcapp_more)
-                    NavigationBarItem(
-                        selected = moreSelected,
-                        onClick = { navigate(SubPage.More) },
-                        icon = {
-                            NavTabIcon(
-                                slot = SkinTileSlots.NAV_MORE,
-                                fallbackIcon = Icons.Outlined.MoreVert,
-                                contentDescription = moreLabel,
-                                selected = moreSelected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        McTab.values().forEach { t ->
+                            val selected = tab == t && current == null
+                            val label = stringResource(t.labelRes)
+                            CompactNavItem(
+                                slot = navTileSlot(t),
+                                fallbackIcon = t.icon,
+                                label = label,
+                                selected = selected,
+                                featured = t == McTab.Download,
+                                indicatorColor = skin.ext.navActiveStart,
+                                onClick = { selectTab(t) },
+                                modifier = Modifier.weight(1f)
                             )
-                        },
-                        label = {
-                            Text(
-                                moreLabel,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(selectedIconColor = Indigo, selectedTextColor = Indigo, indicatorColor = skin.ext.navActiveStart, unselectedIconColor = Muted, unselectedTextColor = Muted)
-                    )
+                        }
+                        val moreSelected = current?.page == SubPage.More
+                        val moreLabel = stringResource(R.string.mcapp_more)
+                        CompactNavItem(
+                            slot = SkinTileSlots.NAV_MORE,
+                            fallbackIcon = Icons.Outlined.MoreVert,
+                            label = moreLabel,
+                            selected = moreSelected,
+                            indicatorColor = skin.ext.navActiveStart,
+                            onClick = { navigate(SubPage.More) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -449,6 +451,7 @@ fun McApp() {
                     key = pageKey,
                     vm = vm,
                     onNavigate = { page, arg -> navigate(page, arg) },
+                    onSelectTab = { target -> selectTab(target) },
                     onBack = { goBack() }
                 )
             }
@@ -562,6 +565,7 @@ private fun SubPageContent(
     entry: NavEntry,
     vm: McViewModel,
     onNavigate: (SubPage, String) -> Unit,
+    onSelectTab: (McTab) -> Unit,
     onBack: () -> Unit
 ) {
     when (entry.page) {
@@ -580,7 +584,16 @@ private fun SubPageContent(
             onBack = onBack
         )
         SubPage.Backup -> BackupScreen(vm = vm, onBack = onBack)
-        SubPage.WorldManage -> WorldsScreen(vm = vm, onBack = onBack)
+        SubPage.WorldManage -> WorldsScreen(
+            vm = vm,
+            onBack = onBack,
+            onOpenWorldMap = { worldName -> onNavigate(SubPage.WorldMap, worldName) }
+        )
+        SubPage.WorldMap -> WorldMapScreen(
+            vm = vm,
+            worldName = entry.arg.ifBlank { "world" },
+            onBack = onBack
+        )
         SubPage.Addons -> AddonsScreen(vm = vm, onBack = onBack)
         SubPage.DownloadHelp -> DownloadHelpScreen(vm = vm, onBack = onBack)
         SubPage.MtGuide -> MtGuideScreen(onBack = onBack)
@@ -634,6 +647,12 @@ private fun SubPageContent(
         )
         SubPage.Donate -> DonateScreen(onBack = onBack)
         SubPage.AiAgent -> AiAgentScreen(vm = vm, onBack = onBack)
+        SubPage.Files -> FileManagerScreen(vm = vm, reserveBackSlot = true)
+        SubPage.InstalledCores -> InstalledCoresScreen(
+            vm = vm,
+            onBack = onBack,
+            onGoDownload = { onSelectTab(McTab.Download) }
+        )
         SubPage.More -> MoreScreen(
             onAiAgent = { onNavigate(SubPage.AiAgent, "") },
             onNetwork = { onNavigate(SubPage.Network, "") },
@@ -646,7 +665,8 @@ private fun SubPageContent(
             onWebAdmin = { onNavigate(SubPage.WebAdmin, "") },
             onFtp = { onNavigate(SubPage.Ftp, "") },
             onAppearance = { onNavigate(SubPage.Appearance, "") },
-            onAutomation = { onNavigate(SubPage.Automation, "") }
+            onAutomation = { onNavigate(SubPage.Automation, "") },
+            onFiles = { onNavigate(SubPage.Files, "") }
         )
     }
 }
@@ -668,6 +688,7 @@ private fun PageForKey(
     key: String,
     vm: McViewModel,
     onNavigate: (SubPage, String) -> Unit,
+    onSelectTab: (McTab) -> Unit,
     onBack: () -> Unit
 ) {
     when {
@@ -683,10 +704,24 @@ private fun PageForKey(
                     onOpenPlayers = { onNavigate(SubPage.Players, "") },
                     onOpenAiAgent = { onNavigate(SubPage.AiAgent, "") }
                 )
-                McTab.Download -> DownloadScreen(
-                    vm = vm,
-                    onShowDownloadHelp = { onNavigate(SubPage.DownloadHelp, "") }
-                )
+                McTab.Download -> {
+                    val cfg by vm.config.collectAsState()
+                    if (cfg.preferLegacyDownloadPage) {
+                        DownloadScreen(
+                            vm = vm,
+                            onShowDownloadHelp = { onNavigate(SubPage.DownloadHelp, "") },
+                            onOpenInstalledCores = { onNavigate(SubPage.InstalledCores, "") },
+                            onSwitchToGuided = { vm.setPreferLegacyDownloadPage(false) }
+                        )
+                    } else {
+                        GuidedSetupScreen(
+                            vm = vm,
+                            onSwitchToLegacy = { vm.setPreferLegacyDownloadPage(true) },
+                            onGoDashboard = { onSelectTab(McTab.Dashboard) },
+                            onOpenInstalledCores = { onNavigate(SubPage.InstalledCores, "") }
+                        )
+                    }
+                }
                 McTab.ServerManagement -> ServerManagementScreen(
                     vm = vm,
                     onPlugins = { onNavigate(SubPage.Plugins, "") },
@@ -694,9 +729,10 @@ private fun PageForKey(
                     onProperties = { onNavigate(SubPage.Properties, "") },
                     onIcon = { onNavigate(SubPage.ServerIcon, "") },
                     onWorlds = { onNavigate(SubPage.WorldManage, "") },
-                    onPlayers = { onNavigate(SubPage.Players, "") }
+                    onPlayers = { onNavigate(SubPage.Players, "") },
+                    onInstalledCores = { onNavigate(SubPage.InstalledCores, "") },
+                    onFiles = { onNavigate(SubPage.Files, "") }
                 )
-                McTab.Files -> FileManagerScreen(vm = vm)
                 McTab.Terminal -> TerminalScreen(
                     vm = vm,
                     onOpenEnvManager = { tab -> onNavigate(SubPage.EnvManager, tab.toString()) }
@@ -711,7 +747,13 @@ private fun PageForKey(
         else -> {
             val entry = NavEntry.decode(key.removePrefix("page:"))
             if (entry != null) {
-                SubPageContent(entry = entry, vm = vm, onNavigate = onNavigate, onBack = onBack)
+                SubPageContent(
+                    entry = entry,
+                    vm = vm,
+                    onNavigate = onNavigate,
+                    onSelectTab = onSelectTab,
+                    onBack = onBack
+                )
             }
         }
     }
@@ -721,9 +763,126 @@ private fun navTileSlot(tab: McTab): String = when (tab) {
     McTab.Dashboard -> SkinTileSlots.NAV_DASHBOARD
     McTab.Download -> SkinTileSlots.NAV_DOWNLOAD
     McTab.ServerManagement -> SkinTileSlots.NAV_SERVER
-    McTab.Files -> SkinTileSlots.NAV_FILES
     McTab.Terminal -> SkinTileSlots.NAV_TERMINAL
     McTab.Settings -> SkinTileSlots.NAV_SETTINGS
+}
+
+@Composable
+private fun CompactNavItem(
+    slot: String,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    indicatorColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    featured: Boolean = false
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    if (featured) {
+        val pillBg = if (selected) {
+            androidx.compose.ui.graphics.Brush.linearGradient(
+                listOf(Indigo, Indigo.copy(alpha = 0.82f))
+            )
+        } else {
+            androidx.compose.ui.graphics.Brush.linearGradient(
+                listOf(Indigo.copy(alpha = 0.18f), indicatorColor.copy(alpha = 0.32f))
+            )
+        }
+        val iconColor = if (selected) androidx.compose.ui.graphics.Color.White else Indigo
+        val textColor = if (selected) Indigo else Indigo.copy(alpha = 0.92f)
+        Column(
+            modifier = modifier
+                .fillMaxHeight()
+                .semantics {
+                    this.selected = selected
+                    role = Role.Tab
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = false, radius = 30.dp),
+                    onClick = onClick
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 28.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .border(
+                        width = if (selected) 0.dp else 1.dp,
+                        color = if (selected) androidx.compose.ui.graphics.Color.Transparent else Indigo.copy(alpha = 0.45f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                CompositionLocalProvider(LocalContentColor provides iconColor) {
+                    NavTabIcon(
+                        slot = slot,
+                        fallbackIcon = fallbackIcon,
+                        contentDescription = label,
+                        selected = selected
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 10.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        return
+    }
+
+    val contentColor = if (selected) Indigo else Muted
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .semantics {
+                this.selected = selected
+                role = Role.Tab
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = false, radius = 28.dp),
+                onClick = onClick
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 44.dp, height = 26.dp)
+                .clip(CircleShape)
+                .background(if (selected) indicatorColor else androidx.compose.ui.graphics.Color.Transparent),
+            contentAlignment = Alignment.Center
+        ) {
+            CompositionLocalProvider(LocalContentColor provides contentColor) {
+                NavTabIcon(
+                    slot = slot,
+                    fallbackIcon = fallbackIcon,
+                    contentDescription = label,
+                    selected = selected
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
 }
 
 /** 底部导航图标：主题包给了自定义图标贴图就画彩色原图，没给就回退到默认线性 Icon。 */
@@ -741,10 +900,10 @@ private fun NavTabIcon(
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = Modifier
-                .size(28.dp)
+                .size(24.dp)
                 .alpha(if (selected) 1f else 0.90f)
         )
     } else {
-        Icon(fallbackIcon, contentDescription = contentDescription)
+        Icon(fallbackIcon, contentDescription = contentDescription, modifier = Modifier.size(21.dp))
     }
 }

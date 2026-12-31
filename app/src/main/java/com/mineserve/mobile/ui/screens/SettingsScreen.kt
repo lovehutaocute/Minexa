@@ -241,7 +241,8 @@ private fun SettingsHeader() {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = McSpacing.Page, vertical = 10.dp),
+            .padding(horizontal = McSpacing.Page)
+            .padding(top = 2.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {

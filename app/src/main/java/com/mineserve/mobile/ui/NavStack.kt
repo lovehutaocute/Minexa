@@ -46,7 +46,13 @@ enum class SubPage {
     /** 内嵌 Web 管理面板配置页（默认关闭，PIN 登录，仅四项受限能力）。 */
     WebAdmin,
     /** Web 管理面板独立 FRP 配置编辑页（与网络页 FrpProfileEditor 列表隔离）。加在末尾保持返回栈兼容。 */
-    WebAdminFrpEditor
+    WebAdminFrpEditor,
+    /** 文件管理：从底部导航移出后，由「服务器」页与「更多」页作为二级页进入。加在末尾保持返回栈兼容。 */
+    Files,
+    /** 已安装核心列表：从「下载」页迁出后，由「服务器」页作为独立二级页进入。加在末尾保持返回栈兼容。 */
+    InstalledCores,
+    /** 原生服务器世界地图浏览器（由「世界管理」作为唯一主入口进入）。加在末尾保持返回栈兼容。 */
+    WorldMap
 }
 
 /**

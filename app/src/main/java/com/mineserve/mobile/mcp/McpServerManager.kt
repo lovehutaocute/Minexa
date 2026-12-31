@@ -457,6 +457,24 @@ class McpServerManager(
             put("localPortMirror", config.localPort)
             put("standbyActive", state.standbyActive)
             state.standbyPort?.let { put("standbyPort", it) }
+            val activeJvmOpts = com.mineserve.mobile.runtime.activeMobileJvmOptimizations(
+                javaVersion = config.selectedJavaVersion,
+                enabled = config.mobileJvmOptimizationsEnabled
+            )
+            put("mobileJvmOptimizations", buildJsonObject {
+                put("enabled", config.mobileJvmOptimizationsEnabled)
+                put("active", buildJsonArray { activeJvmOpts.forEach { add(JsonPrimitive(it.logTag)) } })
+            })
+            val thermal = runCatching { app.thermalMonitor.sampleNow() }.getOrNull()
+            if (thermal != null) {
+                put("thermal", buildJsonObject {
+                    put("level", thermal.level.name)
+                    put("severity", thermal.level.severity)
+                    put("throttling", thermal.isThrottling)
+                    thermal.batteryTempC?.let { put("batteryTempC", it) }
+                    thermal.headroom?.let { put("headroom", it) }
+                })
+            }
             active?.let {
                 put("activeServer", buildJsonObject {
                     put("name", it.name)
@@ -835,8 +853,36 @@ class McpServerManager(
         val (_, file) = sandboxedTarget(args, "path")
         if (!file.isFile) return McpToolResult("File not found: $path", isError = true)
         val maxBytes = (McpProtocol.intArg(args, "max_bytes") ?: 131_072).coerceIn(1, 524_288)
+        val tailLinesArg = McpProtocol.intArg(args, "tail_lines")?.coerceIn(1, 2_000)
+
+        if (com.mineserve.mobile.server.SafeTextFile.isGzipTextFile(file)) {
+            return try {
+                val tail = com.mineserve.mobile.server.SafeTextFile.readGzipTailRaw(file, maxBytes)
+                val body = if (tailLinesArg != null) {
+                    tail.text.lines().takeLast(tailLinesArg).joinToString("\n")
+                } else {
+                    tail.text
+                }
+                val header = "[compressed=gzip, rawBytes=${file.length()}, scannedBytes=${tail.totalScannedBytes}, truncated=${tail.truncated}]\n"
+                McpToolResult(header + body)
+            } catch (e: Exception) {
+                McpToolResult("Cannot read gzip file: ${e.message ?: e.javaClass.simpleName}", isError = true)
+            }
+        }
+
         if (McpFileUtils.looksBinary(file)) {
             return McpToolResult("Binary file (${file.length()} bytes); text reading is not available.", isError = true)
+        }
+        if (tailLinesArg != null) {
+            val lines = McpFileUtils.tailLines(file, tailLinesArg)
+            val joined = lines.joinToString("\n")
+            val clipped = if (joined.toByteArray(Charsets.UTF_8).size > maxBytes) {
+                clipUtf8ToMaxBytes(joined, maxBytes) + "\n[truncated to max_bytes=$maxBytes]"
+            } else {
+                joined
+            }
+            val header = "[tail ${lines.size} lines (${file.length()} bytes)]\n"
+            return McpToolResult(header + clipped)
         }
         val startLineArg = McpProtocol.intArg(args, "start_line")
         val endLineArg = McpProtocol.intArg(args, "end_line")
@@ -849,8 +895,8 @@ class McpServerManager(
         val truncated = bytes.size > maxBytes
         val text = String(bytes, 0, if (truncated) maxBytes else bytes.size, Charsets.UTF_8)
         val note = when {
-            truncated -> "\n[truncated at $maxBytes of ${file.length()} bytes; pass start_line/end_line to read specific sections]"
-            text.length > 10_000 -> "\n[file size=${file.length()} bytes; pass start_line/end_line if you need a specific section later]"
+            truncated -> "\n[truncated at $maxBytes of ${file.length()} bytes; pass start_line/end_line or tail_lines to read specific sections]"
+            text.length > 10_000 -> "\n[file size=${file.length()} bytes; pass start_line/end_line or tail_lines if you need a specific section later]"
             else -> ""
         }
         return McpToolResult(text + note)

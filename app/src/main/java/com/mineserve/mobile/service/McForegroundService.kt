@@ -91,6 +91,12 @@ class McForegroundService : Service() {
     }
 
     private val watchdogStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val thermalTransitionHandler: (
+        com.mineserve.mobile.runtime.ThermalTransition,
+        com.mineserve.mobile.runtime.ThermalSnapshot
+    ) -> Unit = { transition, snap ->
+        handleThermalTransition(transition, snap)
+    }
     private val chatRegex = Regex("<([A-Za-z0-9_]{1,16})>\\s*(.+)$")
     private val joinRegex = Regex(":\\s*([A-Za-z0-9_]{1,16})(?:\\[[^\\]]*\\])?\\s+(?:has\\s+)?joined the game")
     private val leaveRegex = Regex(":\\s*([A-Za-z0-9_]{1,16})(?:\\[[^\\]]*\\])?\\s+(?:has\\s+)?left the game")
@@ -170,6 +176,46 @@ class McForegroundService : Service() {
         // 解析 list/tps 命令回复并写入 serverState：
         // 该解析原先只在 UI 层（McViewModel）进行，App 退后台后桌面组件数据会停更。
         startConsoleParsing()
+        McApplication.get(this).thermalMonitor.addTransitionListener(thermalTransitionHandler)
+    }
+
+    private fun handleThermalTransition(
+        transition: com.mineserve.mobile.runtime.ThermalTransition,
+        snap: com.mineserve.mobile.runtime.ThermalSnapshot
+    ) {
+        val tempStr = snap.batteryTempC?.let { String.format(java.util.Locale.US, " (%.1f°C)", it) }.orEmpty()
+        when (transition) {
+            is com.mineserve.mobile.runtime.ThermalTransition.ThrottlingEntered -> {
+                val lvl = thermalLevelCn(transition.level)
+                val msg = "设备进入温控降频：$lvl$tempStr，CPU 性能受限可能导致 TPS 下降，建议加强散热或降低视距"
+                termux.emitLog("[thermal] 警告：$msg")
+                cachedDirName?.let { dir ->
+                    EventLogStore.add(this, dir, WidgetEventType.SYSTEM, "温控告警", "$lvl$tempStr")
+                }
+                AutomationEventCoordinator.onThermalThrottle(this, transition.level)
+            }
+            is com.mineserve.mobile.runtime.ThermalTransition.ThrottlingEscalated -> {
+                val lvl = thermalLevelCn(transition.current)
+                val msg = "设备温控降频升级：$lvl$tempStr，请注意机身散热"
+                termux.emitLog("[thermal] 严重警告：$msg")
+                cachedDirName?.let { dir ->
+                    EventLogStore.add(this, dir, WidgetEventType.SYSTEM, "温控升级", "$lvl$tempStr")
+                }
+                AutomationEventCoordinator.onThermalThrottle(this, transition.current)
+            }
+            is com.mineserve.mobile.runtime.ThermalTransition.Recovered -> {
+                termux.emitLog("[thermal] 设备温度已回落，退出温控降频状态$tempStr")
+            }
+            com.mineserve.mobile.runtime.ThermalTransition.None -> Unit
+        }
+    }
+
+    private fun thermalLevelCn(level: com.mineserve.mobile.runtime.ThermalLevel): String = when (level) {
+        com.mineserve.mobile.runtime.ThermalLevel.Normal -> "正常"
+        com.mineserve.mobile.runtime.ThermalLevel.Light -> "轻度发热"
+        com.mineserve.mobile.runtime.ThermalLevel.Moderate -> "中度降频"
+        com.mineserve.mobile.runtime.ThermalLevel.Severe -> "严重降频"
+        com.mineserve.mobile.runtime.ThermalLevel.Critical -> "临界过热"
     }
 
     private fun startConsoleParsing() {
@@ -656,6 +702,9 @@ class McForegroundService : Service() {
                             com.mineserve.mobile.data.WidgetUpdater.refresh(this@McForegroundService)
                         }
                         val st = app.repository.serverState.value
+                        if (alive) {
+                            runCatching { app.thermalMonitor.sampleNow() }
+                        }
                         AutomationEventCoordinator.onWatchdogSample(
                             context = this@McForegroundService,
                             isRunning = alive,
@@ -1040,6 +1089,7 @@ class McForegroundService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        runCatching { McApplication.get(this).thermalMonitor.removeTransitionListener(thermalTransitionHandler) }
         StandbyPingManager.stopAll()
         // 非用户主动停止 → 补一次「5 秒后拉起」的闹钟。心跳最长 10 分钟才来一次，
         // 这里补短的能让服务立刻回来；重启过于频繁时 KeepAliveWatchdog 会自行退避。

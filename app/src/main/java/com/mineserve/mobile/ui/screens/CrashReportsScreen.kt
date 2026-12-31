@@ -597,11 +597,16 @@ fun CrashReportDialog(
                                 scope.launch {
                                     try {
                                         val (fullPayload, previewText) = withContext(Dispatchers.IO) {
+                                            val thermalText = runCatching {
+                                                val monitor = com.mineserve.mobile.McApplication.get(context).thermalMonitor
+                                                monitor.formatCompactSummary(monitor.sampleNow())
+                                            }.getOrNull()
                                             CrashShareFormatter.buildSharePayload(
                                                 content = content,
                                                 insight = insight,
                                                 logView = logView,
-                                                fallbackExitCode = exitCode
+                                                fallbackExitCode = exitCode,
+                                                thermalSummary = thermalText
                                             ) to CrashShareFormatter.buildSharePreview(
                                                 content = content,
                                                 insight = insight,

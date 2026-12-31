@@ -43,13 +43,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -88,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mineserve.mobile.R
+import com.mineserve.mobile.data.DownloadPrefs
 import com.mineserve.mobile.data.InstalledCore
 import com.mineserve.mobile.data.JavaVersion
 import com.mineserve.mobile.data.ServerCore
@@ -169,7 +169,12 @@ private fun warnTint(): Color = if (LocalSkin.current.isDark) Color(0xFF3D2424) 
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
+fun DownloadScreen(
+    vm: McViewModel,
+    onShowDownloadHelp: () -> Unit = {},
+    onOpenInstalledCores: () -> Unit = {},
+    onSwitchToGuided: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val config by vm.config.collectAsState()
     val serverState by vm.serverState.collectAsState()
@@ -196,8 +201,7 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
     var pendingImport by remember { mutableStateOf<DownloadImport?>(null) }
     var importName by remember { mutableStateOf("") }
     var importObservedRunning by remember { mutableStateOf(false) }
-    // 待删除的已安装核心（二次确认；删除会连同该目录下的世界、插件与配置一起移除）
-    var pendingDeleteCore by remember { mutableStateOf<InstalledCore?>(null) }
+    var migratedTipDismissed by remember { mutableStateOf(DownloadPrefs.isCoresMigratedTipDismissed()) }
 
     val folderImportLauncher = rememberSafeLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { pendingImport = DownloadImport("folder", it); showImportDialog = true }
@@ -255,7 +259,10 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
                 .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
         ) {
-            DownloadHeader(onShowDownloadHelp = onShowDownloadHelp)
+            DownloadHeader(
+                onShowDownloadHelp = onShowDownloadHelp,
+                onSwitchToGuided = onSwitchToGuided
+            )
 
             TargetStrip(
                 core = config.selectedCore,
@@ -263,6 +270,18 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
                 bedrock = config.selectedCore.isBedrock,
                 detecting = isLoadingVersions
             )
+
+            // 可关闭的迁移提示卡：关闭状态写入 DownloadPrefs 持久化，不再打扰
+            if (!migratedTipDismissed) {
+                CoresMigratedTipCard(
+                    installedCount = installed.size,
+                    onOpen = onOpenInstalledCores,
+                    onDismiss = {
+                        DownloadPrefs.setCoresMigratedTipDismissed(true)
+                        migratedTipDismissed = true
+                    }
+                )
+            }
 
             // ① 核心类型
             SpecStep(
@@ -296,19 +315,6 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
                 )
             }
 
-            InstalledSection(
-                installed = installed,
-                activeName = config.activeCoreName,
-                running = serverState.isRunning,
-                hints = versionHints,
-                onActivate = { core ->
-                    vm.setActiveCore(core.name)
-                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.s376, core.name)) }
-                },
-                onVerify = { vm.verifyOrRepairCore(it.dirName) },
-                onDelete = { pendingDeleteCore = it }
-            )
-
             Spacer(Modifier.height(18.dp))
         }
     }
@@ -334,31 +340,6 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
                 }
             },
             onDismiss = { showVersionSheet = false }
-        )
-    }
-
-    // 删除核心二次确认：VM 内是整目录 deleteRecursively，会连同世界存档、插件与配置一起永久删除
-    pendingDeleteCore?.let { core ->
-        AppDialog(
-            onDismissRequest = { pendingDeleteCore = null },
-            title = { Text(stringResource(R.string.dl_core_delete_title), fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    stringResource(R.string.dl_core_delete_content, core.name),
-                    color = Muted, fontSize = 12.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingDeleteCore = null
-                    vm.deleteCore(core.name)
-                }) { Text(stringResource(R.string.s339), color = warnInk(), fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteCore = null }) {
-                    Text(stringResource(R.string.s402), color = Muted)
-                }
-            }
         )
     }
 
@@ -423,23 +404,56 @@ fun DownloadScreen(vm: McViewModel, onShowDownloadHelp: () -> Unit = {}) {
 
 /** 页头：标题文字已下线，只剩右侧「帮助」按钮（无底色、无分隔线）。 */
 @Composable
-private fun DownloadHeader(onShowDownloadHelp: () -> Unit) {
+private fun DownloadHeader(
+    onShowDownloadHelp: () -> Unit,
+    onSwitchToGuided: (() -> Unit)? = null
+) {
     PageTopBar(
         trailing = {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(IndigoSoft)
-                    .clickable { onShowDownloadHelp() },
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.HelpOutline,
-                    contentDescription = stringResource(R.string.eyebrow_help),
-                    tint = Indigo,
-                    modifier = Modifier.size(18.dp)
-                )
+                if (onSwitchToGuided != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(IndigoSoft)
+                            .border(0.8.dp, Indigo.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable { onSwitchToGuided() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = Indigo,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "引导式建服",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Indigo
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(IndigoSoft)
+                        .clickable { onShowDownloadHelp() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.HelpOutline,
+                        contentDescription = stringResource(R.string.eyebrow_help),
+                        tint = Indigo,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     )
@@ -1279,237 +1293,92 @@ private fun ImportProgressBlock(vm: McViewModel) {
 }
 
 @Composable
-private fun InstalledSection(
-    installed: List<InstalledCore>,
-    activeName: String?,
-    running: Boolean,
-    hints: Map<String, String?>,
-    onActivate: (InstalledCore) -> Unit,
-    onVerify: (InstalledCore) -> Unit,
-    onDelete: (InstalledCore) -> Unit
+private fun CoresMigratedTipCard(
+    installedCount: Int,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    // 折叠态由区块自己持有：装了很多核心时，这一坨会占掉整屏，
-    // 把上面的「下载」按钮顶到看不见的地方。默认展开（首次进入要能看到自己有什么）。
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = McSpacing.Page)
-            .padding(top = 16.dp)
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(IndigoSoft.copy(alpha = 0.72f))
+            .border(1.dp, Indigo.copy(alpha = 0.25f), RoundedCornerShape(13.dp))
+            .clickable(onClick = onOpen)
+            .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 整行可点：文字 + 数量 + 箭头。箭头朝上=已展开（点它会收起），朝下=已收起。
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.Layers,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.dl_cores_migrated_title),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = stringResource(R.string.dl_cores_migrated_desc, installedCount),
+                color = Muted,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(4.dp))
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, Indigo.copy(alpha = 0.24f), CircleShape)
+                .clickable(onClick = onOpen)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                stringResource(R.string.s451),
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                "${installed.size}",
-                color = Muted,
+                text = stringResource(R.string.dl_cores_migrated_go),
+                color = Indigo,
                 fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.width(2.dp))
             Icon(
-                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = stringResource(
-                    if (expanded) R.string.diag_crash_collapse else R.string.s623
-                ),
-                tint = Muted,
-                modifier = Modifier.size(18.dp)
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = Indigo,
+                modifier = Modifier.size(12.dp)
             )
         }
-        Spacer(Modifier.height(6.dp))
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
         ) {
-            Column {
-                if (installed.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(FieldGray.copy(alpha = 0.6f))
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(stringResource(R.string.s452), color = Muted, fontSize = 10.sp)
-                    }
-                } else {
-                    installed.forEach { core ->
-                        InstalledRow(
-                            core = core,
-                            active = core.name == activeName,
-                            running = running,
-                            hint = if (core.core == ServerCore.PowerNukkitX) hints[core.version] else null,
-                            onActivate = { onActivate(core) },
-                            onVerify = { onVerify(core) },
-                            onDelete = { onDelete(core) }
-                        )
-                        Spacer(Modifier.height(6.dp))
-                    }
-                }
-
-                if (running) {
-                    Text(
-                        stringResource(R.string.dl_core_delete_running),
-                        color = warnInk(),
-                        fontSize = 9.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InstalledRow(
-    core: InstalledCore,
-    active: Boolean,
-    running: Boolean,
-    hint: String?,
-    onActivate: () -> Unit,
-    onVerify: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val accent = CoreGroup.of(core.core).accent
-    // 副标题在组合体里先算好：stringResource 是 @Composable，不能塞进 buildString 的 lambda
-    val supportedGame = if (core.core == ServerCore.PowerNukkitX) {
-        stringResource(R.string.dl_supported_game, hint ?: stringResource(R.string.dl_official_unknown))
-    } else {
-        ""
-    }
-    val meta = core.core.displayName + " " + core.version + supportedGame +
-        stringResource(R.string.dl_folder, core.dirName)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, if (active) accent.copy(alpha = 0.4f) else Line, RoundedCornerShape(16.dp))
-            .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 2.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = if (isSystemInDarkTheme()) 0.28f else 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    core.core.displayName.take(1).uppercase(),
-                    color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        core.name,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (active) {
-                        Spacer(Modifier.width(5.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(okTint())
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                stringResource(R.string.s453),
-                                color = okInk(),
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                Text(
-                    meta,
-                    color = Muted,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RowAction(
-                icon = if (active) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                label = stringResource(R.string.s455),
-                tint = if (active) okInk() else Indigo,
-                enabled = !active,
-                onClick = onActivate
-            )
-            // BDS 不提供「校验修复」：它的核心不是单个 JAR，而是官方 zip 解开后的
-            // 主程序 + 一批 x86_64 动态库 + 默认配置。用「校验 jar 的 manifest」这套
-            // 判据必然误判，重下也只会把用户改过的 server.properties 覆盖掉。
-            // 这里直接不显示该入口（VM 侧 verifyOrRepairCore 也会拒绝）。
-            if (core.core != ServerCore.Bds) {
-                RowAction(
-                    icon = Icons.Outlined.Build,
-                    label = stringResource(R.string.dl_core_verify),
-                    tint = Indigo,
-                    enabled = true,
-                    onClick = onVerify
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            RowAction(
-                icon = Icons.Outlined.DeleteOutline,
-                label = stringResource(R.string.s339),
-                tint = warnInk(),
-                enabled = !running,
-                onClick = onDelete
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = stringResource(R.string.dl_cores_migrated_dismiss),
+                tint = Muted,
+                modifier = Modifier.size(15.dp)
             )
         }
-    }
-}
-
-/** 行内动作：图标 + 文字，36dp 高（保证手指能点中），浅底无描边。 */
-@Composable
-private fun RowAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val ink = if (enabled) tint else tint.copy(alpha = 0.35f)
-    Row(
-        modifier = Modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) tint.copy(alpha = 0.08f) else Color.Transparent)
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(label, color = ink, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

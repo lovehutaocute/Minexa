@@ -154,7 +154,8 @@ object CrashShareFormatter {
         content: String,
         insight: CrashInsight?,
         logView: CrashLogView?,
-        fallbackExitCode: Int? = null
+        fallbackExitCode: Int? = null,
+        thermalSummary: String? = null
     ): String {
         val sections = extractReportSections(content)
         val env = insight?.env
@@ -186,7 +187,8 @@ object CrashShareFormatter {
                 userStop = insight?.trigger?.userStop == true,
                 timeText = sections.timeText,
                 sessionId = insight?.session?.id?.takeIf { it.isNotBlank() } ?: sections.sessionId,
-                envSummary = sections.envSummary?.takeUnless { fullLogJoined.isNotEmpty() && fullLogJoined.contains(it) }
+                envSummary = sections.envSummary?.takeUnless { fullLogJoined.isNotEmpty() && fullLogJoined.contains(it) },
+                thermalSummary = thermalSummary
             )
             appendLine()
 
@@ -276,7 +278,8 @@ object CrashShareFormatter {
         userStop: Boolean,
         timeText: String?,
         sessionId: String?,
-        envSummary: String?
+        envSummary: String?,
+        thermalSummary: String? = null
     ) {
         appendLine("--- 环境信息 ---")
         if (env != null) {
@@ -314,6 +317,9 @@ object CrashShareFormatter {
         timeText?.let { appendLine("时间: $it") }
         if (!sessionId.isNullOrBlank()) {
             appendLine("会话: $sessionId")
+        }
+        if (!thermalSummary.isNullOrBlank()) {
+            appendLine("温控: $thermalSummary")
         }
         envSummary?.let { appendLine("启动参数: $it") }
     }

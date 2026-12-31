@@ -1,5 +1,10 @@
 package com.mineserve.mobile.ui.screens
 
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +49,7 @@ fun WidgetSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var actionsEnabled by remember { mutableStateOf(WidgetPreferences.areActionsEnabled(context)) }
     var refreshed by remember { mutableStateOf(false) }
+    var tileHint by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         BackBar(stringResource(R.string.widget_settings_title), onBack)
@@ -71,6 +77,49 @@ fun WidgetSettingsScreen(onBack: () -> Unit) {
                 Text(stringResource(R.string.widget_settings_add_steps), fontSize = 12.sp, color = Muted)
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.widget_settings_scope_hint), fontSize = 11.sp, color = Muted)
+            }
+
+            McCard(title = stringResource(R.string.qs_tile_settings_title)) {
+                Text(stringResource(R.string.qs_tile_settings_desc), fontSize = 12.sp, color = Muted)
+                Spacer(Modifier.height(10.dp))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Button(
+                        onClick = {
+                            val sbm = context.getSystemService(StatusBarManager::class.java)
+                            if (sbm == null) {
+                                tileHint = context.getString(R.string.qs_tile_add_manual_steps)
+                            } else {
+                                sbm.requestAddTileService(
+                                    ComponentName(context, com.mineserve.mobile.widget.ServerTileService::class.java),
+                                    context.getString(R.string.qs_tile_default_label),
+                                    Icon.createWithResource(context, R.drawable.ic_qs_server_tile),
+                                    context.mainExecutor
+                                ) { resultCode ->
+                                    val msgRes = when (resultCode) {
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> R.string.qs_tile_add_result_added
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> R.string.qs_tile_add_result_already
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> R.string.qs_tile_add_result_declined
+                                        else -> R.string.qs_tile_add_manual_steps
+                                    }
+                                    val msg = context.getString(msgRes)
+                                    tileHint = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control),
+                        colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),
+                        shape = McShape.Control
+                    ) {
+                        Text(stringResource(R.string.qs_tile_add_btn))
+                    }
+                    tileHint?.let { hint ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(hint, fontSize = 11.sp, color = Muted)
+                    }
+                } else {
+                    Text(stringResource(R.string.qs_tile_add_manual_steps), fontSize = 11.sp, color = Muted)
+                }
             }
 
             McCard(title = stringResource(R.string.widget_settings_behavior_title)) {

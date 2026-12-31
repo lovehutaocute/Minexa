@@ -32,7 +32,8 @@ internal class JvmProcessLauncher(
         launchArgs: String?,
         appendNogui: Boolean,
         jvmFlavor: JvmFlavor,
-        javaVendor: JavaVendor
+        javaVendor: JavaVendor,
+        mobileJvmOptimizationsEnabled: Boolean = true
     ): Process {
         if (isProotGuestRuntime(javaVendor, javaVersion)) {
             if (jvmFlavor == JvmFlavor.PatchedJdk) {
@@ -50,7 +51,8 @@ internal class JvmProcessLauncher(
                 onExit = onExit,
                 launchArgs = launchArgs,
                 logFile = logFile,
-                appendNogui = appendNogui
+                appendNogui = appendNogui,
+                mobileJvmOptimizationsEnabled = mobileJvmOptimizationsEnabled
             )
         }
 
@@ -103,12 +105,27 @@ internal class JvmProcessLauncher(
         } else {
             File(javaPath).parentFile?.parentFile
         } ?: throw RuntimeException("无法解析 ${javaVendor.logName} JRE 根目录: $javaPath")
+        val activeMobileOpts = activeMobileJvmOptimizations(
+            javaVersion = javaVersion,
+            enabled = mobileJvmOptimizationsEnabled,
+            userLaunchArgs = launchArgs
+        )
+        logMobileOptimizations(mobileJvmOptimizationsEnabled, activeMobileOpts)
         val rawTokens = buildList {
             if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
             if (trustStoreArgs.isNotBlank()) {
                 addAll(JvmArgfileExpander.splitCommandTokens(trustStoreArgs))
             }
-            addAll(JvmArgfileExpander.splitCommandTokens(launchCommandBuilder.baseJvmProperties(maxHeapMb)))
+            addAll(
+                JvmArgfileExpander.splitCommandTokens(
+                    launchCommandBuilder.baseJvmProperties(
+                        maxHeapMb = maxHeapMb,
+                        javaVersion = javaVersion,
+                        mobileOptimizationsEnabled = mobileJvmOptimizationsEnabled,
+                        userLaunchArgs = launchArgs
+                    )
+                )
+            )
             add("-Xmx${maxHeapMb}m")
             val tail = launchArgs ?: "-jar $jarPath"
             addAll(JvmArgfileExpander.splitCommandTokens(tail))
@@ -162,6 +179,18 @@ internal class JvmProcessLauncher(
         return resolved
     }
 
+    private fun logMobileOptimizations(
+        enabled: Boolean,
+        active: List<MobileJvmOptimization>
+    ) {
+        val summary = when {
+            !enabled -> "已关闭"
+            active.isEmpty() -> "已开启（当前环境无额外注入项）"
+            else -> active.joinToString(", ") { it.logTag }
+        }
+        logger.emitLog("[startMc] 移动端 JVM 优化: $summary")
+    }
+
     private fun startMcInProot(
         javaVersion: JavaVersion,
         javaVendor: JavaVendor,
@@ -171,7 +200,8 @@ internal class JvmProcessLauncher(
         onExit: (Int) -> Unit,
         launchArgs: String?,
         logFile: File,
-        appendNogui: Boolean
+        appendNogui: Boolean,
+        mobileJvmOptimizationsEnabled: Boolean = true
     ): Process {
         val profile = if (javaVendor == JavaVendor.Proot) {
             prootManager.awaitProotProfile(javaVersion)
@@ -212,13 +242,24 @@ internal class JvmProcessLauncher(
             )
             throw RuntimeException("未找到可启动入口（无入口 JAR，也无 unix_args.txt）")
         }
+        val activeMobileOpts = activeMobileJvmOptimizations(
+            javaVersion = javaVersion,
+            enabled = mobileJvmOptimizationsEnabled,
+            userLaunchArgs = launchArgs
+        )
+        logMobileOptimizations(mobileJvmOptimizationsEnabled, activeMobileOpts)
         val javaBin = profile.guestJavaBinaryCandidates.first()
         val command = "export JAVA_HOME=${profile.javaHomeInGuest}; " +
             "export PATH=\"${profile.javaHomeInGuest}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"; " +
             "export TMPDIR=/tmp; export HOME=/root; export FONTCONFIG_PATH=/etc/fonts; " +
             "cd '$guestDir' && $forgeLibraryRepair$forgeServerClasspath exec $javaBin " +
             "-Djava.io.tmpdir=/tmp " +
-            launchCommandBuilder.baseJvmProperties(maxHeapMb) +
+            launchCommandBuilder.baseJvmProperties(
+                maxHeapMb = maxHeapMb,
+                javaVersion = javaVersion,
+                mobileOptimizationsEnabled = mobileJvmOptimizationsEnabled,
+                userLaunchArgs = launchArgs
+            ) +
             "-Xmx${maxHeapMb}m $javaArguments" + if (appendNogui) " nogui" else ""
         val rootfs = prootManager.containerRootfs(profile)
         val prootTmp = profile.prootTmpDir(paths.installer.rootDir).apply {

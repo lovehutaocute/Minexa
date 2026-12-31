@@ -84,6 +84,11 @@ import com.mineserve.mobile.ui.vm.EasyTierEngineDelegate
 import com.mineserve.mobile.ui.vm.ExternalBackupsDelegate
 import com.mineserve.mobile.ui.vm.FileBrowserDelegate
 import com.mineserve.mobile.ui.vm.FrpcEngineDelegate
+import com.mineserve.mobile.ui.vm.EnvReadinessInfo
+import com.mineserve.mobile.ui.vm.GuidedSetupDelegate
+import com.mineserve.mobile.ui.vm.GuidedSetupDraft
+import com.mineserve.mobile.ui.vm.RamRecommendation
+import com.mineserve.mobile.ui.vm.SetupExecutionState
 import com.mineserve.mobile.ui.vm.InstalledCoresDelegate
 import com.mineserve.mobile.ui.vm.LanAddressDelegate
 import com.mineserve.mobile.ui.vm.KeepAliveDelegate
@@ -111,6 +116,13 @@ import com.mineserve.mobile.ui.vm.TextEditorDelegate
 import com.mineserve.mobile.ui.vm.TrustStoreRepairDelegate
 import com.mineserve.mobile.ui.vm.TunnelControlsDelegate
 import com.mineserve.mobile.ui.vm.WorldDelegateGraph
+import com.mineserve.mobile.ui.vm.WorldMapDelegate
+import com.mineserve.mobile.ui.vm.WorldMapUiState
+import com.mineserve.mobile.server.worldmap.MapLayerMode
+import com.mineserve.mobile.server.worldmap.MapWaypoint
+import com.mineserve.mobile.server.worldmap.PlayerMarker
+import com.mineserve.mobile.server.worldmap.WaypointKind
+import com.mineserve.mobile.server.worldmap.WorldDimension
 import com.mineserve.mobile.ui.vm.formatDiagnosticBytes
 import com.mineserve.mobile.ui.vm.modrinthLoader
 import com.mineserve.mobile.ui.vm.previewLayers as parsePreviewLayers
@@ -707,7 +719,8 @@ class McViewModel(
             termuxRuntime = repo.termuxRuntime,
             config = config,
             updateServerState = repo::updateServerState,
-            isActiveCorePaper = ::isActiveCorePaper
+            isActiveCorePaper = ::isActiveCorePaper,
+            sampleThermal = { McApplication.get(app).thermalMonitor.sampleNow() }
         )
     }
 
@@ -1062,10 +1075,128 @@ class McViewModel(
     fun setLocalPort(port: Int) = updateConfig { it.copy(localPort = port) }
     fun setDomain(d: String) = updateConfig { it.copy(customDomain = d) }
     fun setMaxHeap(mb: Int) = updateConfig { it.copy(maxHeapMb = mb) }
+    fun setMobileJvmOptimizationsEnabled(v: Boolean) = updateConfig { it.copy(mobileJvmOptimizationsEnabled = v) }
     fun setAutoRestart(v: Boolean) = updateConfig { it.copy(autoRestartOnCrash = v) }
 
     /** 跳过「启动中」阶段进度展示（见 [McConfig.skipStartupProgress]）。 */
     fun setSkipStartupProgress(v: Boolean) = updateConfig { it.copy(skipStartupProgress = v) }
+
+    /** 切换底栏「建服」Tab 在引导式开服向导与旧版下载页之间的偏好。 */
+    fun setPreferLegacyDownloadPage(legacy: Boolean) = updateConfig { it.copy(preferLegacyDownloadPage = legacy) }
+
+    // ── 引导式开服向导 ───────────────────────────────────────────
+
+    private val guidedSetupDelegate by lazy {
+        GuidedSetupDelegate(
+            app = app,
+            scope = viewModelScope,
+            config = config,
+            controller = controller,
+            propertiesManager = propertiesManager,
+            pnxConfigManager = PowerNukkitXConfigManager(repo.termuxRuntime),
+            installedJava = installedJava,
+            installedPhp = installedPhp,
+            bdsEnvStatus = bdsEnvStatus,
+            installJava = ::installJava,
+            installPhp = ::installPhp,
+            initializeBdsEnv = ::initializeBdsEnvironment,
+            updateConfig = ::updateConfig,
+            reportMessage = { _messageFlow.tryEmit(it) },
+            reportError = { _errorFlow.tryEmit(it) }
+        )
+    }
+
+    val guidedSetupExecution: StateFlow<SetupExecutionState> get() = guidedSetupDelegate.execution
+
+    fun computeDeviceRamRecommendation(): RamRecommendation =
+        guidedSetupDelegate.computeDeviceRamRecommendation()
+
+    fun checkGuidedEnvReadiness(core: ServerCore, version: String): EnvReadinessInfo =
+        guidedSetupDelegate.checkEnvReadiness(core, version)
+
+    fun executeGuidedSetup(draft: GuidedSetupDraft) =
+        guidedSetupDelegate.executeGuidedSetup(draft)
+
+    fun resetGuidedSetup() = guidedSetupDelegate.resetExecution()
+
+    fun cancelGuidedSetup() = guidedSetupDelegate.cancelExecution()
+
+    // ── 原生世界地图浏览器 ───────────────────────────────────────
+
+    private val worldMapDelegate by lazy {
+        WorldMapDelegate(
+            app = app,
+            scope = viewModelScope,
+            config = config,
+            serverState = serverState,
+            serverDirFor = { dir -> repo.termuxRuntime.serverDirFor(dir) },
+            activeDirName = ::activeDirName,
+            sendCommand = ::sendCommand,
+            updateConfig = ::updateConfig,
+            reportMessage = { _messageFlow.tryEmit(it) },
+            reportError = { _errorFlow.tryEmit(it) }
+        )
+    }
+
+    val worldMapState: StateFlow<WorldMapUiState> get() = worldMapDelegate.uiState
+
+    fun openWorldMap(worldName: String, forceRedraw: Boolean = false) =
+        worldMapDelegate.openWorld(worldName, forceRedraw)
+
+    fun switchWorldMapDimension(dimension: WorldDimension) =
+        worldMapDelegate.switchDimension(dimension)
+
+    fun switchWorldMapLayer(layer: MapLayerMode) =
+        worldMapDelegate.switchLayer(layer)
+
+    fun refreshWorldMap(forceRedraw: Boolean = false) =
+        worldMapDelegate.refreshMap(forceRedraw)
+
+    fun clearWorldMapCacheAndRedraw() =
+        worldMapDelegate.clearCacheAndRedraw()
+
+    fun cancelWorldMapRendering() =
+        worldMapDelegate.cancelRendering()
+
+    fun lookupWorldMapSafeY(blockX: Int, blockZ: Int): Int =
+        worldMapDelegate.lookupSafeTeleportY(blockX, blockZ)
+
+    fun saveWorldMapWaypoint(
+        name: String,
+        x: Int,
+        y: Int?,
+        z: Int,
+        kind: WaypointKind,
+        isHome: Boolean = false,
+        editId: String? = null
+    ) = worldMapDelegate.saveWaypoint(name, x, y, z, kind, isHome, editId)
+
+    fun deleteWorldMapWaypoint(waypointId: String) =
+        worldMapDelegate.deleteWaypoint(waypointId)
+
+    fun teleportPlayerOnWorldMap(playerName: String, x: Int, z: Int) =
+        worldMapDelegate.teleportPlayerTo(playerName, x, z)
+
+    fun broadcastWorldMapWaypointCard(wp: MapWaypoint, targetSelector: String = "@a") =
+        worldMapDelegate.broadcastWaypointCard(wp, targetSelector)
+
+    fun guidePlayerToWorldMapWaypoint(player: PlayerMarker, wp: MapWaypoint) =
+        worldMapDelegate.guidePlayerToWaypoint(player, wp)
+
+    fun giveWorldMapLodestoneCompass(playerName: String, wp: MapWaypoint) =
+        worldMapDelegate.giveLodestoneCompass(playerName, wp)
+
+    fun syncWorldMapLocatorBar(wp: MapWaypoint) =
+        worldMapDelegate.syncLocatorBarWaypoint(wp)
+
+    fun setWorldMapTime(ticks: Long) =
+        worldMapDelegate.setGameTime(ticks)
+
+    fun setWorldMapWeather(mode: String) =
+        worldMapDelegate.setWeather(mode)
+
+    fun sendWorldMapChat(message: String) =
+        worldMapDelegate.sendMapChat(message)
 
     // ── 定时开/停服与停止备份 ───────────────────────────────────
 
@@ -2009,7 +2140,15 @@ class McViewModel(
     private fun setPlayerOnline(name: String, joined: Boolean): Boolean =
         playerPresenceDelegate.setPlayerOnline(name, joined)
 
-    data class TextEditorFile(val path: String, val name: String, val content: String)
+    data class TextEditorFile(
+        val path: String,
+        val name: String,
+        val content: String,
+        val readOnly: Boolean = false,
+        val truncated: Boolean = false,
+        val isCompressed: Boolean = false,
+        val originalBytes: Long = 0L
+    )
     private val textEditorDelegate by lazy {
         TextEditorDelegate(
             app = app,

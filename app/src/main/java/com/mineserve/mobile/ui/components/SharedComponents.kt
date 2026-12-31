@@ -219,8 +219,8 @@ fun PageTopBar(
             .then(headerSkin)
             .then(headerBand)
             .then(if (statusBarPadding) Modifier.statusBarsPadding() else Modifier)
-            .heightIn(min = if (reserveBackSlot) ReserveBackSlotHeight + 8.dp else 0.dp)
-            .padding(horizontal = McSpacing.Page, vertical = 4.dp),
+            .heightIn(min = if (reserveBackSlot) ReserveBackSlotHeight + 2.dp else 0.dp)
+            .padding(horizontal = McSpacing.Page, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End
     ) {
@@ -277,7 +277,7 @@ private val BackChipSize = McIcon.Touch
 
 /** 距左边缘与状态栏下的偏移：与 BackBar 行内的 start=8dp / top=6dp 对齐。 */
 private val BackChipStart = 8.dp
-private val BackChipTop = 6.dp
+private val BackChipTop = 2.dp
 
 /** HeaderBlock 为悬浮键让出的垂直空间：按钮高度 + 一点余量，标题不会被压住。 */
 private val ReserveBackSlotHeight = 40.dp
@@ -404,7 +404,7 @@ fun HeroBlock(
     onPlayersClick: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
-    val topPadding = if (skin.assets.heroOverflow && skin.assets.heroOverflowRightRatio > 0f) 16.dp else 8.dp
+    val topPadding = if (skin.assets.heroOverflow && skin.assets.heroOverflowRightRatio > 0f) 12.dp else 4.dp
     // 外层不 clip：主题包把 hero 声明成 overflow 时，立绘要能探出卡片上、下、右边缘。
     // 卡片本体的圆角/裁切/描边由内层负责，让探出边缘的立绘压在卡片描边之上，还原设计稿层次。
     Box(
@@ -506,16 +506,22 @@ fun HeroBlock(
             }
         }
 
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(Modifier.padding(horizontal = 15.dp, vertical = 10.dp)) {
             // 启动中：isRunning 且尚未完成启动（runningSinceMs == 0）。
             // 用户开了「跳过启动中进度」就当作已经就绪，不再暴露中间态。
             val isStarting = state.isRunning && state.runningSinceMs == 0L && !skipStartupProgress
+            val showUpdated = !isRefreshing && lastRefreshAtMs > 0L
+            val updatedAlpha by animateFloatAsState(
+                targetValue = if (showUpdated) 1f else 0f,
+                animationSpec = tween(durationMillis = McMotion.DurationPress),
+                label = "hero-updated-alpha"
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(McIcon.TouchCompact)
+                    .height(30.dp)
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
@@ -543,36 +549,59 @@ fun HeroBlock(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (onRefresh != null) {
-                    // 刷新中显示旋转进度圈，替代静态图标——
-                    // 采集本身很快，若没有这层反馈，用户无法区分「没反应」和「刷了但值没变」。
-                    if (isRefreshing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // 更新时间并入首行，省去底部独立 14dp 占位行
+                    if (lastRefreshAtMs > 0L) {
                         Box(
-                            modifier = Modifier.size(McIcon.TouchCompact),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f * updatedAlpha))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(McIcon.Action),
-                                strokeWidth = 2.dp,
-                                color = Color.White.copy(alpha = 0.9f)
+                            Text(
+                                text = stringResource(R.string.shx_updated, formatRefreshAgo(lastRefreshAtMs)),
+                                color = Color.White.copy(alpha = 0.80f * updatedAlpha),
+                                fontSize = 8.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    } else {
-                        IconButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.size(McIcon.TouchCompact)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.hero_refresh),
-                                tint = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(McIcon.Action)
-                            )
+                    }
+                    if (onRefresh != null) {
+                        // 刷新中显示旋转进度圈，替代静态图标——
+                        // 采集本身很快，若没有这层反馈，用户无法区分「没反应」和「刷了但值没变」。
+                        if (isRefreshing) {
+                            Box(
+                                modifier = Modifier.size(30.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White.copy(alpha = 0.9f)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = stringResource(R.string.hero_refresh),
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             val onlineValue = if (state.isRunning) "${state.onlinePlayers}/${state.maxPlayers}" else "--/--"
             Row(
                 modifier = Modifier
@@ -627,39 +656,22 @@ fun HeroBlock(
                         .padding(start = 10.dp)
                 )
             }
-            // CPU 与内存同为水平进度条，各占一行；CPU 是整机读数，未运行服务端时也照常显示。
-            Spacer(Modifier.height(10.dp))
-            CpuMeterBar(percent = cpuPercent)
+            // CPU 与内存改为左右并排紧凑双栏，不删减任何读数，显著压缩 Hero 垂直高度
             Spacer(Modifier.height(8.dp))
-            MemoryBar(
-                usedMb = if (state.isRunning) state.usedMemoryMb else 0L,
-                maxMb = maxHeapMb?.toLong() ?: 0L,
-                running = state.isRunning
-            )
-            // 手动刷新完成反馈：固定预留单行高度槽位，防止刷新态切换或动态时间文本变化时
-            // 引起 Hero 卡片整体尺寸跳变或影响下方卡片位置；过长时单行自适应缩字 + 省略。
-            Spacer(Modifier.height(4.dp))
-            val showUpdated = !isRefreshing && lastRefreshAtMs > 0L
-            val updatedAlpha by animateFloatAsState(
-                targetValue = if (showUpdated) 1f else 0f,
-                animationSpec = tween(durationMillis = McMotion.DurationPress),
-                label = "hero-updated-alpha"
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(14.dp),
-                contentAlignment = Alignment.CenterStart
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (lastRefreshAtMs > 0L) {
-                    AutoFitSingleLineText(
-                        text = stringResource(R.string.shx_updated, formatRefreshAgo(lastRefreshAtMs)),
-                        color = Color.White.copy(alpha = 0.62f * updatedAlpha),
-                        maxFontSize = 9.sp,
-                        minFontSize = 6.5.sp,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                CpuCompactMeter(
+                    percent = cpuPercent,
+                    modifier = Modifier.weight(0.82f)
+                )
+                MemoryCompactMeter(
+                    usedMb = if (state.isRunning) state.usedMemoryMb else 0L,
+                    maxMb = maxHeapMb?.toLong() ?: 0L,
+                    running = state.isRunning,
+                    modifier = Modifier.weight(1.18f)
+                )
             }
         }
     }
@@ -818,6 +830,103 @@ private fun AutoFitSingleLineText(
  * - 最右侧显示「已使用内存 / 设置的上限内存」，如 `2.4 GB / 4 GB`；
  * - 上限未知或为 0 时进度条按 0 处理，只显示数值文本，避免出现除零或满格误导。
  */
+@Composable
+private fun MemoryCompactMeter(
+    usedMb: Long,
+    maxMb: Long,
+    running: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(R.string.hero_memory)
+    val safeMax = maxMb.coerceAtLeast(0L)
+    val safeUsed = usedMb.coerceIn(0L, if (safeMax > 0L) safeMax else usedMb)
+    val ratio = if (safeMax > 0L) (safeUsed.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f) else 0f
+    val valueText = if (running) {
+        "${formatMemoryFull(safeUsed)} / ${formatMemoryFull(safeMax)}"
+    } else {
+        "-- / ${formatMemoryFull(safeMax)}"
+    }
+    HeroCompactMeterBar(label = label, ratio = ratio, valueText = valueText, modifier = modifier)
+}
+
+@Composable
+private fun CpuCompactMeter(
+    percent: Int?,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(R.string.hero_cpu)
+    val value = percent?.coerceIn(0, 100)
+    val ratio = (value ?: 0) / 100f
+    HeroCompactMeterBar(
+        label = label,
+        ratio = ratio,
+        valueText = value?.let { "$it%" } ?: "--",
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun HeroCompactMeterBar(
+    label: String,
+    ratio: Float,
+    valueText: String,
+    modifier: Modifier = Modifier
+) {
+    val hero = LocalSkin.current.ext
+    val animatedRatio by animateFloatAsState(
+        targetValue = ratio.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = McMotion.DurationMedium, easing = FastOutSlowInEasing),
+        label = "hero-compact-meter"
+    )
+    Column(
+        modifier = modifier.clearAndSetSemantics { contentDescription = "$label, $valueText" },
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                color = hero.heroOnDim,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                valueText,
+                color = hero.heroOnSoft,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(hero.heroTrack)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedRatio)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        Brush.linearGradient(listOf(hero.heroBarStart, hero.heroBarEnd))
+                    )
+            )
+        }
+    }
+}
+
 @Composable
 private fun MemoryBar(usedMb: Long, maxMb: Long, running: Boolean) {
     val label = stringResource(R.string.hero_memory)
@@ -1378,6 +1487,7 @@ fun AnimatedCardVisibility(
 fun McCard(
     title: String,
     modifier: Modifier = Modifier,
+    titleBadge: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     compact: Boolean = false,
     collapsible: Boolean = false,
@@ -1465,12 +1575,22 @@ fun McCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    title,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = skin.ext.inkTitle
-                )
+                Row(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = skin.ext.inkTitle,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    titleBadge?.invoke()
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     trailing?.invoke()
                     if (collapsible) {

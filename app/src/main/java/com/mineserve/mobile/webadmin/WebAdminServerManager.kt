@@ -572,6 +572,15 @@ class WebAdminServerManager(
             state.cpuPercent?.let { put("cpuPercent", it) }
             put("uptimeSeconds", uptimeSec)
             put("remoteAccess", isRemote)
+            val thermal = runCatching { app.thermalMonitor.sampleNow() }.getOrNull()
+            if (thermal != null) {
+                put("thermal", buildJsonObject {
+                    put("level", thermal.level.name)
+                    put("severity", thermal.level.severity)
+                    put("throttling", thermal.isThrottling)
+                    thermal.batteryTempC?.let { put("batteryTempC", it) }
+                })
+            }
 
             // 免 PIN 访客模式仅暴露基础运行指标（运行状态/在线人数/TPS/内存/运行时长），
             // 已安装核心列表、运行依赖清单与端口等环境指纹仅在 PIN 登录后返回。

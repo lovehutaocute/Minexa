@@ -6,7 +6,7 @@
     <string name="notif_title_running">MC 服務運行中</string>
     <string name="notif_text_running">點擊查看即時狀態</string>
     <string name="tab_dashboard">概覽</string>
-    <string name="tab_download">下載</string>
+    <string name="tab_download">建服</string>
     <string name="tab_server_management">伺服器</string>
     <string name="tab_players">玩家</string>
     <string name="tab_files">檔案</string>
@@ -3208,4 +3208,81 @@
     <string name="err_activity_not_found_file_picker">目前裝置缺少系統檔案選擇器，無法開啟或儲存檔案</string>
     <string name="err_activity_not_found_generic">目前裝置缺少對應的系統元件，無法完成此操作</string>
     <string name="easytier_vpn_unavailable">目前系統缺少 VPN 授權元件，無法啟動 EasyTier 虛擬網卡</string>
+
+    <!-- 行動端 JVM 最佳化 -->
+    <string name="dash_jvm_opt_title">行動端 JVM 最佳化</string>
+    <string name="dash_jvm_opt_disabled_note">已關閉。如需節省 Java 25 記憶體或相容舊版 Android 建議開啟</string>
+    <string name="dash_jvm_opt_active_both">已生效：Java 25 緊湊物件標頭（約省 10%-20% 記憶體）+ Android 13 及以下防閃退保護</string>
+    <string name="dash_jvm_opt_active_compact_headers">已生效：Java 25 緊湊物件標頭（約省 10%-20% 記憶體）</string>
+    <string name="dash_jvm_opt_active_zip_mmap">已生效：Android 13 及以下防 ZIP 記憶體映射閃退保護</string>
+    <string name="dash_jvm_opt_standby_note">已開啟：目前 Android 14+ 與所選 Java 版本無需額外注入，切換 Java 25 後自動啟用緊湊物件標頭</string>
+    <string name="diag_check_jvm_opt">行動端 JVM 最佳化</string>
+    <string name="diag_jvm_opt_off">已關閉（可在概覽頁啟動設定抽屜中開啟）</string>
+    <string name="diag_jvm_opt_on_none">已開啟，目前 Java 與系統版本無需額外注入</string>
+    <string name="diag_jvm_opt_on_active">已開啟，下次啟動自動注入：%1$s</string>
+
+    <!-- 裝置溫控降頻監控 & 自動化 -->
+    <string name="thermal_level_moderate">中度降頻</string>
+    <string name="thermal_level_severe">嚴重降頻</string>
+    <string name="thermal_level_critical">臨界過熱</string>
+    <string name="dash_thermal_banner_title">裝置處於%1$s狀態</string>
+    <string name="dash_thermal_banner_title_temp">裝置處於%1$s狀態 · %2$s°C</string>
+    <string name="dash_thermal_banner_subtitle">系統已限制 CPU 頻率，可能導致 TPS 下降，建議加強散熱或降低視距</string>
+    <string name="diag_check_thermal">裝置散熱與溫控</string>
+    <string name="diag_thermal_ok">散熱正常%1$s，未觸發 CPU 溫控降頻</string>
+    <string name="diag_thermal_light">輕度發熱%1$s，暫未明顯降頻</string>
+    <string name="diag_thermal_moderate">中度溫控降頻%1$s，長時間高負載可能掉 TPS，建議改善散熱</string>
+    <string name="diag_thermal_severe">嚴重溫控降頻%1$s，CPU 效能大幅受限，建議降低視距或暫停高負載外掛</string>
+    <string name="diag_thermal_critical">臨界過熱%1$s，隨時可能觸發系統保護，建議儘快安全停服降溫</string>
+    <string name="auto_trigger_thermal">裝置溫控降頻</string>
+    <string name="auto_trigger_thermal_desc">當手機過熱觸發系統溫控降頻達到設定等級時自動執行（如廣播提醒或安全停服）</string>
+    <string name="auto_desc_thermal">溫控 ≥ %1$s</string>
+    <string name="auto_thermal_level_label">觸發溫控等級（及以上）</string>
+
+    <!-- Android 快捷設定方塊 -->
+    <string name="qs_tile_default_label">Minexa 伺服器</string>
+    <string name="qs_tile_no_server">未安裝核心</string>
+    <string name="qs_tile_running_players">執行中 · %1$d/%2$d</string>
+    <string name="qs_tile_standby">待機喚醒中</string>
+    <string name="qs_tile_busy_hint">伺服器正在啟停過渡中，請稍候</string>
+    <string name="qs_tile_settings_title">下拉快捷設定方塊</string>
+    <string name="qs_tile_settings_desc">新增至系統下拉控制中心，隨時檢視線上人數並一鍵啟停伺服器（遵循下方「允許操作按鈕」權限開關）。</string>
+    <string name="qs_tile_add_btn">新增至下拉快捷設定</string>
+    <string name="qs_tile_add_manual_steps">下拉通知列進入「編輯快捷開關」，將「Minexa 伺服器」拖入控制中心即可使用。</string>
+    <string name="qs_tile_add_result_added">已新增至系統下拉快捷設定</string>
+    <string name="qs_tile_add_result_already">方塊已在系統快捷設定中</string>
+    <string name="qs_tile_add_result_declined">已取消新增，您仍可從下拉列手動拖入</string>
+
+    <!-- 文字編輯器與壓縮/大日誌預覽 -->
+    <string name="tfe_readonly_badge">唯讀</string>
+    <string name="tfe_search_desc">搜尋文字</string>
+    <string name="tfe_search_hint">搜尋關鍵字…</string>
+    <string name="tfe_format_json">格式化 JSON</string>
+    <string name="tfe_json_formatted">JSON 已格式化</string>
+    <string name="tfe_json_invalid">JSON 語法有誤：%1$s</string>
+    <string name="tfe_copied">已複製到剪貼簿</string>
+    <string name="tfe_banner_gzip">壓縮日誌唯讀預覽（原檔案 %1$s），無法直接編輯儲存</string>
+    <string name="tfe_banner_gzip_truncated">壓縮日誌唯讀預覽（原檔案 %1$s，僅展示尾部 512 KB 以避免記憶體不足）</string>
+    <string name="tfe_banner_large_truncated">大檔案唯讀尾部預覽（原檔案 %1$s，僅展示末尾 512 KB，編輯請先匯出）</string>
+    <string name="tfe_banner_readonly">唯讀預覽模式</string>
+
+    <!-- 視覺化 MOTD 精修編輯器 -->
+    <string name="motd_open_rich_editor">開啟視覺化精修編輯器</string>
+    <string name="motd_editor_title">MOTD 精修編輯器</string>
+    <string name="motd_editor_subtitle">拖選文字精準上色與排版，支援真實圖示與動態亂碼預覽</string>
+    <string name="motd_mode_visual">視覺化</string>
+    <string name="motd_mode_raw">§ 原始碼</string>
+    <string name="motd_line_width">行%1$d %2$d/45</string>
+    <string name="motd_editor_placeholder">輸入伺服器標語（支援選取部分文字後點擊色盤）…</string>
+    <string name="motd_fmt_obfuscate">亂碼</string>
+    <string name="motd_fmt_reset">清樣式</string>
+    <string name="motd_action_center">行置中</string>
+    <string name="motd_action_undo">復原</string>
+    <string name="motd_gradient_title">一鍵經典 16 色漸層（套用於選區或目前行）</string>
+    <string name="motd_grad_sunset">落日</string>
+    <string name="motd_grad_ocean">海洋</string>
+    <string name="motd_grad_emerald">翡翠</string>
+    <string name="motd_grad_neon">霓虹</string>
+    <string name="motd_grad_rainbow">彩虹</string>
+    <string name="motd_editor_apply">套用 MOTD</string>
 </resources>

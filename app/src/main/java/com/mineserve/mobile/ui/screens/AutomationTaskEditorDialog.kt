@@ -225,6 +225,7 @@ internal fun AutomationTaskEditorDialog(
     // 事件触发参数
     var emptyMinutes by remember { mutableIntStateOf(initial?.emptyMinutes ?: 15) }
     var lowTpsThreshold by remember { mutableDoubleStateOf(initial?.lowTpsThreshold ?: 14.0) }
+    var thermalMinLevel by remember { mutableIntStateOf((initial?.thermalMinLevel ?: 2).coerceIn(2, 4)) }
     var eventCooldownSeconds by remember { mutableIntStateOf(initial?.eventCooldownSeconds ?: 60) }
 
     // 动作参数
@@ -317,6 +318,7 @@ internal fun AutomationTaskEditorDialog(
         onceAtMs = computedOnceAtMs,
         emptyMinutes = emptyMinutes.coerceAtLeast(1),
         lowTpsThreshold = lowTpsThreshold,
+        thermalMinLevel = thermalMinLevel.coerceIn(2, 4),
         eventCooldownSeconds = eventCooldownSeconds.coerceAtLeast(0),
         serverCondition = serverCondition,
         requireWifi = requireWifi,
@@ -562,6 +564,8 @@ internal fun AutomationTaskEditorDialog(
                                 onEmptyMinutesChange = { emptyMinutes = it },
                                 lowTpsThreshold = lowTpsThreshold,
                                 onLowTpsChange = { lowTpsThreshold = it },
+                                thermalMinLevel = thermalMinLevel,
+                                onThermalMinLevelChange = { thermalMinLevel = it },
                                 cooldownSeconds = eventCooldownSeconds,
                                 onCooldownChange = { eventCooldownSeconds = it }
                             )
@@ -1498,6 +1502,8 @@ private fun EventTriggerSection(
     onEmptyMinutesChange: (Int) -> Unit,
     lowTpsThreshold: Double,
     onLowTpsChange: (Double) -> Unit,
+    thermalMinLevel: Int,
+    onThermalMinLevelChange: (Int) -> Unit,
     cooldownSeconds: Int,
     onCooldownChange: (Int) -> Unit
 ) {
@@ -1507,7 +1513,8 @@ private fun EventTriggerSection(
         AutomationTriggerType.OnServerCrash,
         AutomationTriggerType.OnPlayerJoin,
         AutomationTriggerType.OnServerEmpty,
-        AutomationTriggerType.OnLowTps
+        AutomationTriggerType.OnLowTps,
+        AutomationTriggerType.OnThermalThrottle
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         eventTypes.chunked(2).forEach { pair ->
@@ -1546,6 +1553,9 @@ private fun EventTriggerSection(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -1595,7 +1605,32 @@ private fun EventTriggerSection(
         }
     }
 
-    if (triggerType == AutomationTriggerType.OnPlayerJoin || triggerType == AutomationTriggerType.OnLowTps) {
+    if (triggerType == AutomationTriggerType.OnThermalThrottle) {
+        Spacer(Modifier.height(10.dp))
+        Text(stringResource(R.string.auto_thermal_level_label), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                2 to stringResource(R.string.thermal_level_moderate),
+                3 to stringResource(R.string.thermal_level_severe),
+                4 to stringResource(R.string.thermal_level_critical)
+            ).forEach { (lvl, label) ->
+                SegPill(
+                    text = label,
+                    compact = true,
+                    selected = thermalMinLevel == lvl
+                ) { onThermalMinLevelChange(lvl) }
+            }
+        }
+    }
+
+    if (triggerType == AutomationTriggerType.OnPlayerJoin ||
+        triggerType == AutomationTriggerType.OnLowTps ||
+        triggerType == AutomationTriggerType.OnThermalThrottle
+    ) {
         Spacer(Modifier.height(10.dp))
         Text(stringResource(R.string.auto_cooldown_label), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))

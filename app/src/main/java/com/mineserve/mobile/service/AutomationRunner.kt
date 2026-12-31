@@ -819,6 +819,7 @@ object AutomationRunner {
                 AutomationTriggerType.OnPlayerJoin -> R.string.auto_trigger_player_join
                 AutomationTriggerType.OnServerEmpty -> R.string.auto_trigger_empty
                 AutomationTriggerType.OnLowTps -> R.string.auto_trigger_low_tps
+                AutomationTriggerType.OnThermalThrottle -> R.string.auto_trigger_thermal
             }
         )
 }

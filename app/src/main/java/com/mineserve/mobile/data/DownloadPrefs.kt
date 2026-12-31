@@ -14,6 +14,7 @@ object DownloadPrefs {
     private const val KEY_ENABLED = "multi_thread_download"
     private const val KEY_THREADS = "download_threads"
     private const val KEY_DOWNLOAD_MIRROR = "download_mirror"
+    private const val KEY_CORES_MIGRATED_TIP_DISMISSED = "cores_migrated_tip_dismissed"
 
     /** 默认：多线程下载内置并默认启用 */
     const val DEFAULT_ENABLED = true
@@ -92,5 +93,15 @@ object DownloadPrefs {
         val effective = if (mirror.retired) DownloadMirror.Auto else mirror
         cachedMirror = effective
         prefs()?.edit()?.putString(KEY_DOWNLOAD_MIRROR, effective.name)?.apply()
+    }
+
+    /** 下载页「已安装核心已移至服务器页」提示卡是否已被用户关闭。 */
+    fun isCoresMigratedTipDismissed(): Boolean {
+        return prefs()?.getBoolean(KEY_CORES_MIGRATED_TIP_DISMISSED, false) ?: false
+    }
+
+    /** 持久化关闭下载页的「已安装核心已移至服务器页」提示卡。 */
+    fun setCoresMigratedTipDismissed(dismissed: Boolean) {
+        prefs()?.edit()?.putBoolean(KEY_CORES_MIGRATED_TIP_DISMISSED, dismissed)?.apply()
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
@@ -128,7 +129,8 @@ fun MoreScreen(
     onMcp: () -> Unit,
     onWebAdmin: () -> Unit = {},
     onFtp: () -> Unit,
-    onAutomation: () -> Unit
+    onAutomation: () -> Unit,
+    onFiles: () -> Unit = {}
 ) {
     // 外观入口描述：启用了主题包（含内置主题包）时展示主题名，默认配色则展示功能摘要。
     val skin = LocalSkin.current
@@ -173,6 +175,15 @@ fun MoreScreen(
                     iconBg = MintSoft,
                     iconTint = Mint,
                     onClick = onBackup
+                ),
+                MoreEntry(
+                    id = "files",
+                    title = stringResource(R.string.more_files),
+                    description = stringResource(R.string.more_files_desc),
+                    icon = Icons.Outlined.Folder,
+                    iconBg = IndigoSoft,
+                    iconTint = Indigo,
+                    onClick = onFiles
                 ),
                 MoreEntry(
                     id = "ftp",
@@ -267,39 +278,52 @@ fun MoreScreen(
     val cardHeight = (CARD_HEIGHT_BASE * fontScale).dp
     val totalToolCount = 1 + groups.sumOf { it.entries.size }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = McSpacing.Page,
-            end = McSpacing.Page,
-            bottom = 20.dp
-        ),
-        horizontalArrangement = Arrangement.spacedBy(McSpacing.Row),
-        verticalArrangement = Arrangement.spacedBy(McSpacing.Row)
-    ) {
-        item(key = "more-header", span = { GridItemSpan(2) }) {
-            MoreHeader(toolCount = totalToolCount)
-        }
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 仅保留状态栏底色遮挡条：页面标题随内容自然滚走，同时避免文字穿透系统时间/图标
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(com.mineserve.mobile.ui.pageSurface())
+                .statusBarsPadding()
+        )
 
-        item(key = "ai-agent-featured", span = { GridItemSpan(2) }) {
-            AiAgentFeaturedCard(onAiAgent = onAiAgent)
-        }
-
-        groups.forEach { group ->
-            item(
-                key = "group-${group.id}",
-                span = { GridItemSpan(2) },
-                contentType = { "more-group-label" }
-            ) {
-                MoreGroupLabel(group.label)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(
+                start = McSpacing.Page,
+                end = McSpacing.Page,
+                top = 2.dp,
+                bottom = 20.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(McSpacing.Row),
+            verticalArrangement = Arrangement.spacedBy(McSpacing.Row)
+        ) {
+            item(key = "more-header", span = { GridItemSpan(2) }) {
+                MoreHeader(toolCount = totalToolCount)
             }
-            items(
-                items = group.entries,
-                key = { it.id },
-                contentType = { "more-entry" }
-            ) { entry ->
-                MoreToolTile(entry = entry, height = cardHeight)
+
+            item(key = "ai-agent-featured", span = { GridItemSpan(2) }) {
+                AiAgentFeaturedCard(onAiAgent = onAiAgent)
+            }
+
+            groups.forEach { group ->
+                item(
+                    key = "group-${group.id}",
+                    span = { GridItemSpan(2) },
+                    contentType = { "more-group-label" }
+                ) {
+                    MoreGroupLabel(group.label)
+                }
+                items(
+                    items = group.entries,
+                    key = { it.id },
+                    contentType = { "more-entry" }
+                ) { entry ->
+                    MoreToolTile(entry = entry, height = cardHeight)
+                }
             }
         }
     }
@@ -310,8 +334,7 @@ private fun MoreHeader(toolCount: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 10.dp, bottom = 6.dp),
+            .padding(top = 2.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {

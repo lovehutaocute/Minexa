@@ -98,7 +98,11 @@ import com.mineserve.mobile.ui.components.AppDialog
  * 3. 附加包/数据包**不在这里**：那是"给服务器装内容"，入口在「服务器管理 → 附加包 / 模组与插件」。
  */
 @Composable
-fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
+fun WorldsScreen(
+    vm: McViewModel,
+    onBack: () -> Unit,
+    onOpenWorldMap: (String) -> Unit = {}
+) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val worlds by vm.worlds.collectAsState()
@@ -181,7 +185,8 @@ fun WorldsScreen(vm: McViewModel, onBack: () -> Unit) {
                 plan = activePlan,
                 dims = javaDims,
                 onClearSeed = { vm.clearWorldSeed() },
-                onResetDimension = { pendingDimReset = it }
+                onResetDimension = { pendingDimReset = it },
+                onOpenMap = { onOpenWorldMap(activeName.ifBlank { "world" }) }
             )
 
             McCard(
@@ -353,7 +358,8 @@ private fun ActiveWorldCard(
     plan: WorldGenLedger.Record?,
     dims: List<com.mineserve.mobile.server.JavaWorlds.DimensionDir>,
     onClearSeed: () -> Unit,
-    onResetDimension: (String) -> Unit
+    onResetDimension: (String) -> Unit,
+    onOpenMap: () -> Unit = {}
 ) {
     val generated = if (isJava) javaMeta != null else meta?.generated == true
     val unreadable = !isJava && meta?.unreadable == true
@@ -410,6 +416,15 @@ private fun ActiveWorldCard(
                     stringResource(R.string.wl_datapacks_title_short),
                     m.dataPacksEnabled.count { it.startsWith("file/") }.toString()
                 )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onOpenMap,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Outlined.Map, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("浏览世界地图（离线地形 / 路标 / 废区块）", fontSize = 12.5.sp)
+                }
             } else {
                 MetaRow(
                     stringResource(R.string.wl_seed_label),

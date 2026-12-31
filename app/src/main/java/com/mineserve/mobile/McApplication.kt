@@ -72,6 +72,10 @@ class McApplication : Application(), Configuration.Provider {
     lateinit var tunnelManager: com.mineserve.mobile.server.TunnelManager
         private set
 
+    /** 设备温控降频实时监听器（供前台服务、仪表盘、诊断、MCP 与 Web 面板共用） */
+    lateinit var thermalMonitor: com.mineserve.mobile.runtime.ThermalMonitor
+        private set
+
     /**
      * 应用级 MC 服务端控制器（进程内全局单例，统一持有生命周期编排、崩溃退避计数、
      * 自动重启任务与最近启动失败记录，避免 UI/桌面组件/MCP/定时任务状态割裂）。
@@ -294,6 +298,7 @@ class McApplication : Application(), Configuration.Provider {
             } catch (_: Exception) {}
         }
         repository = ServerRepository(this, termuxRuntime)
+        thermalMonitor = com.mineserve.mobile.runtime.ThermalMonitor(this)
         tunnelManager = com.mineserve.mobile.server.TunnelManager(this, logSink = { termuxRuntime.emitLog(it) })
         bdsEnvironment = BdsEnvironmentManager(this, termuxRuntime)
         // 冷启动读一次磁盘，界面第一帧就能显示「已就绪 / 未初始化」。

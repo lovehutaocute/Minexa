@@ -25,7 +25,9 @@ enum class AutomationTriggerType {
     /** 服务器运行中且持续无人在线达到指定分钟数时 */
     OnServerEmpty,
     /** 服务器 TPS 连续低于阈值时 */
-    OnLowTps
+    OnLowTps,
+    /** 设备进入温控降频（中度/严重/临界过热）时 */
+    OnThermalThrottle
 }
 
 /**
@@ -168,6 +170,8 @@ data class AutomationTask(
     val emptyMinutes: Int = 15,
     /** 低 TPS 告警阈值，仅 [AutomationTriggerType.OnLowTps] 使用 */
     val lowTpsThreshold: Double = 14.0,
+    /** 温控降频触发最低等级（2=中度、3=严重、4=临界），仅 [AutomationTriggerType.OnThermalThrottle] 使用 */
+    val thermalMinLevel: Int = 2,
     /** 事件触发冷却时间（秒），防止高频重复触发 */
     val eventCooldownSeconds: Int = 60,
 

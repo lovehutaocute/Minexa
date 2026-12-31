@@ -193,11 +193,12 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "read_file",
-            description = "读取服务器目录内的文本文件（配置、properties、日志等），二进制文件会被拒绝。支持可选 start_line / end_line 按行分段读取大配置文件，避免重复整文件读取。",
+            description = "读取服务器目录内的文本文件（配置、properties、日志等，自动透明解压读取 .log.gz / 文本 .gz 压缩日志），二进制文件会被拒绝。支持可选 start_line / end_line 按行分段读取，或 tail_lines 直接读取大日志末尾。",
             inputSchema = schema(
                 "path" to strProp("相对服务器根目录的文件路径"),
                 "start_line" to intProp("可选：起始行号（从 1 开始，含）"),
                 "end_line" to intProp("可选：结束行号（含；省略时读到文件末尾或达到 max_bytes）"),
+                "tail_lines" to intProp("可选：读取文件末尾 N 行（1-2000，适合快速排查大日志或 .log.gz 历史日志）"),
                 "max_bytes" to intProp("最多返回的字节数，上限 524288（默认 131072）"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
                 required = listOf("path")
@@ -491,6 +492,35 @@ object McpToolCatalog {
                 "dry_run" to boolProp("是否仅预演扫描（默认 true；设为 false 真正裁剪时必须同时传 confirm=true）"),
                 "confirm" to boolProp("当 dry_run=false 时必须为 true 才真正修改区块文件"),
                 "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "get_world_map_summary",
+            description = "读取 Java 1.13~26.1+ 世界的原生离线地图摘要：可用维度、出生点、时间/天气、已探索区域规模、玩家离线位置与死亡点、以及已保存的路标列表与全版本游戏内路标同步能力。",
+            inputSchema = schema(
+                "world" to strProp("可选：目标世界目录名（缺省为当前激活世界）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器")
+            ),
+            category = McpToolCategory.WorldsBackups
+        ),
+        McpToolDef(
+            name = "manage_world_waypoints",
+            description = "管理 Java 世界原生地图路标（支持 list / add / delete / broadcast_card）：持久化存于 <worldDir>/.minexa/waypoints.json，broadcast_card 可向运行中服务器发送全版本兼容（1.13+）的 /tellraw 彩色坐标卡。",
+            inputSchema = schema(
+                "action" to strProp("操作类型：list / add / delete / broadcast_card"),
+                "world" to strProp("可选：目标世界目录名（缺省为当前激活世界）"),
+                "name" to strProp("路标名称（add 时必填；delete/broadcast_card 可按名称或 id 匹配）"),
+                "id" to strProp("可选：路标 ID（delete/broadcast_card 时可替代 name）"),
+                "dimension" to strProp("维度：overworld / nether / end（默认 overworld）"),
+                "x" to intProp("方块 X 坐标（add 时必填）"),
+                "y" to intProp("可选：方块 Y 坐标"),
+                "z" to intProp("方块 Z 坐标（add 时必填）"),
+                "kind" to strProp("路标类型：Home / House / Mine / Farm / Portal / Danger / Treasure / Place（默认 Place）"),
+                "is_home" to boolProp("是否设为基地路标（默认 false）"),
+                "target" to strProp("broadcast_card 时的目标选择器（默认 @a）"),
+                "server" to strProp("可选：服务器名称/目录名；缺省为当前活动服务器"),
+                required = listOf("action")
             ),
             category = McpToolCategory.WorldsBackups
         ),
@@ -884,7 +914,8 @@ object McpToolCatalog {
             inputSchema = schema(
                 "name" to strProp("任务名称"),
                 "type" to strProp("动作类型：StartServer / StopServer / RestartServer / WorldBackup / CustomBackup / FullBackup / WebDavSync / BroadcastMessage / CustomCommand / SaveWorld / OptimizeChunks / CleanLogs / StartTunnel / StopTunnel / SendNotification"),
-                "trigger_type" to strProp("可选：触发方式：Schedule（默认）/ OnServerReady / OnServerStopped / OnServerCrash / OnPlayerJoin / OnServerEmpty / OnLowTps"),
+                "trigger_type" to strProp("可选：触发方式：Schedule（默认）/ OnServerReady / OnServerStopped / OnServerCrash / OnPlayerJoin / OnServerEmpty / OnLowTps / OnThermalThrottle"),
+                "thermal_min_level" to intProp("可选：温控触发最低等级（trigger_type=OnThermalThrottle 时：2=中度、3=严重、4=临界，默认 2）"),
                 "frequency" to strProp("可选：定时频率（trigger_type=Schedule 时）：Interval（默认）/ EveryXDays / WeeklyDays / CustomCron / Once"),
                 "interval_minutes" to intProp("可选：间隔分钟数（frequency=Interval，默认 360）"),
                 "hour" to intProp("可选：执行小时 0-23（默认 4）"),
@@ -907,7 +938,8 @@ object McpToolCatalog {
                 "task_id" to strProp("自动化任务 ID（见 list_automation_tasks）"),
                 "name" to strProp("可选：新名称"),
                 "type" to strProp("可选：新动作类型"),
-                "trigger_type" to strProp("可选：新触发方式"),
+                "trigger_type" to strProp("可选：新触发方式（Schedule / OnServerReady / OnServerStopped / OnServerCrash / OnPlayerJoin / OnServerEmpty / OnLowTps / OnThermalThrottle）"),
+                "thermal_min_level" to intProp("可选：温控触发最低等级（2=中度、3=严重、4=临界）"),
                 "frequency" to strProp("可选：新定时频率"),
                 "interval_minutes" to intProp("可选：间隔分钟数"),
                 "hour" to intProp("可选：执行小时 0-23"),
@@ -974,7 +1006,7 @@ object McpToolCatalog {
         ),
         McpToolDef(
             name = "set_config",
-            description = "修改一项应用配置并立即持久化。可写键：localPort, maxHeapMb, autoRestartOnCrash, selectedJavaVendor, selectedJavaVersion, prootDistro, selectedPhpVersion, runtimeKind, jvmFlavor, autoBackupIntervalMin, autoBackupType, backupScopeItems, maxSnapshots, stopAutoBackup, webDavScheduleMode, webDavSyncIntervalMinutes, webDavDailyHour, webDavDailyMinute, webDavKeepCount, webDavWifiOnly, webAdminGuestStatusEnabled, standbyAutoWakeEnabled, downloadMirror, aptMirror, keepWifiLock, keepCpuWakelock, keepScreenOnWhileRunning, keepStatusOverlay, skipStartupProgress, advancedCustomCommandEnabled, advancedCustomCommand。",
+            description = "修改一项应用配置并立即持久化。可写键：localPort, maxHeapMb, mobileJvmOptimizationsEnabled, autoRestartOnCrash, selectedJavaVendor, selectedJavaVersion, prootDistro, selectedPhpVersion, runtimeKind, jvmFlavor, autoBackupIntervalMin, autoBackupType, backupScopeItems, maxSnapshots, stopAutoBackup, webDavScheduleMode, webDavSyncIntervalMinutes, webDavDailyHour, webDavDailyMinute, webDavKeepCount, webDavWifiOnly, webAdminGuestStatusEnabled, standbyAutoWakeEnabled, downloadMirror, aptMirror, keepWifiLock, keepCpuWakelock, keepScreenOnWhileRunning, keepStatusOverlay, skipStartupProgress, advancedCustomCommandEnabled, advancedCustomCommand。",
             inputSchema = schema(
                 "key" to strProp("配置键名"),
                 "value" to strProp("新值（统一用字符串或对应标量传，布尔支持 true/false）"),
