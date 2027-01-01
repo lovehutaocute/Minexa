@@ -74,6 +74,9 @@ object ChunkOptimizer {
         for (root in worldRoots) {
             if (!root.isDirectory) continue
             listOf(
+                File(root, "dimensions/minecraft/overworld/region"),
+                File(root, "dimensions/minecraft/the_nether/region"),
+                File(root, "dimensions/minecraft/the_end/region"),
                 File(root, "region"),
                 File(root, "DIM-1/region"),
                 File(root, "DIM1/region")

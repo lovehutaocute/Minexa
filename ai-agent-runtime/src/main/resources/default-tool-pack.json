@@ -70,7 +70,7 @@
     {
       "id": "config_jobs",
       "title": "应用配置与任务轮询",
-      "description": "读写 Minexa 全局配置、拉取核心版本、等待开服/日志与查询后台任务",
+      "description": "读写 Mineoxa 全局配置、拉取核心版本、等待开服/日志与查询后台任务",
       "tools": ["get_config", "set_config", "list_core_versions", "wait_for_server", "wait_for_log", "get_job", "list_jobs"]
     }
   ],

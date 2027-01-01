@@ -166,30 +166,30 @@ class StartupOptimizationTest {
         File(packDir, "manifest.json").writeText(
             """
             {
-              "schemaVersion": 1,
+              "schemaVersion": 2,
               "id": "startup-test-skin",
               "name": "启动测试主题",
               "version": "1.0.0",
               "author": "test",
-              "assets": { "card": "assets/tiles/card.png" }
+              "background": "assets/tiles/card.png"
             }
             """.trimIndent()
         )
-        File(packDir, "tokens.json").writeText("""{"schemaVersion":1}""")
+        File(packDir, "theme.json").writeText("""{"schemaVersion":2}""")
 
         val runtime = SkinRuntime.load(packDir)!!
         assertFalse("初始加载不应已完成位图预热", runtime.isPrewarmed(1080))
 
         // 首帧模式：不解码位图，避免主线程卡顿
         val firstFrame = runtime.resolve(dark = false, targetWidthPx = 1080, allowSyncAssetDecode = false)
-        assertNull("未预热时首帧模式不得同步解码贴图", firstFrame.assets.tiles["card"])
+        assertNull("未预热时首帧模式不得同步解码背景图", firstFrame.assets.background)
         assertFalse("首帧模式调用后仍保持未预热状态", runtime.isPrewarmed(1080))
 
         // 后台预热后再解析即可立刻拿到完整位图
         runtime.prewarm(1080)
         assertTrue("预热后 isPrewarmed 应为 true", runtime.isPrewarmed(1080))
         val afterPrewarm = runtime.resolve(dark = false, targetWidthPx = 1080, allowSyncAssetDecode = false)
-        assertNotNull("预热后应立刻返回已解码贴图", afterPrewarm.assets.tiles["card"])
+        assertNotNull("预热后应立刻返回已解码背景图", afterPrewarm.assets.background)
     }
 
     @Test
@@ -238,19 +238,16 @@ class StartupOptimizationTest {
         File(packDir, "manifest.json").writeText(
             """
             {
-              "schemaVersion": 1,
+              "schemaVersion": 2,
               "id": "restart-skin",
               "name": "重启图包",
               "version": "1.0.0",
               "author": "test",
-              "assets": {
-                "background": "assets/bg.png",
-                "card": "assets/tiles/card.png"
-              }
+              "background": "assets/bg.png"
             }
             """.trimIndent()
         )
-        File(packDir, "tokens.json").writeText("""{"schemaVersion":1}""")
+        File(packDir, "theme.json").writeText("""{"schemaVersion":2}""")
 
         val dsFile = File(temp.root, "skin-restart-${System.nanoTime()}.preferences_pb")
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -266,11 +263,11 @@ class StartupOptimizationTest {
             repo2.bootstrap()
             val restored = repo2.state.value
             assertEquals("restart-skin", restored.activeId)
-            assertTrue("重启后应标记 activeAssetsReady=true 以触发 UI 重组加载贴图", restored.activeAssetsReady)
+            assertTrue("重启后应标记 activeAssetsReady=true 以触发 UI 重组加载背景图", restored.activeAssetsReady)
             val width = ctx.resources.displayMetrics.widthPixels.coerceAtLeast(720)
             val resolved = restored.active!!.resolve(dark = false, targetWidthPx = width, allowSyncAssetDecode = false)
             assertNotNull("重启后背景图不得丢失", resolved.assets.background)
-            assertNotNull("重启后组件贴图不得丢失", resolved.assets.tiles["card"])
+            assertNotNull("重启后预模糊底图不得丢失", resolved.assets.blurredBackground)
         } finally {
             scope2.coroutineContext[Job]?.cancelAndJoin()
         }

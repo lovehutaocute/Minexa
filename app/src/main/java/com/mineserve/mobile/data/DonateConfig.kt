@@ -295,15 +295,15 @@ class DonateRepository(
         val DEFAULT_FALLBACK_ENDPOINTS = listOf(
             Endpoint(
                 "GitHub (jsDelivr)",
-                "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/docs/donate-config.json"
+                "https://cdn.jsdelivr.net/gh/lovehutaocute/Mineoxa@master/docs/donate-config.json"
             ),
             Endpoint(
                 "GitHub Raw",
-                "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/docs/donate-config.json"
+                "https://raw.githubusercontent.com/lovehutaocute/Mineoxa/master/docs/donate-config.json"
             ),
             Endpoint(
                 "GitHub Mirror",
-                "https://gh-proxy.com/https://raw.githubusercontent.com/lovehutaocute/Minexa/master/docs/donate-config.json"
+                "https://gh-proxy.com/https://raw.githubusercontent.com/lovehutaocute/Mineoxa/master/docs/donate-config.json"
             )
         )
 
@@ -314,7 +314,7 @@ class DonateRepository(
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "Minexa-Android")
+                setRequestProperty("User-Agent", "Mineoxa-Android")
             }
             return try {
                 val code = conn.responseCode

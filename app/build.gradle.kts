@@ -16,7 +16,7 @@ composeCompiler {
 base {
     // APK 输出文件名。注意：这与 AppUpdateService.APK_NAME（远端 Release 上实际存在的
     // 资产名）是两回事——后者指向已发布的下载地址，改名会让自动更新取不到包，故保持不变。
-    archivesName.set("Minexa")
+    archivesName.set("Mineoxa")
 }
 
 android {

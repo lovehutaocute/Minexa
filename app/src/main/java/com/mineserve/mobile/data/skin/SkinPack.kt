@@ -1,35 +1,41 @@
 package com.mineserve.mobile.data.skin
 
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * 主题包的常量与「纯字符串层面」的校验。
- *
- * 需要同时看 zip 条目和解析结果的安全检查放在 [SkinInstaller] 里 —— 这里只放两边都要用的规则，
- * 避免出现两份不一致的实现。
+ * 轻量主题包（`.mctheme` v2）的常量与纯字符串校验。
  */
 object SkinPack {
-    /** 单个条目上限（解压后）。 */
-    const val MAX_FILE_BYTES = 8L * 1024 * 1024
+    /** 单个条目上限（解压后，兼容动态 MP4/WebM 壁纸）。 */
+    const val MAX_FILE_BYTES = 64L * 1024 * 1024
 
-    /** 解压总量上限。 */
-    const val MAX_TOTAL_BYTES = 24L * 1024 * 1024
+    /** 解压总量上限（兼容完整双套静态图 + 贴纸 + 底栏图标 + 动态壁纸）。 */
+    const val MAX_TOTAL_BYTES = 96L * 1024 * 1024
 
-    /** 条目数上限。 */
-    const val MAX_ENTRIES = 64
+    /** 条目数上限（配置 + 预览图 + 浅深背景/Hero 图 + 贴纸 + 底栏图标 + 动态媒体）。 */
+    const val MAX_ENTRIES = 48
 
     /** 图片单边像素上限。 */
     const val MAX_IMAGE_EDGE = 4096
 
     const val MAX_ID_LEN = 64
 
-    /** 支持的主题包格式版本。见到更大的直接拒绝并提示升级 App。 */
-    const val SCHEMA_VERSION = 1
+    /** 当前唯一支持的轻量主题包格式版本（不兼容旧版 v1 贴图/112键格式）。 */
+    const val SCHEMA_VERSION = 2
 
-    /** 允许出现在包里的扩展名。任何 `.so` / `.dex` / `.jar` 都会被拒（见安全清单第 9 条）。 */
-    private val ALLOWED_EXT = setOf("json", "txt", "webp", "png", "jpg", "jpeg")
+    /** 允许出现在包里的扩展名。任何 `.so` / `.dex` / `.jar` 都会被拒。 */
+    private val ALLOWED_EXT = setOf("json", "txt", "webp", "png", "jpg", "jpeg", "gif", "mp4", "webm")
 
-    val json = Json { ignoreUnknownKeys = true; isLenient = false; explicitNulls = false }
+    /** 属于视频流（不可用 BitmapFactory 解码）的扩展名。 */
+    val VIDEO_EXT = setOf("mp4", "webm")
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = false
+        explicitNulls = false
+        prettyPrint = true
+    }
 
     private val idRe = Regex("^[a-z0-9][a-z0-9._-]{1,63}$")
 
@@ -52,11 +58,17 @@ object SkinPack {
         return if (ext in ALLOWED_EXT) null else "不允许的文件类型 .$ext"
     }
 
+    fun isVideoFileName(name: String): Boolean =
+        name.substringAfterLast('.', "").lowercase() in VIDEO_EXT
+
     fun parseManifest(text: String): SkinManifest = json.decodeFromString(text)
 
-    fun parseTokens(text: String): SkinTokens = json.decodeFromString(text)
+    fun parseThemeConfig(text: String): SkinThemeConfig = json.decodeFromString(text)
 
-    /** manifest 文本字段的长度上限，与 `themetool.py` 保持一致。 */
+    fun encodeManifest(manifest: SkinManifest): String = json.encodeToString(manifest)
+
+    fun encodeThemeConfig(config: SkinThemeConfig): String = json.encodeToString(config)
+
     val textLimits = listOf(
         "name" to 32,
         "author" to 64,

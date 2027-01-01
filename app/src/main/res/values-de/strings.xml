@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Minexa</string>
+    <string name="app_name">Mineoxa</string>
     <string name="notif_channel_id">mc_server_runtime</string>
-    <string name="notif_channel_name">Minexa-Dienst</string>
+    <string name="notif_channel_name">Mineoxa-Dienst</string>
     <string name="notif_channel_desc">Zeigt den Betriebsstatus des Minecraft-Servers an. Wenn du diese Benachrichtigung deaktivierst, wird der Dienst vom System beendet</string>
     <string name="notif_title_running">MC-Dienst läuft</string>
     <string name="notif_text_running">Tippen, um den Live-Status zu sehen</string>
@@ -352,7 +352,7 @@
     <string name="s573">Lokalen Speicher hinzufügen</string>
     <string name="s574">Suche in der Seitenleiste die Option \"Lokalen Speicher hinzufügen\" und tippe darauf.</string>
     <string name="s575">Diese App auswählen</string>
-    <string name="s576">Suche in der Liste \"Minexa\", hake es an und tippe auf OK.</string>
+    <string name="s576">Suche in der Liste \"Mineoxa\", hake es an und tippe auf OK.</string>
     <string name="s577">Mit der Dateiverwaltung beginnen</string>
     <string name="s578">Kehre zum Hauptbildschirm von MT Manager zurück. Der Eintrag dieser App erscheint in der Seitenleiste — tippe darauf, um Dateien zu durchsuchen.</string>
     <string name="s579">Serverdateien finden</string>
@@ -921,7 +921,7 @@
     <string name="more_widgets">Startbildschirm-Widgets</string>
     <string name="more_widgets_desc">Widget-Anleitung und Aktionseinstellungen</string>
     <string name="widget_settings_title">Startbildschirm-Widgets</string>
-    <string name="widget_settings_intro">Lege Minexa-Serverstatus und häufige Aktionen auf deinen Startbildschirm. Widgets aktualisieren sich automatisch, wenn die App neuen Status erhält.</string>
+    <string name="widget_settings_intro">Lege Mineoxa-Serverstatus und häufige Aktionen auf deinen Startbildschirm. Widgets aktualisieren sich automatisch, wenn die App neuen Status erhält.</string>
     <string name="widget_settings_types_title">Widget-Typen</string>
     <string name="widget_overview_title">Statusübersicht</string>
     <string name="widget_overview_size">4×1</string>
@@ -929,13 +929,13 @@
     <string name="widget_console_size">4×2</string>
     <string name="widget_mod_plugin_size">4×3</string>
     <string name="widget_settings_add_title">Zum Startbildschirm hinzufügen</string>
-    <string name="widget_settings_add_steps">1. Halte eine leere Stelle des Startbildschirms gedrückt und wähle Widgets.\n2. Suche Minexa und ziehe den gewünschten Widget-Typ auf den Startbildschirm.\n3. Ändere die Größe, falls dein Launcher das anbietet.</string>
+    <string name="widget_settings_add_steps">1. Halte eine leere Stelle des Startbildschirms gedrückt und wähle Widgets.\n2. Suche Mineoxa und ziehe den gewünschten Widget-Typ auf den Startbildschirm.\n3. Ändere die Größe, falls dein Launcher das anbietet.</string>
     <string name="widget_settings_scope_hint">Widgets verwenden den in der App gewählten Server-Core und die Java-Version. Alle Widget-Instanzen teilen sich diese Auswahl.</string>
     <string name="widget_settings_behavior_title">Widget-Verhalten</string>
     <string name="widget_settings_actions">Aktionsschaltflächen in Widgets erlauben</string>
     <string name="widget_settings_actions_hint">Wenn aus, bleiben Status und Werte sichtbar, aber Start-, Stopp-, Speichern- und Sicherungs-Schaltflächen öffnen die App, statt direkt zu handeln.</string>
     <string name="widget_settings_refresh">Widgets jetzt aktualisieren</string>
-    <string name="widget_settings_refresh_done">Für alle Minexa-Widgets auf dem Startbildschirm wurde eine Aktualisierung angefordert.</string>
+    <string name="widget_settings_refresh_done">Für alle Mineoxa-Widgets auf dem Startbildschirm wurde eine Aktualisierung angefordert.</string>
     <string name="diag_back_title">Laufzeitdiagnose</string>
     <string name="diag_eyebrow">SERVERZUSTAND</string>
     <string name="diag_result_title">Diagnoseergebnis</string>
@@ -1082,7 +1082,7 @@
     <string name="msg_banned_temp">%1$s vorübergehend gebannt (%2$s)</string>
     <string name="msg_pardoned">%1$s entbannt</string>
     <string name="msg_xp_given">%1$s %2$s Erfahrung gegeben</string>
-    <string name="startup_report_title">Minexa-Startfehlerbericht</string>
+    <string name="startup_report_title">Mineoxa-Startfehlerbericht</string>
     <string name="startup_report_time">Zeit: %1$s</string>
     <string name="startup_report_exception">Ausnahme: %1$s: %2$s</string>
     <string name="startup_report_no_detail">Keine Details angegeben</string>
@@ -1095,7 +1095,7 @@
     <string name="st_mirror_test">Quellen der Reihe nach testen</string>
     <string name="st_mirror_test_running">Teste…</string>
     <string name="st_threads_count">%1$d Threads</string>
-    <string name="st_feedback_subject">Minexa-Feedback</string>
+    <string name="st_feedback_subject">Mineoxa-Feedback</string>
     <string name="crash_title">Absturzberichte</string>
     <string name="crash_empty">Keine Absturzberichte</string>
     <string name="crash_finding">%1$s: %2$s</string>
@@ -2202,7 +2202,7 @@
     <string name="mirror_up_ai_name">KI-Erweiterungen</string>
     <string name="mirror_up_ai_desc">KI-Registry-Manifest und Laufzeit- / Tool-Pakete</string>
     <string name="mirror_up_update_name">App-Updates</string>
-    <string name="mirror_up_update_desc">Minexa Releases APK-Downloads &amp; Versionsprüfung</string>
+    <string name="mirror_up_update_desc">Mineoxa Releases APK-Downloads &amp; Versionsprüfung</string>
     <string name="mirror_up_bds_data_name">BDS-Versionsmetadaten</string>
     <string name="mirror_up_bds_data_desc">Bedrock-Versionsindex, Build-Dateinamen &amp; SHA-256-Prüfsummen</string>
     <string name="mirror_up_independent_name">Distro-Images &amp; offizielle Kerne</string>
@@ -2264,7 +2264,7 @@
     <string name="easytier_guide_entry">Spieler einladen</string>
     <string name="easytier_vpn_denied">Die VPN-Berechtigung wurde nicht erteilt, daher wurde das Mesh nicht gestartet</string>
     <string name="easytier_copied">Anleitung kopiert — sende sie einfach an deine Spieler</string>
-    <string name="easytier_share_text">[Minexa-Mesh-Server]\n1. Den EasyTier-Client installieren\n2. Dem Netzwerk beitreten\n   Netzwerkname: %1$s\n   Netzwerkgeheimnis: %2$s\n3. Nach dem Beitritt im Spiel verbinden mit: %3$s</string>
+    <string name="easytier_share_text">[Mineoxa-Mesh-Server]\n1. Den EasyTier-Client installieren\n2. Dem Netzwerk beitreten\n   Netzwerkname: %1$s\n   Netzwerkgeheimnis: %2$s\n3. Nach dem Beitritt im Spiel verbinden mit: %3$s</string>
     <string name="easytier_guide_eyebrow">MESH</string>
     <string name="easytier_guide_title">Spieler einladen</string>
     <string name="easytier_guide_lead">Sende diesen Code an deine Spieler oder tippe auf „Alles kopieren“, um den ganzen Text zu senden. Drei Schritte, und sie sind drin.</string>
@@ -2650,7 +2650,7 @@
     <string name="auto_standby_title">Automatisches Aufwecken im Energiespar-Standby</string>
     <string name="auto_standby_hint">Nach dem Herunterfahren einen leichtgewichtigen Listener auf dem Server-Port behalten; weckt den Server automatisch, wenn Spieler pingen oder beitreten.</string>
     <string name="auto_standby_listening">Standby aktiv auf Port %1$d</string>
-    <string name="notif_title_standby">Minexa lauscht im Standby</string>
+    <string name="notif_title_standby">Mineoxa lauscht im Standby</string>
     <string name="notif_text_standby">Lauscht auf Port %1$d · Weckt automatisch bei Spieler-Ping</string>
     <string name="env_header_sub">Laufzeiten, Basisabhängigkeiten &amp; Container verwalten</string>
     <string name="env_status_ready_pill">Bereit</string>
@@ -2666,10 +2666,10 @@
     <string name="set_threads_disabled_hint">Parallele Segmente deaktiviert; Einzelverbindung wird verwendet</string>
     <string name="set_licenses_title">Open-Source-Lizenzen</string>
     <string name="set_licenses_subtitle">Drittanbieter-Komponenten, Lizenzen &amp; Upstream-Quellen</string>
-    <string name="set_licenses_intro">Minexa steht unter der GPL-3.0-Lizenz. Die folgenden nativen und Open-Source-Komponenten von Drittanbietern werden gemäß ihren jeweiligen Lizenzbedingungen verwendet und verteilt (PRoot läuft als eigenständiger Unterprozess):</string>
+    <string name="set_licenses_intro">Mineoxa steht unter der GPL-3.0-Lizenz. Die folgenden nativen und Open-Source-Komponenten von Drittanbietern werden gemäß ihren jeweiligen Lizenzbedingungen verwendet und verteilt (PRoot läuft als eigenständiger Unterprozess):</string>
     <string name="set_licenses_open_repo">Upstream öffnen</string>
     <string name="boot_fgs_blocked_title">Autostart-Dienst vom System blockiert</string>
-    <string name="boot_fgs_blocked_text">Aufgrund von System-Hintergrundbeschränkungen konnte der Keep-Alive-Dienst nach dem Booten nicht gestartet werden. Tippe hier, um Minexa zu öffnen.</string>
+    <string name="boot_fgs_blocked_text">Aufgrund von System-Hintergrundbeschränkungen konnte der Keep-Alive-Dienst nach dem Booten nicht gestartet werden. Tippe hier, um Mineoxa zu öffnen.</string>
     <string name="env_native_title">Native Laufzeitumgebung</string>
     <string name="env_native_hint">Integriertes natives Verzeichnisgerüst für MC-Server, Java, PHP und Basisabhängigkeiten. Initialisiert sich beim Kaltstart lokal und benötigt kein Termux.</string>
     <string name="env_termux_card_title">Termux-Terminalumgebung</string>
@@ -2709,11 +2709,11 @@
     <string name="term_container_not_ready_proot">PRoot-Container (%1$s) ist nicht installiert. Installiere ihn zuerst unter „Abhängigkeiten &amp; Umgebung“.</string>
     <string name="term_container_spawn_failed">Start des Container-Terminalprozesses fehlgeschlagen. Prüfe die Umgebung und versuche es erneut.</string>
     <string name="donate_entry_title">Autor unterstützen</string>
-    <string name="donate_entry_subtitle">Hilf mit, Minexa kostenlos, werbefrei und aktiv gepflegt zu halten</string>
+    <string name="donate_entry_subtitle">Hilf mit, Mineoxa kostenlos, werbefrei und aktiv gepflegt zu halten</string>
     <string name="donate_eyebrow">AUTOR UNTERSTÜTZEN</string>
     <string name="donate_title">Unterstützen &amp; Spenden</string>
     <string name="donate_message_title">Nachricht des Autors</string>
-    <string name="donate_default_message">Minexa ist ein kostenloser, werbefreier Open-Source-Minecraft-Servermanager für Android. Wenn dir die App Zeit gespart hat, freut sich der Autor sehr über eine freiwillige Unterstützung!</string>
+    <string name="donate_default_message">Mineoxa ist ein kostenloser, werbefreier Open-Source-Minecraft-Servermanager für Android. Wenn dir die App Zeit gespart hat, freut sich der Autor sehr über eine freiwillige Unterstützung!</string>
     <string name="donate_qr_title">Spenden-QR-Code</string>
     <string name="donate_channel_wechat">WeChat Pay</string>
     <string name="donate_channel_alipay">Alipay</string>
@@ -3035,7 +3035,7 @@
     <string name="dash_battery_opt_warn">Akku-Optimierung aktiv: Bei ausgeschaltetem Bildschirm friert das System den Serverprozess ein und deaktiviert Wake-Locks</string>
     <string name="dash_battery_opt_btn">Ausnehmen</string>
     <string name="dash_battery_opt_dialog_title">Akku-Optimierung aktiv</string>
-    <string name="dash_battery_opt_dialog_msg">Minexa ist nicht von der Akku-Optimierung ausgenommen. Bei ausgeschaltetem Bildschirm kann das System den Serverprozess einfrieren sowie Wake-Locks und Keep-Alive-Wecker deaktivieren. Erlaube vor dem Start uneingeschränkte Akkunutzung.</string>
+    <string name="dash_battery_opt_dialog_msg">Mineoxa ist nicht von der Akku-Optimierung ausgenommen. Bei ausgeschaltetem Bildschirm kann das System den Serverprozess einfrieren sowie Wake-Locks und Keep-Alive-Wecker deaktivieren. Erlaube vor dem Start uneingeschränkte Akkunutzung.</string>
     <string name="dash_battery_opt_dialog_allow">Jetzt erlauben</string>
     <string name="dash_battery_opt_dialog_continue">Trotzdem starten</string>
     <string name="dash_oem_bg_warn">Herstellersysteme können Hintergrund-Apps bei ausgeschaltetem Bildschirm weiterhin einfrieren; erlaube zusätzlich Autostart und hohen Hintergrundverbrauch</string>
@@ -3095,7 +3095,7 @@
     <string name="auto_thermal_level_label">Minimale Thermikstufe</string>
 
     <!-- Schnelleinstellungen-Kachel -->
-    <string name="qs_tile_default_label">Minexa-Server</string>
+    <string name="qs_tile_default_label">Mineoxa-Server</string>
     <string name="qs_tile_no_server">Kein Kern installiert</string>
     <string name="qs_tile_running_players">Läuft · %1$d/%2$d</string>
     <string name="qs_tile_standby">Standby-Weckmodus</string>
@@ -3103,7 +3103,7 @@
     <string name="qs_tile_settings_title">Schnelleinstellungen-Kachel</string>
     <string name="qs_tile_settings_desc">Zur Android-Schnelleinstellungsleiste hinzufügen, um Spielerzahl zu sehen und den Server direkt zu steuern.</string>
     <string name="qs_tile_add_btn">Zu Schnelleinstellungen hinzufügen</string>
-    <string name="qs_tile_add_manual_steps">Schnelleinstellungen öffnen, Bearbeiten tippen und „Minexa-Server“ in den aktiven Bereich ziehen.</string>
+    <string name="qs_tile_add_manual_steps">Schnelleinstellungen öffnen, Bearbeiten tippen und „Mineoxa-Server“ in den aktiven Bereich ziehen.</string>
     <string name="qs_tile_add_result_added">Zu den Schnelleinstellungen hinzugefügt</string>
     <string name="qs_tile_add_result_already">Kachel ist bereits vorhanden</string>
     <string name="qs_tile_add_result_declined">Abgebrochen – Kachel kann weiterhin manuell hinzugefügt werden</string>

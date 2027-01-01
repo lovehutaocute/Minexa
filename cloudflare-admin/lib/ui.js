@@ -1,5 +1,5 @@
 /**
- * Unified Minexa Management Portal UI (CSP nonce protected, zero inline event handlers).
+ * Unified Mineoxa Management Portal UI (CSP nonce protected, zero inline event handlers).
  */
 
 import { escapeHtml } from './security.js';
@@ -11,7 +11,7 @@ export function renderLoginHtml(nonce, secretsReady) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex, nofollow">
-<title>Minexa · 统一管理后台登录</title>
+<title>Mineoxa · 统一管理后台登录</title>
 <style nonce="${nonce}">
   * { box-sizing: border-box; }
   body {
@@ -46,8 +46,8 @@ export function renderLoginHtml(nonce, secretsReady) {
 </head>
 <body>
   <div class="card">
-    <span class="tag">MINEXA PORTAL</span>
-    <h1>Minexa 统一管理后台</h1>
+    <span class="tag">MINEOXA PORTAL</span>
+    <h1>Mineoxa 统一管理后台</h1>
     <p>一次登录，即可查看使用人数统计、崩溃日志与收款链接配置，并快速跳转各公开网站。</p>
     ${secretsReady
       ? `<form id="loginForm">
@@ -98,7 +98,7 @@ export function renderDashboardHtml(nonce, csrfToken) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex, nofollow">
-<title>Minexa · 统一管理后台</title>
+<title>Mineoxa · 统一管理后台</title>
 <style nonce="${nonce}">
   * { box-sizing: border-box; }
   body {
@@ -212,8 +212,8 @@ export function renderDashboardHtml(nonce, csrfToken) {
   <div class="wrap">
     <div class="top">
       <div class="title">
-        <span class="badge">MINEXA UNIFIED CONTROL CENTER</span>
-        <h1>Minexa 统一管理后台</h1>
+        <span class="badge">MINEOXA UNIFIED CONTROL CENTER</span>
+        <h1>Mineoxa 统一管理后台</h1>
       </div>
       <div class="btns mt-0">
         <button class="sec" id="btnRefreshAll">刷新全部数据</button>
@@ -226,24 +226,28 @@ export function renderDashboardHtml(nonce, csrfToken) {
     <!-- 快捷网站入口 -->
     <div class="card">
       <div class="row mb-10">
-        <h2 class="m-0">Minexa 公开网站快捷入口</h2>
+        <h2 class="m-0">Mineoxa 公开网站快捷入口</h2>
         <span class="muted">点击直接在新标签页打开对应官网或文档</span>
       </div>
       <div class="links-grid">
+        <a class="site-btn" href="https://mineoxa.xn--fjqu03a.top" target="_blank" rel="noopener noreferrer">
+          <strong>Mineoxa 主官网（新域 · 中文）</strong>
+          <span>https://mineoxa.xn--fjqu03a.top</span>
+        </a>
         <a class="site-btn" href="https://minexa.xn--fjqu03a.top" target="_blank" rel="noopener noreferrer">
-          <strong>Minexa 主官网（中文）</strong>
+          <strong>Mineoxa 主官网（旧域兼容 · 中文）</strong>
           <span>https://minexa.xn--fjqu03a.top</span>
         </a>
-        <a class="site-btn" href="https://minexa.xn--fjqu03a.top/en/" target="_blank" rel="noopener noreferrer">
-          <strong>Minexa 主官网（英文）</strong>
-          <span>https://minexa.xn--fjqu03a.top/en/</span>
+        <a class="site-btn" href="https://mineoxa.xn--fjqu03a.top/en/" target="_blank" rel="noopener noreferrer">
+          <strong>Mineoxa 主官网（英文）</strong>
+          <span>https://mineoxa.xn--fjqu03a.top/en/</span>
         </a>
         <a class="site-btn" href="https://manual.xn--fjqu03a.top" target="_blank" rel="noopener noreferrer">
-          <strong>Minexa 官方说明书</strong>
+          <strong>Mineoxa 官方说明书</strong>
           <span>https://manual.xn--fjqu03a.top</span>
         </a>
         <a class="site-btn" href="https://minexa-blog.pages.dev" target="_blank" rel="noopener noreferrer">
-          <strong>Minexa 专题百科（Blog）</strong>
+          <strong>Mineoxa 专题百科（Blog）</strong>
           <span>https://minexa-blog.pages.dev</span>
         </a>
       </div>

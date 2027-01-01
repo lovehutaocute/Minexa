@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/app-icon.png" alt="Minexa App Icon" width="112" />
+<img src="docs/assets/app-icon.png" alt="Mineoxa App Icon" width="112" />
 
-# Minexa
+# Mineoxa
 
 **Run full Minecraft servers in your Android pocket — Java & official Bedrock (BDS), no root required.**
 
-<sub>Formerly MineServe Mobile · Current release <b>v1.6.1 (versionCode 72)</b> · AI Runtime <b>v1.4.9</b></sub>
+<sub>Formerly Minexa / MineServe Mobile · Current release <b>v1.6.1 (versionCode 72)</b> · AI Runtime <b>v1.4.9</b></sub>
 
 <p>
-  <a href="https://github.com/lovehutaocute/Minexa/releases"><img src="https://img.shields.io/badge/release-v1.6.1-5cc94c?style=flat-square&logo=github" alt="Release v1.6.1" /></a>
+  <a href="https://github.com/lovehutaocute/Mineoxa/releases"><img src="https://img.shields.io/badge/release-v1.6.1-5cc94c?style=flat-square&logo=github" alt="Release v1.6.1" /></a>
   <img src="https://img.shields.io/badge/Android-8.0--16%20(API%2036)-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0-16" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%2016KB-2f6feb?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/AI%20Runtime-v1.4.9-6f42c1?style=flat-square" alt="AI Runtime v1.4.9" />
@@ -20,19 +20,19 @@
 
 <p>
   <a href="./README.zh-CN.md">简体中文</a> ·
-  <a href="https://minexa.xn--fjqu03a.top/en/">Website</a> ·
+  <a href="https://mineoxa.xn--fjqu03a.top/en/">Website</a> ·
   <a href="https://manual.xn--fjqu03a.top">Chinese Manual</a> ·
   <a href="https://minexa-blog.pages.dev">Encyclopedia</a> ·
   <a href="./ARCHITECTURE.md">Architecture</a> ·
   <a href="./CHANGELOG.md">Changelog</a> ·
-  <a href="https://github.com/lovehutaocute/Minexa/releases">Download APK</a>
+  <a href="https://github.com/lovehutaocute/Mineoxa/releases">Download APK</a>
 </p>
 
 </div>
 
 ---
 
-Minexa is a native Android app (`targetSdk 36` / Android 16, `arm64-v8a`, 16 KB page-aligned) that runs Minecraft **Java and Bedrock** servers directly on your phone without root:
+Mineoxa is a native Android app (`targetSdk 36` / Android 16, `arm64-v8a`, 16 KB page-aligned) that runs Minecraft **Java and Bedrock** servers directly on your phone without root:
 
 - **Java Edition**: launches host-native runtimes (pure-Kotlin APT JDKs), PRoot Linux containers (`libproot.so`), or Pojav / FCL native JREs via `liblaunch.so` (**Java 8–25**).
 - **Bedrock Edition**: supports PowerNukkitX, PocketMine-MP (`libphploader.so`), Allay, and **Mojang's official Bedrock Dedicated Server (BDS)** via PRoot Ubuntu + `box64` translation.
@@ -49,15 +49,15 @@ Minexa is a native Android app (`targetSdk 36` / Android 16, `arm64-v8a`, 16 KB 
   </tr>
   <tr>
     <td align="center">
-      <a href="docs/assets/minexa-demo.mp4">
-        <img src="docs/assets/minexa-demo.gif" alt="Minexa v1.6.1 feature showcase animation" width="100%" />
+      <a href="docs/assets/mineoxa-demo.mp4">
+        <img src="docs/assets/mineoxa-demo.gif" alt="Mineoxa v1.6.1 feature showcase animation" width="100%" />
       </a>
       <br />
-      <sub><a href="docs/assets/minexa-demo.mp4">▶ Play HD MP4 (1280×720 · 30fps · 1.15 MB)</a></sub>
+      <sub><a href="docs/assets/mineoxa-demo.mp4">▶ Play HD MP4 (1280×720 · 30fps · 1.59 MB)</a></sub>
     </td>
     <td align="center">
       <a href="https://www.bilibili.com/video/BV1ZK15zeEMF">
-        <img src="docs/assets/bilibili-cover.jpg" alt="Minexa Bilibili demo video cover" width="100%" />
+        <img src="docs/assets/bilibili-cover.jpg" alt="Mineoxa Bilibili demo video cover" width="100%" />
       </a>
       <br />
       <sub><a href="https://www.bilibili.com/video/BV1ZK15zeEMF">▶ Watch on Bilibili (BV1ZK15zeEMF, Chinese)</a> · <a href="https://b23.tv/2AJGc2n">b23.tv</a></sub>
@@ -130,12 +130,12 @@ Minexa is a native Android app (`targetSdk 36` / Android 16, `arm64-v8a`, 16 KB 
 
 ### 1. Get the APK
 
-- **Download (recommended)**: grab `arm64-v8a` APK from [Releases](https://github.com/lovehutaocute/Minexa/releases).
+- **Download (recommended)**: grab `arm64-v8a` APK from [Releases](https://github.com/lovehutaocute/Mineoxa/releases).
 - **Build from source**:
 
 ```powershell
-git clone https://github.com/lovehutaocute/Minexa.git
-cd Minexa
+git clone https://github.com/lovehutaocute/Mineoxa.git
+cd Mineoxa
 .\gradlew.bat :app:assembleDebug
 # Output: app/build/outputs/apk/debug/
 ```
@@ -282,9 +282,9 @@ Java 11/17/21/25 (and Pojav/FCL JREs) run via `liblaunch.so` (`dlopen(libjli.so)
 
 | Site / Service | URL | Notes |
 |---|---|---|
-| **Official Website (ZH / EN)** | [minexa.xn--fjqu03a.top](https://minexa.xn--fjqu03a.top) · [/en/](https://minexa.xn--fjqu03a.top/en/) | Showcase, v1.6.1 screenshots & APK links |
+| **Official Website (ZH / EN)** | [mineoxa.xn--fjqu03a.top](https://mineoxa.xn--fjqu03a.top) · [/en/](https://mineoxa.xn--fjqu03a.top/en/) | Showcase, v1.6.1 screenshots & APK links |
 | **Official Chinese Manual** | [manual.xn--fjqu03a.top](https://manual.xn--fjqu03a.top) | 69 user & troubleshooting guides |
-| **Bilingual Encyclopedia** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/minexa-articles/) | 120 SEO articles & tutorials |
+| **Bilingual Encyclopedia** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/mineoxa-articles/) | 120 SEO articles & tutorials |
 
 ## 📄 License
 

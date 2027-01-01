@@ -118,7 +118,7 @@ class CrashReportManager(private val termux: TermuxRuntime) {
             val sb = StringBuilder()
             // ── 头部 ──
             sb.appendLine("====================================")
-            sb.appendLine("Minexa 崩溃报告")
+            sb.appendLine("Mineoxa 崩溃报告")
             sb.appendLine("时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)}")
             sb.appendLine("会话: ${session?.id ?: "unknown"}")
             sb.appendLine("退出码: $exitCode")
@@ -134,10 +134,10 @@ class CrashReportManager(private val termux: TermuxRuntime) {
             sb.appendLine("====================================")
             sb.appendLine()
 
-            // ── Minexa 应用日志（启动链路诊断：java 路径、启动命令、缺库警告）──
+            // ── Mineoxa 应用日志（启动链路诊断：java 路径、启动命令、缺库警告）──
             val appLogLines = termux.readAppLogTail()
             if (appLogLines.isNotEmpty()) {
-                sb.appendLine("--- Minexa 应用日志 (最后 ${minOf(400, appLogLines.size)} 行，共 ${appLogLines.size} 行) ---")
+                sb.appendLine("--- Mineoxa 应用日志 (最后 ${minOf(400, appLogLines.size)} 行，共 ${appLogLines.size} 行) ---")
                 appLogLines.forEach { sb.appendLine(it) }
                 sb.appendLine()
             }

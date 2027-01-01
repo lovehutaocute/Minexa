@@ -52,7 +52,7 @@ class MinexaAiRuntimeEntryPoint : AiRuntimeEntryPoint {
         versionName = RUNTIME_VERSION_NAME,
         versionCode = RUNTIME_VERSION_CODE,
         abiVersion = AiApiContract.ABI_VERSION,
-        engineName = "Minexa Native Kotlin Agent Engine"
+        engineName = "Mineoxa Native Kotlin Agent Engine"
     )
 
     override suspend fun testConnection(

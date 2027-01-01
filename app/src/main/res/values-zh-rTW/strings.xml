@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Minexa</string>
+    <string name="app_name">Mineoxa</string>
     <string name="notif_channel_id">mc_server_runtime</string>
-    <string name="notif_channel_name">Minexa 服務執行階段</string>
+    <string name="notif_channel_name">Mineoxa 服務執行階段</string>
     <string name="notif_channel_desc">顯示 Minecraft 伺服器運行狀態，關閉通知會導致服務被系統殺死</string>
     <string name="notif_title_running">MC 服務運行中</string>
     <string name="notif_text_running">點擊查看即時狀態</string>
@@ -352,7 +352,7 @@
     <string name="s573">新增本地儲存</string>
     <string name="s574">在側拉欄中找到「新增本地儲存」選項並點擊。</string>
     <string name="s575">選擇本應用</string>
-    <string name="s576">在彈出的列表中，找到並勾選「Minexa」，點擊確定。</string>
+    <string name="s576">在彈出的列表中，找到並勾選「Mineoxa」，點擊確定。</string>
     <string name="s577">開始管理檔案</string>
     <string name="s578">返回 MT 管理器主介面，在側拉欄中會出現本應用的條目，點擊即可瀏覽檔案。</string>
     <string name="s579">找到伺服器檔案</string>
@@ -931,7 +931,7 @@
     <string name="more_widgets">桌面組件</string>
     <string name="more_widgets_desc">查看組件說明與操作設定</string>
     <string name="widget_settings_title">桌面組件</string>
-    <string name="widget_settings_intro">把 Minexa 的伺服器狀態和常用操作放到桌面，打開應用後組件會自動刷新。</string>
+    <string name="widget_settings_intro">把 Mineoxa 的伺服器狀態和常用操作放到桌面，打開應用後組件會自動刷新。</string>
     <string name="widget_settings_types_title">組件類型</string>
     <string name="widget_overview_title">狀態總覽</string>
     <string name="widget_overview_size">4×1</string>
@@ -939,13 +939,13 @@
     <string name="widget_console_size">4×2</string>
     <string name="widget_mod_plugin_size">4×3</string>
     <string name="widget_settings_add_title">新增到桌面</string>
-    <string name="widget_settings_add_steps">1. 長按桌面空白處，選擇“組件”或“小部件”。\n2. 找到 Minexa，選擇需要的組件類型並拖到桌面。\n3. 按桌面啟動器提示調整組件大小。</string>
+    <string name="widget_settings_add_steps">1. 長按桌面空白處，選擇“組件”或“小部件”。\n2. 找到 Mineoxa，選擇需要的組件類型並拖到桌面。\n3. 按桌面啟動器提示調整組件大小。</string>
     <string name="widget_settings_scope_hint">當前組件使用應用內選中的伺服器核心和 Java 版本；所有組件實例共享這套選擇。</string>
     <string name="widget_settings_behavior_title">組件行為</string>
     <string name="widget_settings_actions">允許組件操作按鈕</string>
     <string name="widget_settings_actions_hint">關閉後仍顯示狀態和指標，啟動、停止、保存和備份按鈕會打開應用而不直接執行操作。</string>
     <string name="widget_settings_refresh">立即刷新組件</string>
-    <string name="widget_settings_refresh_done">已請求刷新所有 Minexa 桌面組件。</string>
+    <string name="widget_settings_refresh_done">已請求刷新所有 Mineoxa 桌面組件。</string>
     <!-- 备份页 -->
     <!-- 诊断页 -->
     <string name="diag_back_title">運行診斷</string>
@@ -1104,7 +1104,7 @@
     <string name="msg_banned_temp">已限時封禁 %1$s（%2$s）</string>
     <string name="msg_pardoned">已解除 %1$s 的封禁</string>
     <string name="msg_xp_given">已給予 %1$s %2$s 經驗</string>
-    <string name="startup_report_title">Minexa 啟動失敗報告</string>
+    <string name="startup_report_title">Mineoxa 啟動失敗報告</string>
     <string name="startup_report_time">時間: %1$s</string>
     <string name="startup_report_exception">異常: %1$s: %2$s</string>
     <string name="startup_report_no_detail">未提供詳情</string>
@@ -1119,7 +1119,7 @@
     <string name="st_mirror_test">依次嘗試下載源</string>
     <string name="st_mirror_test_running">正在測試…</string>
     <string name="st_threads_count">%1$d 執行緒</string>
-    <string name="st_feedback_subject">Minexa 意見反饋</string>
+    <string name="st_feedback_subject">Mineoxa 意見反饋</string>
     <string name="crash_title">崩潰報告</string>
     <string name="crash_empty">暫無崩潰報告</string>
     <string name="crash_finding">%1$s: %2$s</string>
@@ -2349,7 +2349,7 @@
     <string name="mirror_up_ai_name">AI 擴展與工具包</string>
     <string name="mirror_up_ai_desc">AI 註冊表清單與可動態更新的運行時 / 工具包</string>
     <string name="mirror_up_update_name">應用內版本更新</string>
-    <string name="mirror_up_update_desc">Minexa Releases 安裝包（APK）及版本更新檢查</string>
+    <string name="mirror_up_update_desc">Mineoxa Releases 安裝包（APK）及版本更新檢查</string>
     <string name="mirror_up_bds_data_name">BDS 版本中繼資料</string>
     <string name="mirror_up_bds_data_desc">基岩版歷史版本目錄、建置檔名與 SHA-256 校驗索引</string>
     <string name="mirror_up_independent_name">系統映像與非 GitHub 核心</string>
@@ -2415,7 +2415,7 @@
     <string name="easytier_guide_entry">邀請玩家</string>
     <string name="easytier_vpn_denied">沒有取得 VPN 授權，組網沒有啟動</string>
     <string name="easytier_copied">已複製組網說明，直接傳給玩家即可</string>
-    <string name="easytier_share_text">【Minexa 組網伺服器】\n1. 安裝 EasyTier 用戶端\n2. 加入網路\n   網路名稱：%1$s\n   網路密鑰：%2$s\n3. 加入後，在遊戲裡連線：%3$s</string>
+    <string name="easytier_share_text">【Mineoxa 組網伺服器】\n1. 安裝 EasyTier 用戶端\n2. 加入網路\n   網路名稱：%1$s\n   網路密鑰：%2$s\n3. 加入後，在遊戲裡連線：%3$s</string>
 
     <!-- 組網引導頁 -->
     <string name="easytier_guide_eyebrow">組網</string>
@@ -2812,10 +2812,10 @@
     <string name="set_threads_disabled_hint">已關閉平行分片，改用單連線下載</string>
     <string name="set_licenses_title">開源許可</string>
     <string name="set_licenses_subtitle">第三方元件版本、授權條款與上游原始碼位址</string>
-    <string name="set_licenses_intro">Minexa 採用 GPL-3.0 授權發布；以下第三方原生與開源元件依各自授權條款使用與分發（PRoot 以獨立子程序執行）：</string>
+    <string name="set_licenses_intro">Mineoxa 採用 GPL-3.0 授權發布；以下第三方原生與開源元件依各自授權條款使用與分發（PRoot 以獨立子程序執行）：</string>
     <string name="set_licenses_open_repo">查看上游專案</string>
     <string name="boot_fgs_blocked_title">開機自啟服務遭系統攔截</string>
-    <string name="boot_fgs_blocked_text">受系統背景限制，未能自動啟動保活服務；點擊此處開啟 Minexa 即可恢復。</string>
+    <string name="boot_fgs_blocked_text">受系統背景限制，未能自動啟動保活服務；點擊此處開啟 Mineoxa 即可恢復。</string>
 
     <!-- 獨立 Termux 終端環境與多容器終端 -->
     <string name="env_native_title">原生執行環境</string>
@@ -2859,11 +2859,11 @@
 
     <!-- 捐贈作者 -->
     <string name="donate_entry_title">捐贈作者</string>
-    <string name="donate_entry_subtitle">支持 Minexa 的持續開發與開源維護</string>
+    <string name="donate_entry_subtitle">支持 Mineoxa 的持續開發與開源維護</string>
     <string name="donate_eyebrow">SUPPORT AUTHOR</string>
     <string name="donate_title">支持與讚賞</string>
     <string name="donate_message_title">作者寄語</string>
-    <string name="donate_default_message">Minexa 是一款免費、無廣告且開源的 Android Minecraft 伺服器管理工具。如果它為你節省了時間，歡迎自願讚賞支持作者持續維護。</string>
+    <string name="donate_default_message">Mineoxa 是一款免費、無廣告且開源的 Android Minecraft 伺服器管理工具。如果它為你節省了時間，歡迎自願讚賞支持作者持續維護。</string>
     <string name="donate_qr_title">讚賞收款碼</string>
     <string name="donate_channel_wechat">微信讚賞</string>
     <string name="donate_channel_alipay">支付寶</string>
@@ -3240,7 +3240,7 @@
     <string name="auto_thermal_level_label">觸發溫控等級（及以上）</string>
 
     <!-- Android 快捷設定方塊 -->
-    <string name="qs_tile_default_label">Minexa 伺服器</string>
+    <string name="qs_tile_default_label">Mineoxa 伺服器</string>
     <string name="qs_tile_no_server">未安裝核心</string>
     <string name="qs_tile_running_players">執行中 · %1$d/%2$d</string>
     <string name="qs_tile_standby">待機喚醒中</string>
@@ -3248,7 +3248,7 @@
     <string name="qs_tile_settings_title">下拉快捷設定方塊</string>
     <string name="qs_tile_settings_desc">新增至系統下拉控制中心，隨時檢視線上人數並一鍵啟停伺服器（遵循下方「允許操作按鈕」權限開關）。</string>
     <string name="qs_tile_add_btn">新增至下拉快捷設定</string>
-    <string name="qs_tile_add_manual_steps">下拉通知列進入「編輯快捷開關」，將「Minexa 伺服器」拖入控制中心即可使用。</string>
+    <string name="qs_tile_add_manual_steps">下拉通知列進入「編輯快捷開關」，將「Mineoxa 伺服器」拖入控制中心即可使用。</string>
     <string name="qs_tile_add_result_added">已新增至系統下拉快捷設定</string>
     <string name="qs_tile_add_result_already">方塊已在系統快捷設定中</string>
     <string name="qs_tile_add_result_declined">已取消新增，您仍可從下拉列手動拖入</string>

@@ -95,13 +95,16 @@ internal data class ReleaseSource(
 )
 
 object AppUpdateService {
-    private const val REPO = "lovehutaocute/Minexa"
+    private const val REPO = "lovehutaocute/Mineoxa"
     private const val API = "https://api.github.com/repos/$REPO/releases/latest"
     private const val ATOM_FEED = "https://github.com/$REPO/releases.atom"
     const val PROJECT_URL = "https://github.com/$REPO"
-    private const val PRIMARY_APK_NAME = "Minexa-arm64-v8a-release.apk"
-    private const val LEGACY_APK_NAME = "MineServeMobile-arm64-v8a-release.apk"
-    private const val USER_AGENT = "Minexa-Android"
+    private const val PRIMARY_APK_NAME = "Mineoxa-arm64-v8a-release.apk"
+    private val LEGACY_APK_NAMES = listOf(
+        "Minexa-arm64-v8a-release.apk",
+        "MineServeMobile-arm64-v8a-release.apk"
+    )
+    private const val USER_AGENT = "Mineoxa-Android"
 
     private const val CONNECT_TIMEOUT_MS = 4_500
     private const val READ_TIMEOUT_MS = 6_000
@@ -584,7 +587,9 @@ object AppUpdateService {
         val tag = normalizeVersion(rawTag)
         if (!isValidVersionTag(tag)) return null
         val apk = dto.assets.firstOrNull { it.name.equals(PRIMARY_APK_NAME, ignoreCase = true) }
-            ?: dto.assets.firstOrNull { it.name.equals(LEGACY_APK_NAME, ignoreCase = true) }
+            ?: LEGACY_APK_NAMES.firstNotNullOfOrNull { legacy ->
+                dto.assets.firstOrNull { it.name.equals(legacy, ignoreCase = true) }
+            }
             ?: dto.assets.firstOrNull {
                 it.name.contains("arm64", ignoreCase = true) && it.name.endsWith(".apk", ignoreCase = true)
             }
@@ -622,11 +627,11 @@ object AppUpdateService {
             if (!isValidVersionTag(tag)) continue
             val notes = contentRegex.find(block)?.groupValues?.getOrNull(1)?.let(::htmlToPlainText).orEmpty()
             val primaryUrl = "$PROJECT_URL/releases/download/$rawTag/$PRIMARY_APK_NAME"
-            val legacyUrl = "$PROJECT_URL/releases/download/$rawTag/$LEGACY_APK_NAME"
+            val legacyUrls = LEGACY_APK_NAMES.flatMap { downloadUrls("$PROJECT_URL/releases/download/$rawTag/$it") }
             val candidate = AppRelease(
                 tag = tag,
                 notes = notes,
-                apkUrls = (downloadUrls(primaryUrl) + downloadUrls(legacyUrl)).distinct(),
+                apkUrls = (downloadUrls(primaryUrl) + legacyUrls).distinct(),
                 releaseUrl = "$PROJECT_URL/releases/tag/$rawTag"
             )
             if (best == null || compare(candidate.tag, best.tag) > 0) {

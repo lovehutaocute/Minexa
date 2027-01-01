@@ -1,4 +1,4 @@
-package com.mineserve.mobile.server
+﻿package com.mineserve.mobile.server
 
 import android.content.Context
 import android.content.pm.PackageManager

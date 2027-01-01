@@ -197,7 +197,7 @@ object ServerLaunchFiles {
                 userJvmArgs.writeText(
                     """
                     # Xmx and Xms set the maximum and minimum RAM usage, respectively.
-                    # Minexa 会优先使用界面配置的内存上限；此文件供手动或命令行启动参考。
+                    # Mineoxa 会优先使用界面配置的内存上限；此文件供手动或命令行启动参考。
                     # -Xmx4G
                     """.trimIndent() + "\n"
                 )

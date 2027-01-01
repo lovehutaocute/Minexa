@@ -24,7 +24,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
-import com.mineserve.mobile.ui.components.skinTile
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -66,7 +65,6 @@ import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.data.NetworkState
 import com.mineserve.mobile.data.skin.SkinTileSlots
 import com.mineserve.mobile.ui.components.SkinBackdrop
-import com.mineserve.mobile.ui.components.skinTileOverlay
 import com.mineserve.mobile.ui.screens.BackupScreen
 import com.mineserve.mobile.ui.screens.DashboardScreen
 import com.mineserve.mobile.ui.screens.DiagnosticsScreen
@@ -344,17 +342,12 @@ fun McApp() {
             // 二级及更深页面不显示底部导航栏：Scaffold 因此不再下发底部 padding，
             // 内容区自然铺满到屏幕底部（原先预留的那一条高度直接还给内容）。
             if (!deepLevel) {
-                // 主题包带背景图时底栏半透明，让整屏插画一直铺到导航条后面；
-                // 没有背景图就保持原样不透明（半透明叠纯色底没有意义）。
-                // 毛玻璃开启时改为「模糊背景 + 薄雾」：底栏真正磨砂化，而不是单纯降透明度。
                 val skin = com.mineserve.mobile.ui.theme.LocalSkin.current
                 val glass = com.mineserve.mobile.ui.theme.LocalGlassEnabled.current
-                // 底栏贴图（v2 `assets.navbar`）：有图就让容器色退位，图铺满整条（含手势条）。
-                val navTile = com.mineserve.mobile.ui.components.skinTile(SkinTileSlots.NAVBAR) != null
-                val navBg = when {
-                    navTile -> androidx.compose.ui.graphics.Color.Transparent
-                    glass -> androidx.compose.ui.graphics.Color.Transparent
-                    else -> skin.scheme.surface
+                val navBg = if (glass) {
+                    androidx.compose.ui.graphics.Color.Transparent
+                } else {
+                    skin.scheme.surface.copy(alpha = skin.cardAlpha.coerceIn(0.35f, 1f))
                 }
                 // 紧凑底栏（56dp 内容区，较 Material3 默认 80dp 节省 24dp 高度）
                 Column(
@@ -363,25 +356,12 @@ fun McApp() {
                         .background(navBg)
                         .frostedGlass(
                             shape = androidx.compose.ui.graphics.RectangleShape,
-                            enabled = glass,
-                            tint = if (navTile) {
-                                if (skin.assets.background != null) androidx.compose.ui.graphics.Color.Transparent
-                                else skin.ext.glassTop.copy(alpha = 0.28f)
-                            } else null,
-                            withRim = !navTile
-                        )
-                        .then(
-                            if (!glass && navTile) Modifier.background(skin.ext.glassTop)
-                            else Modifier
-                        )
-                        .skinTileOverlay(
-                            SkinTileSlots.NAVBAR,
-                            androidx.compose.ui.graphics.RectangleShape
+                            enabled = glass
                         )
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         .navigationBarsPadding()
                 ) {
-                    if (!navTile && !glass) {
+                    if (!glass) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -458,7 +438,7 @@ fun McApp() {
 
             // 全局悬浮返回键：只在二级及更深层级出现，固定在左上角、压在所有滚动内容之上。
             // 位置与 BackBar / HeaderBlock 预留的占位完全重合（见 FloatingBackButton）。
-            if (deepLevel) {
+            if (deepLevel && current?.page != SubPage.WorldMap) {
                 FloatingBackButton(
                     onClick = invokeBack,
                     modifier = Modifier
@@ -780,17 +760,34 @@ private fun CompactNavItem(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     if (featured) {
+        val skin = com.mineserve.mobile.ui.theme.LocalSkin.current
+        // 未选中时严格保持中性文字与图标色（不沾染 Indigo 选中态），仅用轻描边胶囊 + 角落薄荷星点体现「特色入口」；
+        // 选中时切换为实心主题色渐变胶囊 + 纯白图标 + 主题色粗体文字，选中与未选中一眼区分。
         val pillBg = if (selected) {
             androidx.compose.ui.graphics.Brush.linearGradient(
-                listOf(Indigo, Indigo.copy(alpha = 0.82f))
+                listOf(Indigo, Indigo.copy(alpha = 0.84f))
             )
         } else {
+            val neutralSurface = if (skin.isDark) {
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+            }
             androidx.compose.ui.graphics.Brush.linearGradient(
-                listOf(Indigo.copy(alpha = 0.18f), indicatorColor.copy(alpha = 0.32f))
+                listOf(neutralSurface, neutralSurface)
             )
         }
-        val iconColor = if (selected) androidx.compose.ui.graphics.Color.White else Indigo
-        val textColor = if (selected) Indigo else Indigo.copy(alpha = 0.92f)
+        val iconColor = if (selected) {
+            androidx.compose.ui.graphics.Color.White
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        val textColor = if (selected) Indigo else Muted
+        val borderColor = if (selected) {
+            androidx.compose.ui.graphics.Color.Transparent
+        } else {
+            com.mineserve.mobile.ui.theme.Line.copy(alpha = if (skin.isDark) 0.9f else 0.85f)
+        }
         Column(
             modifier = modifier
                 .fillMaxHeight()
@@ -808,12 +805,12 @@ private fun CompactNavItem(
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = 48.dp, height = 28.dp)
+                    .size(width = 46.dp, height = 27.dp)
                     .clip(CircleShape)
                     .background(pillBg)
                     .border(
                         width = if (selected) 0.dp else 1.dp,
-                        color = if (selected) androidx.compose.ui.graphics.Color.Transparent else Indigo.copy(alpha = 0.45f),
+                        color = borderColor,
                         shape = CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -826,13 +823,28 @@ private fun CompactNavItem(
                         selected = selected
                     )
                 }
+                // 未选中时的极小特色星点：提示这是主推建服入口，但绝不误导为“当前所在页”
+                if (!selected) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 6.dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(com.mineserve.mobile.ui.theme.Mint)
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = label,
                 color = textColor,
                 fontSize = 10.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                fontWeight = if (selected) {
+                    androidx.compose.ui.text.font.FontWeight.Bold
+                } else {
+                    androidx.compose.ui.text.font.FontWeight.Medium
+                },
                 lineHeight = 12.sp,
                 maxLines = 1,
                 softWrap = false
@@ -885,7 +897,6 @@ private fun CompactNavItem(
     }
 }
 
-/** 底部导航图标：主题包给了自定义图标贴图就画彩色原图，没给就回退到默认线性 Icon。 */
 @Composable
 private fun NavTabIcon(
     slot: String,
@@ -893,15 +904,15 @@ private fun NavTabIcon(
     contentDescription: String,
     selected: Boolean
 ) {
-    val tile = skinTile(slot)
-    if (tile != null) {
+    val customIcon = com.mineserve.mobile.ui.theme.LocalSkin.current.assets.bottomBarIcons[slot]
+    if (customIcon != null) {
         Image(
-            bitmap = tile.bitmap,
+            bitmap = customIcon,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = Modifier
-                .size(24.dp)
-                .alpha(if (selected) 1f else 0.90f)
+                .size(22.dp)
+                .alpha(if (selected) 1f else 0.76f)
         )
     } else {
         Icon(fallbackIcon, contentDescription = contentDescription, modifier = Modifier.size(21.dp))

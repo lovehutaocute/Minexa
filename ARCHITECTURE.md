@@ -1,6 +1,6 @@
-# Minexa 技术架构
+# Mineoxa 技术架构
 
-> 本文记录 Minexa（当前 **v1.6.1 / versionCode 72**，`targetSdk 36`，`arm64-v8a`，16 KB 页对齐）的运行时链路、容器治理、并发不变量与 1.6.0～1.6.1 架构演进。
+> 本文记录 Mineoxa（当前 **v1.6.1 / versionCode 72**，`targetSdk 36`，`arm64-v8a`，16 KB 页对齐）的运行时链路、容器治理、并发不变量与 1.6.0～1.6.1 架构演进。
 > 相关文档：[简体中文 README](./README.zh-CN.md) · [English README](./README.md) · [更新日志](./CHANGELOG.md)
 
 ## 目录
@@ -20,7 +20,7 @@
 
 ## 范围
 
-Minexa 在无 Root 的 Android 设备上运行 Minecraft 服务端进程。它不是内核容器，也不会修改 Android 系统权限：运行时、Java 包、世界和服务端进程均归应用沙盒所有。
+Mineoxa 在无 Root 的 Android 设备上运行 Minecraft 服务端进程。它不是内核容器，也不会修改 Android 系统权限：运行时、Java 包、世界和服务端进程均归应用沙盒所有。
 
 ## 运行时与进程链路
 

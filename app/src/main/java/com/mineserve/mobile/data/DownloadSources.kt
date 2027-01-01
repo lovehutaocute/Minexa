@@ -449,4 +449,76 @@ object MirrorUrlResolver {
             else -> (proxied + rawGithubUrl).distinct()
         }
     }
+
+    /**
+     * 为 Modrinth API (`https://api.modrinth.com/v2/...`) 生成按当前地区与下载源排序的候选地址。
+     * 国内环境优先尝试 MCIM 国内镜像（`mod.mcimirror.top`），失败自动无缝回退官方 API；
+     * 国际环境或手动选 GitHub 直连时优先官方 API，镜像兜底。
+     */
+    fun modrinthApiUrls(
+        officialUrl: String,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        isChinese: Boolean = isChineseLocale()
+    ): List<String> {
+        if (!officialUrl.startsWith("https://api.modrinth.com/")) return listOf(officialUrl)
+        val suffix = officialUrl.removePrefix("https://api.modrinth.com/")
+        val mcimUrl = "https://mod.mcimirror.top/modrinth/$suffix"
+        val effective = effectiveMirror(mirror, isChinese)
+        return if (effective == DownloadMirror.GitHub) {
+            listOf(officialUrl, mcimUrl)
+        } else {
+            listOf(mcimUrl, officialUrl)
+        }.distinct()
+    }
+
+    /**
+     * 为 Modrinth CDN (`https://cdn.modrinth.com/...`) 生成多源下载候选列表。
+     */
+    fun modrinthCdnSources(
+        officialUrl: String,
+        mirror: DownloadMirror = DownloadPrefs.downloadMirror(),
+        isChinese: Boolean = isChineseLocale()
+    ): List<DownloadSource> {
+        if (!officialUrl.startsWith("https://cdn.modrinth.com/")) {
+            return listOf(DownloadSource(labelForUrl(officialUrl), officialUrl))
+        }
+        val suffix = officialUrl.removePrefix("https://cdn.modrinth.com/")
+        val mcimUrl = "https://mod.mcimirror.top/cdn.modrinth.com/$suffix"
+        val effective = effectiveMirror(mirror, isChinese)
+        return if (effective == DownloadMirror.GitHub) {
+            listOf(
+                DownloadSource("Modrinth 官方源", officialUrl),
+                DownloadSource("MCIM 国内镜像", mcimUrl)
+            )
+        } else {
+            listOf(
+                DownloadSource("MCIM 国内镜像", mcimUrl),
+                DownloadSource("Modrinth 官方源", officialUrl)
+            )
+        }
+    }
+
+    /**
+     * 为 GeyserMC 官方下载站生成下载候选列表。
+     */
+    fun geyserDownloadSources(officialUrl: String): List<DownloadSource> = listOf(
+        DownloadSource("GeyserMC 官方 CDN", officialUrl)
+    )
+
+    /** 根据 URL 生成简短易懂的来源标签（供安装进度条显示）。 */
+    fun labelForUrl(url: String): String = when {
+        url.contains("mcimirror.top") -> "MCIM 国内镜像"
+        url.contains("bmclapi2.bangbang93.com") -> "BMCLAPI 国内镜像"
+        url.contains("gitee.com") -> "Gitee 国内源"
+        url.contains("gitcode.com") -> "GitCode 国内源"
+        url.contains("ghfast.top") || url.contains("gh-proxy") || url.contains("ghproxy") -> "GitHub 加速镜像"
+        url.contains("modrinth.com") -> "Modrinth 官方源"
+        url.contains("geysermc.org") -> "GeyserMC 官方源"
+        url.contains("papermc.io") -> "PaperMC 官方源"
+        url.contains("purpurmc.org") -> "PurpurMC 官方源"
+        url.contains("fabricmc.net") -> "Fabric 官方源"
+        url.contains("neoforged.net") -> "NeoForge 官方源"
+        url.contains("github.com") -> "GitHub 官方源"
+        else -> "官方下载源"
+    }
 }

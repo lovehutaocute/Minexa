@@ -206,7 +206,7 @@ class EasyTierVpnService : VpnService() {
     private fun buildTun(ipv4: String, prefix: Int): ParcelFileDescriptor? {
         val safePrefix = prefix.coerceIn(0, 32)
         val builder = Builder()
-            .setSession("Minexa EasyTier")
+            .setSession("Mineoxa EasyTier")
             .addAddress(ipv4, safePrefix)
             .addDnsServer("223.5.5.5")
             .addDnsServer("114.114.114.114")

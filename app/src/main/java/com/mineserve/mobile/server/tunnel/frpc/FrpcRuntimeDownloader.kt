@@ -176,7 +176,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Minexa")
+            setRequestProperty("User-Agent", "Mineoxa")
         }
         try {
             val code = connection.responseCode
@@ -228,7 +228,7 @@ internal class FrpcRuntimeDownloader(private val runtime: FrpcRuntime) {
             connectTimeout = 12_000
             readTimeout = 12_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Minexa")
+            setRequestProperty("User-Agent", "Mineoxa")
         }
         try {
             val code = connection.responseCode

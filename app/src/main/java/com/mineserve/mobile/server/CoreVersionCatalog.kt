@@ -455,7 +455,7 @@ internal class CoreVersionCatalog(
         val conn = URL("$url.sha1").openConnection() as HttpURLConnection
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
-        conn.setRequestProperty("User-Agent", "Minexa/1.0")
+        conn.setRequestProperty("User-Agent", "Mineoxa/1.0")
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
             conn.inputStream.bufferedReader().use { it.readText() }
@@ -474,7 +474,7 @@ internal class CoreVersionCatalog(
         try {
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
-            conn.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
+            conn.setRequestProperty("User-Agent", "Mineoxa/1.0 (Android)")
             val code = conn.responseCode
             if (code !in 200..299) throw RuntimeException("HTTP $code")
             return conn.inputStream.bufferedReader().use { it.readText() }
@@ -492,7 +492,7 @@ internal class CoreVersionCatalog(
             try {
                 conn.connectTimeout = 15_000 + attempt * 10_000
                 conn.readTimeout = 30_000 + attempt * 10_000
-                conn.setRequestProperty("User-Agent", "Minexa/1.0")
+                conn.setRequestProperty("User-Agent", "Mineoxa/1.0")
                 conn.setRequestProperty("Accept", "application/json")
                 conn.instanceFollowRedirects = true
 

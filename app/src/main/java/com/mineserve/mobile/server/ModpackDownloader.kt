@@ -44,7 +44,7 @@ internal object ModpackDownloader {
     private const val MAX_REDIRECTS = 5
     private const val DEFAULT_MIN_PARALLELISM = 4
     private const val DEFAULT_MAX_PARALLELISM = 8
-    private const val USER_AGENT = "Minexa/1.5"
+    private const val USER_AGENT = "Mineoxa/1.5"
 
     init {
         ensureKeepAlivePoolConfigured()

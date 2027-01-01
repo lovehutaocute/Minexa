@@ -364,6 +364,31 @@ internal class ServerLifecycleOrchestrator(
         val launchVendor = config.selectedJavaVendor
         val (effectiveLaunchJava, finalLaunchJava) = launchPlan.resolveLaunchJava(config, coreType, mcVersion)
 
+        // Geyser 启动前自动更新（仅启用开关且已装 Geyser 时执行；24h 节流 + 8s 超时不阻塞启动）
+        if (activeCore?.autoUpdateGeyser == true && GeyserSetupManager.findInstalledGeyserJar(serverDir) != null) {
+            runCatching {
+                val updateRes = GeyserAutoUpdater.checkAndUpdateIfNeeded(
+                    serverDir = serverDir,
+                    core = coreType,
+                    mcVersion = mcVersion,
+                    force = false,
+                    onLog = { termux.emitLog(it) }
+                )
+                if (updateRes.checked && !updateRes.updated) {
+                    Log.d(TAG, "Geyser pre-launch check: ${updateRes.message}")
+                }
+            }
+        }
+        // 启动前幂等校准 Geyser config.yml（确保 auth-type: floodgate 与端口设置生效）
+        val hadGeyserConfigBeforeLaunch = GeyserPlatform.forCore(coreType)
+            ?.let { File(serverDir, it.configRelPath).isFile } == true
+        if (GeyserSetupManager.patchGeyserConfigIfNeeded(serverDir, coreType)) {
+            termux.emitLog("[Mineoxa] 已自动校准 Geyser config.yml（Floodgate 免正版直连）")
+        }
+        if (launchVendor != JavaVendor.Proot && GeyserSetupManager.findInstalledGeyserJar(serverDir) != null) {
+            termux.emitLog("[Mineoxa] 提示：基岩版 1.26.60+ 强制使用 NetherNet（依赖 glibc 的 WebRTC 原生库），Pojav 原生 Java 仅支持旧版 RakNet；若基岩端提示 Terracotta / InitialConnection-149，请在「依赖与环境管理」切换到 PRoot · Java 启动")
+        }
+
         termux.autoRepairRuntime(
             javaVersion = finalLaunchJava,
             needsFonts = coreType == ServerCore.Forge || coreType == ServerCore.NeoForge,
@@ -407,6 +432,20 @@ internal class ServerLifecycleOrchestrator(
             onExit = createExitHandler(config, dirName, jarPath)
         )
         repo.updateServerState { markRunningIfAlive(it) }
+
+        // 首次启动且已安装 Geyser 但尚未生成 config.yml 时，异步等待生成后自动补丁
+        if (!hadGeyserConfigBeforeLaunch && GeyserSetupManager.findInstalledGeyserJar(serverDir) != null) {
+            controllerScope.launch(Dispatchers.IO) {
+                repeat(20) {
+                    delay(3_000L)
+                    if (!termux.isMcRunning()) return@launch
+                    if (GeyserSetupManager.patchGeyserConfigIfNeeded(serverDir, coreType)) {
+                        termux.emitLog("[Mineoxa] 已自动校准首次生成的 Geyser config.yml（Floodgate + RakNet 监听）；若基岩端首次无法直连，重启一次服务端即可生效")
+                        return@launch
+                    }
+                }
+            }
+        }
     }
 
     private fun markRunningIfAlive(state: ServerState): ServerState {

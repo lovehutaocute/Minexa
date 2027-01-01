@@ -1695,30 +1695,6 @@ private fun StartStopBar(
         val rightWidth = half * split
 
         // ── 左：启动（未运行）→ 强制停止（运行中）──
-        // 主题包给了 `assets.accent`（启动条插画）时，未运行的整条按钮铺这张图；
-        // 运行中随着 split 动画把图淡出、换成珊瑚色描边 + 红字 —— 停止/强停的警示语义
-        // 不能被主题改掉，所以插画只在「可以启动」这个状态出现。
-        val accentArt = LocalSkin.current.assets.accent
-        val accentOverflow = LocalSkin.current.assets.accentOverflow
-        // 组件贴图（v2 `assets.startButton`）比 accent 插画更具体：它是「按钮皮肤」，
-        // 尺寸和圆角都对得上；accent 是一整条插画，两者同时给时优先贴图。
-        val startTile = hasSkinTile(SkinTileSlots.START_BUTTON)
-
-        // 溢出层：画在按钮本体**之外**（不受按钮 clip 约束），让插画能探出上下边缘。
-        // 只在未运行、且主题包把 accent 声明成 overflow 时出现；按钮本体因此不再画图。
-        if (accentArt != null && accentOverflow) {
-            Image(
-                bitmap = accentArt,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .width(leftWidth * ACCENT_OVERFLOW_WIDTH_SCALE)
-                    .fillMaxHeight(ACCENT_OVERFLOW_HEIGHT_SCALE)
-                    .alpha((1f - split) * if (!isRunning && !startEnabled) 0.45f else 1f)
-            )
-        }
-
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -1727,7 +1703,6 @@ private fun StartStopBar(
                 .pressScale(pressedScale = 0.97f, enabled = if (isRunning) !forceStopInFlight else startEnabled)
                 .alpha(if (!isRunning && !startEnabled) 0.45f else 1f)
                 .clip(shape)
-                .skinTileOverlay(SkinTileSlots.START_BUTTON, shape, tint = Mint)
                 .border(BorderStroke(1.5.dp, leftBorder), shape)
                 .clickable(
                     enabled = if (isRunning) !forceStopInFlight else startEnabled,
@@ -1738,26 +1713,11 @@ private fun StartStopBar(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (startTile) {
-                // 贴图已由上面的 modifier 画好，这里什么都不加。
-            } else if (accentArt != null && !accentOverflow) {
-                Image(
-                    bitmap = accentArt,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .alpha(1f - split)
-                        // 同 Hero：插画自带透明圆角，放大一点把它推出按钮边界。
-                        .scale(1.06f),
-                    contentScale = ContentScale.Crop
-                )
-            } else if (accentArt == null) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .background(leftContainer)
-                )
-            }
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(leftContainer)
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     // 图标族统一：全工程 170 处图标均为 Outlined 线性风格，

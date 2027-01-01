@@ -84,7 +84,7 @@ class CrashKnowledgeBase(private val context: Context) {
             // 与下载层同样的坑：默认 gzip 会让 Content-Length 与实际字节不一致，
             // 这里用 identity 保证「读多少就是多少」，便于体积上限判断。
             setRequestProperty("Accept-Encoding", "identity")
-            setRequestProperty("User-Agent", "Minexa-CrashKB/1")
+            setRequestProperty("User-Agent", "Mineoxa-CrashKB/1")
         }
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
@@ -147,8 +147,8 @@ class CrashKnowledgeBase(private val context: Context) {
          * `docs/crash-rules-pack.json`，这两个地址即自动生效；App 侧不需要发版。
          */
         private val SOURCES = listOf(
-            "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/docs/crash-rules-pack.json",
-            "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/docs/crash-rules-pack.json"
+            "https://cdn.jsdelivr.net/gh/lovehutaocute/Mineoxa@master/docs/crash-rules-pack.json",
+            "https://raw.githubusercontent.com/lovehutaocute/Mineoxa/master/docs/crash-rules-pack.json"
         )
     }
 }

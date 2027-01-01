@@ -1092,9 +1092,11 @@ class McViewModel(
             scope = viewModelScope,
             config = config,
             controller = controller,
+            serverDirFor = { dir -> repo.termuxRuntime.serverDirFor(dir) },
             propertiesManager = propertiesManager,
             pnxConfigManager = PowerNukkitXConfigManager(repo.termuxRuntime),
             installedJava = installedJava,
+            javaOperation = javaOperation,
             installedPhp = installedPhp,
             bdsEnvStatus = bdsEnvStatus,
             installJava = ::installJava,
@@ -1108,6 +1110,15 @@ class McViewModel(
 
     val guidedSetupExecution: StateFlow<SetupExecutionState> get() = guidedSetupDelegate.execution
 
+    val geyserCompatibility: StateFlow<Map<ServerCore, com.mineserve.mobile.server.GeyserCompatibilityInfo>>
+        get() = guidedSetupDelegate.geyserCompat
+
+    /** 引导式建服专用：静默拉取版本列表与 Geyser 兼容表，绝不触发全局 Snackbar 提示 */
+    fun loadVersionsForGuided(core: ServerCore, force: Boolean = false) {
+        coreVersionsDelegate.loadVersions(core, force)
+        guidedSetupDelegate.loadGeyserCompatibility(core, force)
+    }
+
     fun computeDeviceRamRecommendation(): RamRecommendation =
         guidedSetupDelegate.computeDeviceRamRecommendation()
 
@@ -1120,6 +1131,42 @@ class McViewModel(
     fun resetGuidedSetup() = guidedSetupDelegate.resetExecution()
 
     fun cancelGuidedSetup() = guidedSetupDelegate.cancelExecution()
+
+    /** 检测指定服务器目录是否已安装 Geyser（供插件/模组页展示自动更新卡片） */
+    fun hasGeyserInstalled(dirName: String): Boolean {
+        if (dirName.isBlank()) return false
+        return com.mineserve.mobile.server.GeyserSetupManager.findInstalledGeyserJar(
+            repo.termuxRuntime.serverDirFor(dirName)
+        ) != null
+    }
+
+    /** 切换指定服务器的「启动前自动更新 Geyser」开关 */
+    fun setAutoUpdateGeyser(coreName: String, enabled: Boolean) {
+        updateConfig { cur ->
+            cur.copy(
+                installedCores = cur.installedCores.map { c ->
+                    if (c.name == coreName) c.copy(autoUpdateGeyser = enabled) else c
+                }
+            )
+        }
+    }
+
+    /** 手动立即检查并更新 Geyser */
+    fun checkGeyserUpdateNow(coreName: String) {
+        val core = config.value.installedCores.firstOrNull { it.name == coreName } ?: return
+        val dir = repo.termuxRuntime.serverDirFor(core.dirName)
+        viewModelScope.launch {
+            _messageFlow.tryEmit("正在检查 Geyser 更新…")
+            val res = com.mineserve.mobile.server.GeyserAutoUpdater.checkAndUpdateIfNeeded(
+                serverDir = dir,
+                core = core.core,
+                mcVersion = core.version,
+                force = true,
+                onLog = { repo.termuxRuntime.emitLog(it) }
+            )
+            _messageFlow.tryEmit(res.message)
+        }
+    }
 
     // ── 原生世界地图浏览器 ───────────────────────────────────────
 

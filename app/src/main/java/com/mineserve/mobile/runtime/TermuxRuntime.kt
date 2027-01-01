@@ -203,7 +203,7 @@ class TermuxRuntime(context: Context) {
     fun endInstallCapture(): List<String> = logger.endInstallCapture()
 
     /**
-     * 读取应用侧日志的尾部若干行，供崩溃报告补充「Minexa 视角」的上下文。
+     * 读取应用侧日志的尾部若干行，供崩溃报告补充「Mineoxa 视角」的上下文。
      * 文件不存在或为空时返回空列表（调用方据此区分「没有」和「空」）。
      */
     fun readAppLogTail(maxLines: Int = 400): List<String> = logger.readAppLogTail(maxLines)

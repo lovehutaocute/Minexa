@@ -112,7 +112,6 @@ import com.mineserve.mobile.ui.SubPageTopHeader
 import com.mineserve.mobile.ui.TonalSurfaceCard
 import com.mineserve.mobile.ui.TrustStoreRepairUi
 import com.mineserve.mobile.ui.components.skinButtonColors
-import com.mineserve.mobile.ui.components.skinTile
 import com.mineserve.mobile.ui.components.skinTileOverlay
 import com.mineserve.mobile.ui.theme.Coral
 import com.mineserve.mobile.ui.theme.CoralSoft
@@ -302,7 +301,6 @@ fun CrashReportDialog(
     val dialogMaxHeight = (screenH * 0.88f).dp.coerceAtMost(720.dp)
     val dialogMinHeight = minOf(380.dp, dialogMaxHeight)
     val skin = LocalSkin.current
-    val hasDialogTile = skinTile(SkinTileSlots.DIALOG) != null
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -312,16 +310,12 @@ fun CrashReportDialog(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .widthIn(max = 580.dp)
-                .heightIn(min = dialogMinHeight, max = dialogMaxHeight)
-                .then(
-                    if (hasDialogTile) Modifier.skinTileOverlay(SkinTileSlots.DIALOG, McShape.Dialog)
-                    else Modifier
-                ),
+                .heightIn(min = dialogMinHeight, max = dialogMaxHeight),
             shape = McShape.Dialog,
-            color = if (hasDialogTile) Color.Transparent else MaterialTheme.colorScheme.surface,
-            border = if (hasDialogTile) null else BorderStroke(1.dp, skin.ext.cardRim),
-            tonalElevation = if (hasDialogTile) 0.dp else 4.dp,
-            shadowElevation = if (hasDialogTile) 0.dp else 12.dp
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, skin.ext.cardRim),
+            tonalElevation = 4.dp,
+            shadowElevation = 12.dp
         ) {
             Column(Modifier.fillMaxSize()) {
                 // ── 顶部标题栏 ────────────────────────────────────────────

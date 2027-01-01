@@ -53,7 +53,7 @@ object MirrorSpeedTest {
     /** 同时探测的目标数。太高会让本就拥塞的移动网络把每个连接都拖到超时。 */
     private const val MAX_CONCURRENT = 6
 
-    private const val USER_AGENT = "Minexa/1.0 (Android)"
+    private const val USER_AGENT = "Mineoxa/1.0 (Android)"
 
     /** GitHub 加速镜像（不含已失效项，也不含 Auto）。 */
     fun githubTargets(): List<Target> = DownloadMirror.active.map { mirror ->

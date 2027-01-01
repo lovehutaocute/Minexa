@@ -19,7 +19,7 @@ import java.util.Locale
  */
 object TermuxAptClient {
 
-    private const val USER_AGENT = "Debian APT-HTTP/1.3 (Minexa)"
+    private const val USER_AGENT = "Debian APT-HTTP/1.3 (Mineoxa)"
     private const val INDEX_CACHE_TTL_MS = 6L * 60 * 60 * 1000
     private const val CONNECT_TIMEOUT_MS = 12_000
     private const val READ_TIMEOUT_MS = 25_000

@@ -75,7 +75,7 @@ class StandbyPingListenerTest {
             assertTrue(respLen > 10)
             assertEquals(0x00, readVarInt(inp))
             val jsonStr = readString(inp)
-            assertTrue(jsonStr.contains("Minexa Standby"))
+            assertTrue(jsonStr.contains("Mineoxa Standby"))
             assertTrue(jsonStr.contains("Survival"))
         }
 

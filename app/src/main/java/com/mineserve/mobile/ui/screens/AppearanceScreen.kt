@@ -37,10 +37,13 @@ import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Colorize
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Style
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +54,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -87,6 +92,8 @@ import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.skin.AppearanceColorRole
 import com.mineserve.mobile.data.skin.AppearancePresets
+import com.mineserve.mobile.data.skin.CARD_ALPHA_MAX
+import com.mineserve.mobile.data.skin.CARD_ALPHA_MIN
 import com.mineserve.mobile.data.skin.formatRgbHex
 import com.mineserve.mobile.data.skin.parseHexColor
 import com.mineserve.mobile.ui.CardHeaderRow
@@ -615,6 +622,302 @@ fun AppearanceScreen(
                             scope.launch { repo.setGlass(on) }
                         }
                     )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = Line.copy(alpha = 0.65f)
+                )
+
+                val currentCardAlpha = (appearance.cardAlpha ?: skin.cardAlpha)
+                    .coerceIn(CARD_ALPHA_MIN, CARD_ALPHA_MAX)
+                var sliderAlpha by remember(currentCardAlpha) { mutableFloatStateOf(currentCardAlpha) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "卡片不透明度",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "${(sliderAlpha * 100f).roundToInt()}%",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Indigo
+                    )
+                    if (appearance.cardAlpha != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "重置",
+                            fontSize = 11.sp,
+                            color = Muted,
+                            modifier = Modifier
+                                .clip(McShape.Chip)
+                                .clickable {
+                                    haptic()
+                                    sliderAlpha = CARD_ALPHA_MAX
+                                    scope.launch { repo.setCardAlpha(null) }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Slider(
+                    value = sliderAlpha,
+                    onValueChange = { sliderAlpha = it },
+                    onValueChangeFinished = {
+                        val value = if (sliderAlpha >= 0.995f) null else sliderAlpha
+                        scope.launch { repo.setCardAlpha(value) }
+                    },
+                    valueRange = CARD_ALPHA_MIN..CARD_ALPHA_MAX,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Indigo,
+                        activeTrackColor = Indigo,
+                        inactiveTrackColor = Line
+                    )
+                )
+            }
+
+            // ── ③b 高级视觉微调（默认折叠，保持页面清爽）──────────────────
+            var showAdvancedEffects by remember { mutableStateOf(false) }
+            val hasAdvancedOverride = appearance.backgroundBlurPercent != null ||
+                appearance.backgroundScrimPercent != null ||
+                !appearance.dynamicWallpaperEnabled ||
+                appearance.themeModeOverride != null
+            val effectiveBlur = (appearance.backgroundBlurPercent ?: skin.backgroundBlurPercent).coerceIn(0, 100)
+            val effectiveScrim = appearance.backgroundScrimPercent ?: skin.backgroundScrimPercent
+            val modeLabel = when (appearance.themeModeOverride) {
+                1 -> "浅色"
+                2 -> "深色"
+                0 -> "跟随系统"
+                else -> "跟随主题"
+            }
+
+            TonalSurfaceCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(McShape.Row)
+                        .clickable {
+                            haptic()
+                            showAdvancedEffects = !showAdvancedEffects
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconBadge(
+                        icon = Icons.Outlined.Tune,
+                        containerColor = IndigoSoft,
+                        contentColor = Indigo,
+                        size = 36.dp,
+                        iconSize = 19.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "背景与动态效果微调",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "模糊 $effectiveBlur% · 压罩 ${effectiveScrim?.let { "$it%" } ?: "默认"} · 动态${if (appearance.dynamicWallpaperEnabled) "开" else "关"} · $modeLabel",
+                            fontSize = 11.sp,
+                            color = Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showAdvancedEffects) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = Muted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                if (showAdvancedEffects) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = Line.copy(alpha = 0.65f)
+                    )
+
+                    // 背景模糊度
+                    var blurSlider by remember(effectiveBlur) { mutableFloatStateOf(effectiveBlur.toFloat()) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "背景模糊度",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "${blurSlider.roundToInt()}%",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Indigo
+                        )
+                    }
+                    Slider(
+                        value = blurSlider,
+                        onValueChange = { blurSlider = it },
+                        onValueChangeFinished = {
+                            scope.launch { repo.setBackgroundBlurPercent(blurSlider.roundToInt()) }
+                        },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Indigo,
+                            activeTrackColor = Indigo,
+                            inactiveTrackColor = Line
+                        )
+                    )
+
+                    // 背景暗色压罩
+                    val scrimInit = (effectiveScrim ?: if (skin.isDark) 56 else 0).toFloat()
+                    var scrimSlider by remember(effectiveScrim, skin.isDark) { mutableFloatStateOf(scrimInit) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "背景暗色压罩",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "${scrimSlider.roundToInt()}%",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Indigo
+                        )
+                    }
+                    Slider(
+                        value = scrimSlider,
+                        onValueChange = { scrimSlider = it },
+                        onValueChangeFinished = {
+                            scope.launch { repo.setBackgroundScrimPercent(scrimSlider.roundToInt()) }
+                        },
+                        valueRange = 0f..90f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Indigo,
+                            activeTrackColor = Indigo,
+                            inactiveTrackColor = Line
+                        )
+                    )
+
+                    // 动态壁纸与动态 Hero 卡片开关
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "动态壁纸与动态 Hero 卡片",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "关闭后将优先展示静态背景图以节省电量",
+                                fontSize = 10.5.sp,
+                                color = Muted
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        McSwitch(
+                            checked = appearance.dynamicWallpaperEnabled,
+                            onCheckedChange = { enabled ->
+                                scope.launch { repo.setDynamicWallpaperEnabled(enabled) }
+                            }
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // 深浅模式覆盖
+                    Text(
+                        "深浅模式",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            null to "跟随主题",
+                            0 to "跟随系统",
+                            1 to "浅色",
+                            2 to "深色"
+                        ).forEach { (modeVal, label) ->
+                            val selected = appearance.themeModeOverride == modeVal
+                            Box(
+                                modifier = Modifier
+                                    .clip(McShape.Chip)
+                                    .background(if (selected) IndigoSoft else FieldBg)
+                                    .border(
+                                        1.dp,
+                                        if (selected) Indigo else Line,
+                                        McShape.Chip
+                                    )
+                                    .clickable {
+                                        haptic()
+                                        scope.launch { repo.setThemeModeOverride(modeVal) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Indigo else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (hasAdvancedOverride) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    haptic()
+                                    scope.launch {
+                                        repo.resetAdvancedEffects()
+                                        snackbarHostState.showSnackbar("已还原为主题默认效果")
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = null,
+                                    tint = Indigo,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("还原主题默认", fontSize = 12.sp, color = Indigo)
+                            }
+                        }
+                    }
                 }
             }
 

@@ -1,4 +1,4 @@
-package com.mineserve.mobile.ui.screens
+﻿package com.mineserve.mobile.ui.screens
 
 import android.content.res.Configuration
 import android.net.Uri

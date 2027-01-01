@@ -681,7 +681,7 @@ object BdsVersionCatalogLoader {
         try {
             conn.connectTimeout = 12_000
             conn.readTimeout = 15_000
-            conn.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
+            conn.setRequestProperty("User-Agent", "Mineoxa/1.0 (Android)")
             // `Accept-Encoding: identity` 是硬要求：HttpURLConnection 会自动加 gzip 并在
             // 读流时透明解压，但 `Content-Length` 仍是压缩前的值，跟实读字节数对不上
             // —— 历史上就是这条让「下载不完整」判定误触发、无限换源。

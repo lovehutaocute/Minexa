@@ -130,7 +130,7 @@ object StorageAccess {
 
     /** 未授权时给用户看的完整说明（含两个目录，便于判断影响范围） */
     fun permissionRationale(context: Context): String =
-        "Minexa 需要「所有文件访问」权限才能把服务器下载/导入到 " +
+        "Mineoxa 需要「所有文件访问」权限才能把服务器下载/导入到 " +
             "${ServerStorage.internalRoot(context).absolutePath}，" +
             "并读取旧版本留在私有目录中的服务器。未授权时不会执行任何文件操作。"
 

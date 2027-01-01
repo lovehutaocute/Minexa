@@ -94,7 +94,7 @@ private val githubAcceleratedUpstreams = listOf(
     UpstreamScopeEntry(
         nameRes = R.string.mirror_up_update_name,
         detailRes = R.string.mirror_up_update_desc,
-        upstreamTarget = "lovehutaocute/Minexa"
+        upstreamTarget = "lovehutaocute/Mineoxa"
     ),
     UpstreamScopeEntry(
         nameRes = R.string.mirror_up_bds_data_name,

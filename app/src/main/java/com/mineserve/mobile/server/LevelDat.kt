@@ -9,7 +9,7 @@ import java.io.File
  * 为什么必须自己写：
  * - 它是基岩版**唯一**存放世界种子与生成方式的地方（`server.properties` 里只有 `level-seed`，
  *   且只对"尚未生成"的世界生效）。
- * - 官方没有任何工具/命令能改 `Generator` 或 `FlatWorldLayers`，Minexa 若要提供
+ * - 官方没有任何工具/命令能改 `Generator` 或 `FlatWorldLayers`，Mineoxa 若要提供
  *   「新世界选超平坦 / 虚空 / 自定义层」，只能直接改这个文件。
  *
  * 文件结构（实测 1.19.83 ~ 1.26.63 完全一致，见 `docs/BDS-ADDONS-WORLDS-VERIFICATION.md`）：
@@ -102,7 +102,7 @@ object LevelDat {
          * 是否**已被服务端真正生成过**。
          *
          * 判据只认服务端自己才会写的字段（`InventoryVersion` / `NetworkVersion`）。
-         * Minexa 新建世界时会预写一份只含 5 个字段的 `level.dat` —— 那是"用户的要求"，
+         * Mineoxa 新建世界时会预写一份只含 5 个字段的 `level.dat` —— 那是"用户的要求"，
          * 不是世界状态；把它当成已生成，UI 就会对着一个还没生成的世界报种子/地形。
          */
         val generatedByServer: Boolean

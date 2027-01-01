@@ -31,7 +31,7 @@ data class CrashInsight(
 
     /** 人读 Markdown（分享/上报用；不替代日志原文）。 */
     fun toMarkdown(): String = buildString {
-        appendLine("# Minexa 崩溃分析报告")
+        appendLine("# Mineoxa 崩溃分析报告")
         appendLine()
         appendLine("- 崩溃 ID：`$crashId`")
         val coreSummary = CrashShareFormatter.formatCoreSummary(env)

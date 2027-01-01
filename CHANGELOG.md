@@ -1,5 +1,7 @@
 # 更新日志
 
+> 品牌说明：项目原名 **MineServe Mobile → Minexa**，现已正式更名为 **Mineoxa**（包名 `com.mineserve.mobile` 与历史公共存储目录 `/storage/emulated/0/Minexa/Minecraftserver/` 保持不变，老版本可无缝覆盖升级）。下方历史版本记录保留发布当时名称。
+
 ## 1.6.1（versionCode 72）
 
 > 汇总自 `v1.6.0`（`018e80d`）以来的全部改动（共 8 个功能/修复提交，含德语 PR #5 及其后续补全）。

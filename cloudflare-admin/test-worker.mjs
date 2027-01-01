@@ -182,7 +182,7 @@ function makeEnv(kv, usageDb, crashDb) {
     GITHUB_TOKEN,
     PORTAL_ORIGIN: 'https://admin.xn--fjqu03a.top',
     GITHUB_OWNER: 'lovehutaocute',
-    GITHUB_REPO: 'Minexa',
+    GITHUB_REPO: 'Mineoxa',
     GITHUB_BRANCH: 'master',
     GITHUB_PATH: 'docs/donate-config.json',
   };
@@ -228,7 +228,7 @@ async function runTests() {
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
-    assert.ok(u.startsWith('https://api.github.com/repos/lovehutaocute/Minexa/contents/docs/donate-config.json'));
+    assert.ok(u.startsWith('https://api.github.com/repos/lovehutaocute/Mineoxa/contents/docs/donate-config.json'));
     const auth = init.headers?.Authorization || init.headers?.authorization;
     assert.equal(auth, `Bearer ${GITHUB_TOKEN}`);
     if (!init.method || init.method === 'GET') {
@@ -238,7 +238,7 @@ async function runTests() {
       return new Response(JSON.stringify({
         sha: ghState.sha,
         content: ghState.contentB64,
-        html_url: 'https://github.com/lovehutaocute/Minexa/blob/master/docs/donate-config.json',
+        html_url: 'https://github.com/lovehutaocute/Mineoxa/blob/master/docs/donate-config.json',
       }), { status: 200 });
     }
     if (init.method === 'PUT') {
@@ -251,7 +251,7 @@ async function runTests() {
       ghState.sha = `sha-${Math.random().toString(16).slice(2, 8)}`;
       return new Response(JSON.stringify({
         commit: { sha: ghState.sha },
-        content: { sha: ghState.sha, html_url: 'https://github.com/lovehutaocute/Minexa/blob/master/docs/donate-config.json' },
+        content: { sha: ghState.sha, html_url: 'https://github.com/lovehutaocute/Mineoxa/blob/master/docs/donate-config.json' },
       }), { status: 200 });
     }
     throw new Error('Unexpected fetch ' + init.method);
@@ -417,7 +417,7 @@ async function runTests() {
     const validDonate = {
       schemaVersion: 1,
       enabled: true,
-      authorMessage: '感谢支持 Minexa！',
+      authorMessage: '感谢支持 Mineoxa！',
       wechat: { enabled: true, url: 'wxp://f2f0123456789abcdef' },
       alipay: { enabled: true, url: 'https://qr.alipay.com/fkx19816test' },
     };
@@ -437,7 +437,7 @@ async function runTests() {
     assert.equal(rPub.status, 200);
     const jPub = await rPub.json();
     assert.equal(jPub.version, 1);
-    assert.equal(jPub.authorMessage, '感谢支持 Minexa！');
+    assert.equal(jPub.authorMessage, '感谢支持 Mineoxa！');
 
     // Schema validator rejects javascript: / evil URLs
     const badCheck = validateDonatePayload({

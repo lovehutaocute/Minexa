@@ -147,10 +147,8 @@ import com.mineserve.mobile.ui.theme.IndigoSoft
 import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.LocalGlassEnabled
 import com.mineserve.mobile.data.skin.SkinTileSlots
-import com.mineserve.mobile.ui.components.drawSkinTile
 import com.mineserve.mobile.ui.components.AppDialog
 import com.mineserve.mobile.ui.components.skinSurface
-import com.mineserve.mobile.ui.components.skinTile
 import com.mineserve.mobile.ui.components.skinTileOverlay
 import com.mineserve.mobile.ui.theme.LocalSkin
 import com.mineserve.mobile.ui.theme.McMotion
@@ -189,26 +187,11 @@ fun PageTopBar(
     reserveBackSlot: Boolean = false,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    // 顶栏贴图（v2 `assets.header`）。原本顶栏是**透明的** —— 只留状态栏的高度，
-    // 没有可画的「一条栏」。主题作者画了顶栏图时，这里才给它一个真实高度（56dp）；
-    // 没给图时一点高度都不加，所有页面的版式与改造前完全一致。
-    val headerTile = skinTile(SkinTileSlots.HEADER)
-    val headerSkin = if (headerTile != null) {
-        Modifier.skinTileOverlay(SkinTileSlots.HEADER, RectangleShape)
-    } else {
-        Modifier
-    }
-    val headerBand = if (headerTile != null) Modifier.heightIn(min = 56.dp) else Modifier
-
     if (trailing == null && !reserveBackSlot) {
         // 无按钮：不占位，只把状态栏高度让出来，内容紧贴状态栏下沿
         Spacer(
             modifier
                 .fillMaxWidth()
-                // 贴图放最前：它画的是**整块**区域（含状态栏留白），
-                // 放到 padding 之后就只能画到状态栏下面那一条。
-                .then(headerSkin)
-                .then(headerBand)
                 .then(if (statusBarPadding) Modifier.statusBarsPadding() else Modifier)
         )
         return
@@ -216,8 +199,6 @@ fun PageTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(headerSkin)
-            .then(headerBand)
             .then(if (statusBarPadding) Modifier.statusBarsPadding() else Modifier)
             .heightIn(min = if (reserveBackSlot) ReserveBackSlotHeight + 2.dp else 0.dp)
             .padding(horizontal = McSpacing.Page, vertical = 1.dp),
@@ -404,102 +385,75 @@ fun HeroBlock(
     onPlayersClick: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
-    val topPadding = if (skin.assets.heroOverflow && skin.assets.heroOverflowRightRatio > 0f) 12.dp else 4.dp
-    // 外层不 clip：主题包把 hero 声明成 overflow 时，立绘要能探出卡片上、下、右边缘。
-    // 卡片本体的圆角/裁切/描边由内层负责，让探出边缘的立绘压在卡片描边之上，还原设计稿层次。
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 start = McSpacing.Page,
                 end = McSpacing.Page,
-                top = topPadding,
+                top = 4.dp,
                 bottom = 8.dp
             )
     ) {
-        // ① 卡片本体：圆角 + 裁切 + 主题渐变/贴图 + 1dp 轮廓描边。
-        val heroTile = skinTile(SkinTileSlots.HERO_CARD)
-        Box(
+        val heroDynamicFile = if (skin.dynamicWallpaperEnabled) skin.assets.dynamicHeroCardFile else null
+        val heroBgBitmap = skin.assets.heroCardBackground
+        val heroStickers = skin.assets.heroCardStickers
+        val hasCustomHeroVisual = heroDynamicFile != null || heroBgBitmap != null
+
+        androidx.compose.foundation.layout.BoxWithConstraints(
             Modifier
                 .matchParentSize()
                 .clip(McShape.Hero)
-                .then(
-                    if (heroTile != null) {
-                        Modifier.drawBehind { drawSkinTile(heroTile, skin.ext.pillStart) }
-                    } else {
-                        Modifier.background(
-                            Brush.linearGradient(colors = listOf(skin.ext.pillStart, skin.ext.pillEnd))
-                        )
-                    }
+                .background(
+                    Brush.linearGradient(colors = listOf(skin.ext.pillStart, skin.ext.pillEnd))
                 )
                 .border(1.dp, skin.ext.cardRim, McShape.Hero)
-        )
-
-        // ② Hero 插画。两种模式二选一：
-        // - crop（默认）：铺满卡片并裁切，放大 6% 把插画自带的透明圆角推出边界；
-        // - overflow：按卡片尺寸等比缩放、靠右定位，**不裁**，立绘可以探出卡片上/下/右边缘，
-        //   并在窄屏/宽屏下自动保持比例不裁切、不压文字。
-        val heroArt = skin.assets.hero
-        if (heroArt != null) {
-            if (skin.assets.heroOverflow) {
-                BoxWithConstraints(Modifier.matchParentSize()) {
-                    val placement = computeHeroOverflowPlacement(
-                        cardWidthDp = maxWidth.value,
-                        cardHeightDp = maxHeight.value,
-                        imageWidthPx = heroArt.width,
-                        imageHeightPx = heroArt.height,
-                        maxRightMarginDp = (McSpacing.Page - 1.dp).value,
-                        overflowScale = skin.assets.heroOverflowScale,
-                        overflowRightRatio = skin.assets.heroOverflowRightRatio,
-                        overflowTopFraction = skin.assets.heroOverflowTopFraction
-                    )
-                    Image(
-                        bitmap = heroArt,
+        ) {
+            if (heroDynamicFile != null) {
+                com.mineserve.mobile.ui.components.DynamicThemeMedia(
+                    file = heroDynamicFile,
+                    geometry = skin.assets.dynamicHeroCardGeometry,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (heroBgBitmap != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = heroBgBitmap,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (heroStickers.isNotEmpty()) {
+                val cardW = maxWidth
+                val cardH = maxHeight
+                heroStickers.forEach { sticker ->
+                    val t = sticker.transform
+                    val stickerSize = (cardW * t.size).coerceIn(24.dp, cardH * 0.9f)
+                    androidx.compose.foundation.Image(
+                        bitmap = sticker.bitmap,
                         contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.layout { measurable, _ ->
-                            val wPx = placement.widthDp.dp.roundToPx().coerceAtLeast(1)
-                            val hPx = placement.heightDp.dp.roundToPx().coerceAtLeast(1)
-                            val placeable = measurable.measure(Constraints.fixed(wPx, hPx))
-                            layout(0, 0) {
-                                val xPx = (maxWidth.roundToPx() - wPx) + placement.offsetXdp.dp.roundToPx()
-                                val yPx = placement.offsetYdp.dp.roundToPx()
-                                placeable.placeRelative(xPx, yPx)
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(stickerSize)
+                            .graphicsLayer {
+                                translationX = t.offsetX * cardW.toPx()
+                                translationY = t.resolvedOffsetYPct() * cardH.toPx()
+                                rotationZ = t.rotation
                             }
-                        }
-                    )
-                }
-            } else {
-                Box(Modifier.matchParentSize().clip(McShape.Hero)) {
-                    Image(
-                        bitmap = heroArt,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize().scale(1.06f)
                     )
                 }
             }
-            val scrim = skin.metrics.heroScrim
-            if (scrim > 0f) {
-                // 压罩只压在卡片范围内：溢出立绘探出去的部分不能跟着变黑。
+            if (hasCustomHeroVisual || heroStickers.isNotEmpty()) {
+                // 自适应深色渐变遮罩：严格裁切在 Hero 圆角内，确保文字与状态读数高对比度可读
                 Box(
                     Modifier
-                        .matchParentSize()
-                        .clip(McShape.Hero)
-                        .background(Color.Black.copy(alpha = scrim.coerceIn(0f, 0.85f)))
-                )
-            } else if (skin.assets.heroOverflow) {
-                // 溢出立绘右侧常见亮白发丝/手套与白色指标文字重叠，仅在卡片内部右侧叠加轻柔深蓝渐层保证可读性。
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clip(McShape.Hero)
+                        .fillMaxSize()
                         .background(
-                            Brush.horizontalGradient(
-                                0f to Color.Transparent,
-                                0.45f to Color.Transparent,
-                                0.78f to skin.ext.deep.copy(alpha = 0.24f),
-                                1f to skin.ext.deep.copy(alpha = 0.36f)
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.28f),
+                                0.55f to Color.Black.copy(alpha = 0.42f),
+                                1f to Color.Black.copy(alpha = 0.58f)
                             )
                         )
                 )
@@ -727,70 +681,6 @@ private fun HeroStatusDot(
  * 不给主题包配置项：能探出多少应该由图本身决定（画布留白），
  * 这个数值只是保证「探出可见」的最小值。
  */
-private const val HERO_OVERFLOW_SCALE = 1.12f
-
-/**
- * Hero 溢出立绘的响应式定位结果（单位 dp）。
- */
-internal data class HeroOverflowPlacement(
-    val widthDp: Float,
-    val heightDp: Float,
-    val offsetXdp: Float,
-    val offsetYdp: Float
-)
-
-/**
- * 计算 Hero 溢出立绘在当前卡片宽高下的等比缩放尺寸与偏移：
- * - 旧包未声明 `overflowScale` / `overflowRightRatio` 时保持原 `1.12f` 居中贴右逻辑；
- * - 声明了溢出参数时按卡片高度等比放大，向上下及右侧边距内探出，并在超窄屏时按卡片宽度上限
- *   等比收窄（不破坏纵横比、不遮挡左侧指标）。
- */
-internal fun computeHeroOverflowPlacement(
-    cardWidthDp: Float,
-    cardHeightDp: Float,
-    imageWidthPx: Int,
-    imageHeightPx: Int,
-    maxRightMarginDp: Float,
-    overflowScale: Float,
-    overflowRightRatio: Float,
-    overflowTopFraction: Float
-): HeroOverflowPlacement {
-    val safeW = cardWidthDp.coerceAtLeast(1f)
-    val safeH = cardHeightDp.coerceAtLeast(1f)
-    val aspect = if (imageWidthPx > 0 && imageHeightPx > 0) {
-        imageWidthPx.toFloat() / imageHeightPx.toFloat()
-    } else {
-        1f
-    }
-    if (overflowScale <= 0f && overflowRightRatio <= 0f) {
-        val h = safeH * HERO_OVERFLOW_SCALE
-        val w = h * aspect
-        return HeroOverflowPlacement(
-            widthDp = w,
-            heightDp = h,
-            offsetXdp = 0f,
-            offsetYdp = -(h - safeH) / 2f
-        )
-    }
-    val targetScale = if (overflowScale > 0f) overflowScale else HERO_OVERFLOW_SCALE
-    var h = safeH * targetScale
-    var w = h * aspect
-    val maxAllowedW = safeW * 0.68f
-    if (overflowRightRatio > 0f && w > maxAllowedW) {
-        w = maxAllowedW
-        h = w / aspect
-    }
-    val rightOut = (safeW * overflowRightRatio).coerceIn(0f, maxRightMarginDp.coerceAtLeast(0f))
-    val topFrac = overflowTopFraction.coerceIn(0f, 1f)
-    val offsetY = if (h >= safeH) -(h - safeH) * topFrac else (safeH - h)
-    return HeroOverflowPlacement(
-        widthDp = w,
-        heightDp = h,
-        offsetXdp = rightOut,
-        offsetYdp = offsetY
-    )
-}
-
 /**
  * 单行自适应文本：在固定宽度内从 [maxFontSize] 起步，溢出时自动缩小字号至 [minFontSize]，
  * 保证动态文案不撑宽、不换行、不改变父容器尺寸。
@@ -1204,44 +1094,31 @@ fun TonalSurfaceCard(
 ) {
     val skin = LocalSkin.current
     val glass = LocalGlassEnabled.current
-    val hasTile = skinTile(SkinTileSlots.CARD) != null
-    // 关闭毛玻璃时始终恢复普通实色卡片样式；开启时先绘出真实模糊底图，再叠主题贴图/半透明玻璃层。
-    val cardColor = skin.ext.glassTop
-    // Android 9（API 28）及以下圆角卡片硬件阴影开销较高，且卡片本身已有 1dp cardRim 描边，
-    // 低版本、毛玻璃以及使用自定义贴图（containerColor = Transparent）时统一免除阴影，
-    // 防止 Material3 Surface 在透明底上绘出一圈灰色九宫格阴影边。
-    val elevationDp = if (glass || hasTile || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
+    val cardAlpha = skin.cardAlpha.coerceIn(0.35f, 1f)
+    val cardColor = skin.ext.glassTop.copy(alpha = cardAlpha)
+    val isTranslucent = glass || cardAlpha < 0.99f
+    val elevationDp = if (isTranslucent || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
     Card(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding, vertical = verticalPadding)
             .frostedGlass(
                 shape = McShape.Card,
-                enabled = glass,
-                tint = if (hasTile) {
-                    if (skin.assets.background != null) Color.Transparent
-                    else skin.ext.glassTop.copy(alpha = 0.28f)
-                } else null,
-                withRim = !hasTile
-            )
-            .then(
-                if (!glass && hasTile) Modifier.background(cardColor, McShape.Card)
-                else Modifier
-            )
-            .skinTileOverlay(SkinTileSlots.CARD, McShape.Card),
+                enabled = glass
+            ),
         shape = McShape.Card,
         colors = CardDefaults.cardColors(
-            containerColor = if (glass || hasTile) Color.Transparent else cardColor
+            containerColor = if (glass) Color.Transparent else cardColor
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = elevationDp),
         border = BorderStroke(
             1.dp,
-            if (glass || hasTile) Color.Transparent else skin.ext.cardRim
+            if (glass) Color.Transparent else skin.ext.cardRim
         )
     ) {
         Column(
             modifier = Modifier
-                .then(if (glass && !hasTile) Modifier.graphicsLayer() else Modifier)
+                .then(if (glass) Modifier.graphicsLayer() else Modifier)
                 .then(
                     if (animateSize) {
                         Modifier.animateContentSize(
@@ -1502,17 +1379,11 @@ fun McCard(
     // 没有背景图就不透明。默认主题下 glassTop = surface、cardRim = outlineVariant，与改造前一致。
     val skin = LocalSkin.current
     // 毛玻璃开启：卡片自己不填色，改由内容层铺一层「渐变半透明 + 高光边」。
-    // 关闭时走原来的实色 + 1dp 投影，绘制开销与改造前一致。
     val glass = LocalGlassEnabled.current
-    // 主题包给了组件贴图（v2 `assets.card`）时就整块交给贴图，颜色只作兜底。
-    // 贴图优先级高于毛玻璃：作者既然画了整张卡，再叠一层模糊会把他画的细节糊掉。
-    val tileSlot = if (compact) SkinTileSlots.CARD_COMPACT else SkinTileSlots.CARD
-    val hasTile = skinTile(tileSlot) != null
-    // 关闭毛玻璃时恢复普通实色卡片样式，不残留半透明雾化。
-    // 使用自定义贴图时 containerColor = Transparent，必须与毛玻璃一样免除阴影，
-    // 否则 Material3 Surface 会透过贴图在圆角边界画出约 19dp 宽的灰色硬件阴影框。
-    val cardColor = skin.ext.glassTop
-    val elevationDp = if (glass || hasTile || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
+    val cardAlpha = skin.cardAlpha.coerceIn(0.35f, 1f)
+    val cardColor = skin.ext.glassTop.copy(alpha = cardAlpha)
+    val isTranslucent = glass || cardAlpha < 0.99f
+    val elevationDp = if (isTranslucent || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -1520,36 +1391,23 @@ fun McCard(
                 horizontal = McSpacing.Page,
                 vertical = if (compact) McSpacing.CardGapCompact else McSpacing.CardGap
             )
-            // 毛玻璃：开启时始终绘制模糊背景（有贴图时由贴图负责透白柔光与描边，关闭时回退实色底再叠贴图）。
             .frostedGlass(
                 shape = McShape.Card,
-                enabled = glass,
-                tint = if (hasTile) {
-                    if (skin.assets.background != null) Color.Transparent
-                    else skin.ext.glassTop.copy(alpha = 0.28f)
-                } else null,
-                withRim = !hasTile
-            )
-            .then(
-                if (!glass && hasTile) Modifier.background(cardColor, McShape.Card)
-                else Modifier
-            )
-            .skinTileOverlay(tileSlot, McShape.Card),
+                enabled = glass
+            ),
         shape = McShape.Card,
         colors = CardDefaults.cardColors(
-            containerColor = if (glass || hasTile) Color.Transparent else cardColor
+            containerColor = if (glass) Color.Transparent else cardColor
         ),
-        // 毛玻璃靠描边勾出轮廓，投影会给半透明面加一圈脏边，所以开着时不开投影；
-        // Android 9 及以下同样免除硬件阴影，靠 1dp 描边勾轮廓以提升列表滚动帧率。
         elevation = CardDefaults.cardElevation(defaultElevation = elevationDp),
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (glass || hasTile) Color.Transparent else skin.ext.cardRim
+            if (glass) Color.Transparent else skin.ext.cardRim
         )
     ) {
         Column(
             Modifier
-                .then(if (glass && !hasTile) Modifier.graphicsLayer() else Modifier)
+                .then(if (glass) Modifier.graphicsLayer() else Modifier)
                 .then(
                     if (animateSize && !collapsible) {
                         Modifier.animateContentSize(
@@ -2137,15 +1995,11 @@ fun HintNote(text: String, icon: ImageVector = Icons.Outlined.Info) {
  */
 @Composable
 fun WarnNote(text: String) {
-    // 有 banner 贴图时不再描边：作者图里自带边，再画一条就是双线。
-    val hasBannerTile = skinTile(SkinTileSlots.BANNER) != null
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .skinSurface(SkinTileSlots.BANNER, CoralSoft, McShape.Row)
-            .then(
-                if (hasBannerTile) Modifier else Modifier.border(1.dp, Coral, McShape.Row)
-            )
+            .background(CoralSoft, McShape.Row)
+            .border(1.dp, Coral, McShape.Row)
             .padding(12.dp)
     ) {
         Icon(
@@ -2732,29 +2586,22 @@ fun McSurfaceCard(
 ) {
     val skin = LocalSkin.current
     val glass = LocalGlassEnabled.current
-    val hasTile = skinTile(SkinTileSlots.CARD) != null
-    val elevationDp = if (glass || hasTile || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
+    val cardAlpha = skin.cardAlpha.coerceIn(0.35f, 1f)
+    val cardColor = skin.ext.glassTop.copy(alpha = cardAlpha)
+    val isTranslucent = glass || cardAlpha < 0.99f
+    val elevationDp = if (isTranslucent || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) 0.dp else 1.dp
     val resolvedBorder = border ?: BorderStroke(
         1.dp,
-        if (glass || hasTile) Color.Transparent else skin.ext.cardRim
+        if (glass) Color.Transparent else skin.ext.cardRim
     )
     val baseMod = modifier
         .frostedGlass(
             shape = shape,
             enabled = glass,
-            tint = if (hasTile) {
-                if (skin.assets.background != null) Color.Transparent
-                else skin.ext.glassTop.copy(alpha = 0.28f)
-            } else null,
-            withRim = !hasTile && border == null
+            withRim = border == null
         )
-        .then(
-            if (!glass && hasTile) Modifier.background(skin.ext.glassTop, shape)
-            else Modifier
-        )
-        .skinTileOverlay(SkinTileSlots.CARD, shape)
     val colors = CardDefaults.cardColors(
-        containerColor = if (glass || hasTile) Color.Transparent else skin.ext.glassTop
+        containerColor = if (glass) Color.Transparent else cardColor
     )
     val elevation = CardDefaults.cardElevation(defaultElevation = elevationDp)
     if (onClick != null) {

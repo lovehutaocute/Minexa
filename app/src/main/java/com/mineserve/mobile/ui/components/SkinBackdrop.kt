@@ -1,5 +1,6 @@
 package com.mineserve.mobile.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -7,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -14,29 +17,34 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.dp
 import com.mineserve.mobile.ui.theme.BackdropFrame
 import com.mineserve.mobile.ui.theme.LocalBackdropState
 import com.mineserve.mobile.ui.theme.LocalSkin
 
 /**
- * 整屏背景：主题包给了 `assets.background` 就铺图，没给就退回纯色底。
+ * 整屏背景：支持静态背景图、动态壁纸（MP4/WebM/GIF/WebP）、静态色彩滤镜（饱和度/对比度/亮度）、
+ * 背景模糊度（API 31+ 原生实时模糊，API 26–30 预模糊图平滑过渡）与暗色压罩。
  *
- * 压罩的判定用**当前配色底色的亮度**而不是 `isSystemInDarkTheme()`：
- * 主题可以强制成深色（`supportsDark=false` 时反过来也一样），那时系统仍是浅色，
- * 用系统判断会漏压黑罩，卡片看着像贴在白天上。
- *
- * 只有真的有背景图时才压罩：纯色主题的底色本身已经是 dark 令牌，再压会脏。
+ * 压罩的判定优先使用主题/用户显式指定的 `backgroundScrimPercent`；未指定时在深色模式下按
+ * `metrics.backdropScrimDark` 压深，浅色模式不额外压灰。
  */
 @Composable
 fun SkinBackdrop(modifier: Modifier = Modifier) {
     val skin = LocalSkin.current
     val background = skin.assets.background
     val blurred = skin.assets.blurredBackground
+    val dynamicFile = if (skin.dynamicWallpaperEnabled) skin.assets.dynamicWallpaperFile else null
+    val hasVisualBackdrop = dynamicFile != null || background != null
     val backdrop = LocalBackdropState.current
     val dark = skin.scheme.surface.luminance() < 0.5f
 
+    val blurPercent = skin.backgroundBlurPercent.coerceIn(0, 100)
+    val imageColorFilter = remember(skin.backgroundEffects) {
+        buildImageEffectsColorFilter(skin.backgroundEffects)
+    }
+
     // 把「背景画在哪、用的什么变换」交给毛玻璃面板：它们按这个框在自己位置采样模糊图。
-    // 写成绘制阶段读的状态；这里只在几何变化（转屏、切主题）时写，不会每帧触发重组。
     val publishGeometry = remember(backdrop, background, blurred) {
         { coords: androidx.compose.ui.layout.LayoutCoordinates ->
             if (backdrop != null) {
@@ -61,35 +69,61 @@ fun SkinBackdrop(modifier: Modifier = Modifier) {
             .fillMaxSize()
             .onPlaced(publishGeometry)
     ) {
-        if (background != null) {
-            Image(
-                bitmap = background,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    // 独立 RenderNode 缓存整屏静态插画位图，避免前景卡片滚动重绘时反复上传/重录背景
-                    .graphicsLayer(),
-                contentScale = ContentScale.Crop
-            )
-            // 深色主题按 backdropScrimDark 压黑（浅色插画在深色模式下太刺眼）；
-            // 浅色主题**不压**——主题作者已按「中段亮度 55–75%」出的图，再压一层白
-            // 会让整张背景看起来像一层灰雾（用户的实际反馈就是「背景没了」）。
-            if (dark) {
-                // 压罩色用 `ext.deep` 而不是纯黑：深蓝主题压黑会变成「脏灰」，
-                // 用主题自己的最深色才是同一套色系里的暗。
+        if (hasVisualBackdrop) {
+            val blurMod = if (blurPercent > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Modifier.blur((blurPercent / 100f * 24f).dp)
+            } else {
+                Modifier
+            }
+
+            if (dynamicFile != null) {
+                DynamicThemeMedia(
+                    file = dynamicFile,
+                    geometry = skin.assets.dynamicWallpaperGeometry,
+                    modifier = Modifier.fillMaxSize().then(blurMod)
+                )
+            } else if (background != null) {
+                Image(
+                    bitmap = background,
+                    contentDescription = null,
+                    colorFilter = imageColorFilter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(blurMod)
+                        // 独立 RenderNode 缓存整屏静态插画位图，避免前景卡片滚动重绘时反复上传/重录背景
+                        .graphicsLayer(),
+                    contentScale = ContentScale.Crop
+                )
+                // API 26–30 无法使用 Modifier.blur：叠加预模糊小图实现平滑模糊效果
+                if (blurPercent > 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && blurred != null) {
+                    Image(
+                        bitmap = blurred,
+                        contentDescription = null,
+                        colorFilter = imageColorFilter,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha((blurPercent / 100f).coerceIn(0f, 1f)),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+            }
+
+            // 背景压罩：显式指定了 backgroundScrimPercent 时按指定值渲染，否则深色模式按 metrics.backdropScrimDark 压深
+            val scrimAlpha = when {
+                skin.backgroundScrimPercent != null ->
+                    (skin.backgroundScrimPercent / 100f).coerceIn(0f, 0.9f)
+                dark -> skin.metrics.backdropScrimDark.coerceIn(0f, 0.9f)
+                else -> 0f
+            }
+            if (scrimAlpha > 0f) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(
-                            skin.ext.deep.copy(
-                                alpha = skin.metrics.backdropScrimDark.coerceIn(0f, 0.9f)
-                            )
-                        )
+                        .background(skin.ext.deep.copy(alpha = scrimAlpha))
                 )
             }
-            // 顶部渐光：`ext.topGlow` × `metrics.backdropTopGlowAlpha`。
-            // 作用是把状态栏那一条压深，让白色状态栏图标在浅色云海上也看得清。
-            // 默认 topGlow 是透明，什么都不画。
+
+            // 顶部渐光：`ext.topGlow` × `metrics.backdropTopGlowAlpha`
             val glow = skin.ext.topGlow
             if (glow.alpha > 0f) {
                 val alpha = skin.metrics.backdropTopGlowAlpha.coerceIn(0f, 0.6f)

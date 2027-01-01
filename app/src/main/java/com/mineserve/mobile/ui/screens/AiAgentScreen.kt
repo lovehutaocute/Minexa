@@ -1529,7 +1529,7 @@ fun AiAgentScreen(
                     .replace(Regex("[^\\p{L}\\p{N}_-]"), "_")
                     .take(24)
                     .ifBlank { "ai-session" }
-                exportLauncher.launch("Minexa_AI_$safeTitle.md")
+                exportLauncher.launch("Mineoxa_AI_$safeTitle.md")
             },
             onCopyMarkdown = {
                 val md = manager.exportActiveSessionMarkdown()
@@ -2010,7 +2010,7 @@ private fun WelcomeServerSummaryCard(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Minexa 自主运维智能体",
+                        "Mineoxa 自主运维智能体",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -2371,7 +2371,7 @@ private fun ChatMessageItem(
                             )
                         }
                         Text(
-                            text = "Minexa AI",
+                            text = "Mineoxa AI",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Muted,

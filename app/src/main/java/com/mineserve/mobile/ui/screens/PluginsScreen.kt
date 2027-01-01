@@ -568,6 +568,52 @@ fun PluginsScreen(vm: McViewModel) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        // 检测到已安装 Geyser 时，展示自动更新控制条
+                        val geyserInstalled = remember(activeCore.dirName, installedPlugins.size, mods.size) {
+                            vm.hasGeyserInstalled(activeCore.dirName)
+                        }
+                        if (geyserInstalled) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(McShape.Small)
+                                    .background(IndigoSoft.copy(alpha = 0.55f))
+                                    .border(1.dp, Indigo.copy(alpha = 0.22f), McShape.Small)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Outlined.SystemUpdateAlt, null, tint = Indigo, modifier = Modifier.size(16.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "启动前自动更新 Geyser",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        "24h 节流检查，更新前自动备份旧版",
+                                        color = Muted,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                                Text(
+                                    "检查更新",
+                                    color = Indigo,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { vm.checkGeyserUpdateNow(activeCore.name) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                                McSwitch(
+                                    checked = activeCore.autoUpdateGeyser,
+                                    onCheckedChange = { vm.setAutoUpdateGeyser(activeCore.name, it) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2585,7 +2631,7 @@ private fun ModrinthIcon(url: String, size: Dp = 36.dp) {
                 com.mineserve.mobile.data.Tls13Compat.configure(connection)
                 connection.connectTimeout = 8000
                 connection.readTimeout = 8000
-                connection.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
+                connection.setRequestProperty("User-Agent", "Mineoxa/1.0 (Android)")
                 val bytes = connection.inputStream.use { it.readBytes() }
                 decodeModrinthIcon(bytes)?.also { decoded ->
                     modrinthIconCache.put(url, decoded)

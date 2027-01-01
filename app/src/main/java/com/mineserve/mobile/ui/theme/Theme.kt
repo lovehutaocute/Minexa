@@ -81,9 +81,21 @@ fun MineServeMobileTheme(
             }
         }
     }
+    // 解析最终生效的深浅模式：外观页手动覆盖 > 主题包显式偏好 > 系统深浅色
+    val effectiveDarkTheme = when (appearance.themeModeOverride) {
+        1 -> false
+        2 -> true
+        0 -> darkTheme
+        else -> when (runtime.preferredThemeMode()) {
+            1 -> false
+            2 -> true
+            else -> darkTheme
+        }
+    }
+
     val resolved = remember(
         runtime,
-        darkTheme,
+        effectiveDarkTheme,
         widthPx,
         assetsReady,
         assetPrewarmTick,
@@ -92,12 +104,12 @@ fun MineServeMobileTheme(
         customBlurredBackdrop
     ) {
         // 兜底实例（首启 bootstrap 未完成 / 未启用主题包）用工程默认配色，冷启动不闪烁。
-        val base = if (runtime.isFallback) SkinDefaults.baseline(darkTheme)
-        else runtime.resolve(darkTheme, widthPx, allowSyncAssetDecode = false)
+        val base = if (runtime.isFallback) SkinDefaults.baseline(effectiveDarkTheme)
+        else runtime.resolve(effectiveDarkTheme, widthPx, allowSyncAssetDecode = false)
         AppearanceColorEngine.applyOverrides(
             base = base,
             config = appearance,
-            dark = darkTheme,
+            dark = effectiveDarkTheme,
             customBackdrop = customBackdrop,
             customBlurredBackdrop = customBlurredBackdrop
         )

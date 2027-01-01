@@ -2,6 +2,10 @@ package com.mineserve.mobile.data.skin
 
 import androidx.compose.runtime.Immutable
 
+/** 卡片不透明度允许范围：过低会丢失文字可读性，1.0 表示完全不透明。 */
+const val CARD_ALPHA_MIN = 0.35f
+const val CARD_ALPHA_MAX = 1.0f
+
 /**
  * 可自定义的外观颜色角色。
  *
@@ -20,6 +24,7 @@ enum class AppearanceColorRole {
  * 用户在「外观」页配置的个性化外观参数（持久化于 DataStore，重启后完整还原）。
  *
  * 所有颜色以不透明 ARGB Int 存储；`null` 表示跟随当前主题/品牌默认值。
+ * `cardAlpha` 为 null 表示跟随当前主题（或默认 1.0f）。
  * `customBackdropVersion` 为 0 表示未设置自定义背景图；大于 0 时对应
  * `filesDir/appearance/custom_backdrop.jpg` 的写入时间戳（同时作为 Compose 缓存键）。
  */
@@ -30,7 +35,16 @@ data class AppearanceConfig(
     val tertiaryColor: Int? = null,
     val backgroundColor: Int? = null,
     val surfaceColor: Int? = null,
-    val customBackdropVersion: Long = 0L
+    val cardAlpha: Float? = null,
+    val customBackdropVersion: Long = 0L,
+    /** 背景模糊度覆盖（0..100），null 表示跟随主题包默认。 */
+    val backgroundBlurPercent: Int? = null,
+    /** 背景暗色压罩覆盖（0..100），null 表示跟随主题包默认。 */
+    val backgroundScrimPercent: Int? = null,
+    /** 动态壁纸/动态 Hero 卡片总开关，默认开启（可由用户在外观页关闭省电）。 */
+    val dynamicWallpaperEnabled: Boolean = true,
+    /** 深浅模式覆盖：null = 跟随主题/系统，0 = 跟随系统，1 = 浅色，2 = 深色。 */
+    val themeModeOverride: Int? = null
 ) {
     val hasAnyColorOverride: Boolean
         get() = primaryColor != null ||
@@ -43,7 +57,13 @@ data class AppearanceConfig(
         get() = customBackdropVersion > 0L
 
     val hasAnyOverride: Boolean
-        get() = hasAnyColorOverride || hasCustomBackdrop
+        get() = hasAnyColorOverride ||
+            cardAlpha != null ||
+            hasCustomBackdrop ||
+            backgroundBlurPercent != null ||
+            backgroundScrimPercent != null ||
+            !dynamicWallpaperEnabled ||
+            themeModeOverride != null
 
     fun colorFor(role: AppearanceColorRole): Int? = when (role) {
         AppearanceColorRole.Primary -> primaryColor
@@ -81,7 +101,7 @@ data class ExtractedPalette(
     val swatches: List<Int>
 )
 
-/** 精选主色预设：保留 Minexa 品牌靛蓝为首项，其余兼顾清新、沉稳与辨识度。 */
+/** 精选主色预设：保留 Mineoxa 品牌靛蓝为首项，其余兼顾清新、沉稳与辨识度。 */
 @Immutable
 data class ColorPreset(
     val argb: Int?,

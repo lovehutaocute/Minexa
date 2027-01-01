@@ -230,7 +230,7 @@ internal class RuntimePaths(
         val phpIni = File(phpBin.parentFile, "php.ini")
 
         val script = buildString {
-            appendLine("# Minexa native shell rc (targetSdk 36 / libmksh.so)")
+            appendLine("# Mineoxa native shell rc (targetSdk 36 / libmksh.so)")
             appendLine("export PREFIX='${nativeRuntimeDir.absolutePath}'")
             appendLine("export HOME='${homeDir.absolutePath}'")
             appendLine("export TMPDIR='${tmpDir.absolutePath}'")
@@ -281,7 +281,7 @@ internal class RuntimePaths(
                 }
             }
             appendLine(
-                "apt() { echo \"[Minexa] 宿主原生环境已移除 apt/dpkg，请在「依赖与环境管理」界面安装 Java、字体或 PHP；如需 Ubuntu apt 请进入 PRoot 容器执行。\"; return 1; }"
+                "apt() { echo \"[Mineoxa] 宿主原生环境已移除 apt/dpkg，请在「依赖与环境管理」界面安装 Java、字体或 PHP；如需 Ubuntu apt 请进入 PRoot 容器执行。\"; return 1; }"
             )
             appendLine("pkg() { apt \"\$@\"; }")
             appendLine("alias apt-get='apt'")

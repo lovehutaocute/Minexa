@@ -6,8 +6,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.mineserve.mobile.data.skin.AppearanceConfig
+import com.mineserve.mobile.data.skin.CARD_ALPHA_MAX
+import com.mineserve.mobile.data.skin.CARD_ALPHA_MIN
+import com.mineserve.mobile.data.skin.ColorOverlayTokens
 import com.mineserve.mobile.data.skin.SkinResolved
 import com.mineserve.mobile.data.skin.WallpaperColorExtractor
+import com.mineserve.mobile.data.skin.parseHexColor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -30,9 +34,25 @@ object AppearanceColorEngine {
         config: AppearanceConfig,
         dark: Boolean,
         customBackdrop: ImageBitmap? = null,
-        customBlurredBackdrop: ImageBitmap? = null
+        customBlurredBackdrop: ImageBitmap? = null,
+        colorStyle: String? = null,
+        overlayTokens: ColorOverlayTokens? = null
     ): SkinResolved {
-        if (!config.hasAnyColorOverride && customBackdrop == null) return base
+        val effectiveCardAlpha = config.cardAlpha?.coerceIn(CARD_ALPHA_MIN, CARD_ALPHA_MAX) ?: base.cardAlpha
+        val effectiveBlurPercent = config.backgroundBlurPercent?.coerceIn(0, 100) ?: base.backgroundBlurPercent
+        val effectiveScrimPercent = config.backgroundScrimPercent?.coerceIn(0, 100) ?: base.backgroundScrimPercent
+        val effectiveDynamicEnabled = config.dynamicWallpaperEnabled
+        val hasOverlay = overlayTokens != null && !overlayTokens.isEmpty()
+        if (!config.hasAnyColorOverride &&
+            customBackdrop == null &&
+            effectiveCardAlpha == base.cardAlpha &&
+            effectiveBlurPercent == base.backgroundBlurPercent &&
+            effectiveScrimPercent == base.backgroundScrimPercent &&
+            effectiveDynamicEnabled == base.dynamicWallpaperEnabled &&
+            !hasOverlay
+        ) {
+            return base
+        }
 
         var scheme = base.scheme
         var ext = base.ext
@@ -126,7 +146,7 @@ object AppearanceColorEngine {
 
         // ── 2. 主颜色（Primary）────────────────────────────────────────
         config.primaryColor?.let { rawArgb ->
-            val raw = Color(rawArgb)
+            val raw = applyColorStyle(Color(rawArgb), colorStyle)
             val primary = adaptAccentForSurface(raw, isSurfaceDark)
             val onPrimary = pickOnColor(primary)
             val container = deriveSoftContainer(raw, effectiveSurface, isSurfaceDark)
@@ -194,7 +214,51 @@ object AppearanceColorEngine {
             }
         }
 
-        // ── 5. 自定义背景图 ───────────────────────────────────────────
+        // ── 5. 静态色彩覆盖层（SukiSU-Nova v4 AppearanceOverlayTokens）──
+        if (overlayTokens != null && !overlayTokens.isEmpty()) {
+            val accent = overlayTokens.accent?.let(::parseHexColor)
+            val onAccent = overlayTokens.onAccent?.let(::parseHexColor)
+            val textPrimary = overlayTokens.textPrimary?.let(::parseHexColor)
+            val textSecondary = overlayTokens.textSecondary?.let(::parseHexColor)
+            val surfaceOv = overlayTokens.surface?.let(::parseHexColor)
+            val cardOv = overlayTokens.card?.let(::parseHexColor)
+            val outlineOv = overlayTokens.outline?.let(::parseHexColor)
+            val errorOv = overlayTokens.error?.let(::parseHexColor)
+
+            scheme = scheme.copy(
+                primary = accent ?: scheme.primary,
+                onPrimary = onAccent ?: scheme.onPrimary,
+                error = errorOv ?: scheme.error,
+                onBackground = textPrimary ?: scheme.onBackground,
+                onSurface = textPrimary ?: scheme.onSurface,
+                onSurfaceVariant = textSecondary ?: scheme.onSurfaceVariant,
+                surface = surfaceOv ?: scheme.surface,
+                background = surfaceOv ?: scheme.background,
+                surfaceContainer = cardOv ?: scheme.surfaceContainer,
+                surfaceContainerLow = cardOv ?: scheme.surfaceContainerLow,
+                surfaceContainerHigh = cardOv ?: scheme.surfaceContainerHigh,
+                surfaceContainerHighest = cardOv ?: scheme.surfaceContainerHighest,
+                outline = outlineOv ?: scheme.outline,
+                outlineVariant = outlineOv ?: scheme.outlineVariant
+            )
+            ext = ext.copy(
+                inkTitle = textPrimary ?: ext.inkTitle,
+                inkBody = textSecondary ?: ext.inkBody,
+                inkHint = textSecondary ?: ext.inkHint,
+                night = textPrimary ?: ext.night,
+                cardRim = outlineOv ?: ext.cardRim,
+                glassTop = cardOv ?: surfaceOv ?: ext.glassTop,
+                glassMid = cardOv ?: surfaceOv ?: ext.glassMid,
+                glassBottom = cardOv ?: surfaceOv ?: ext.glassBottom,
+                navSurface = (surfaceOv ?: cardOv)?.copy(alpha = ext.navSurface.alpha) ?: ext.navSurface
+            )
+            if (accent != null) {
+                val (pStart, pEnd) = deriveHeroGradient(accent)
+                ext = ext.copy(pillStart = pStart, pillEnd = pEnd)
+            }
+        }
+
+        // ── 6. 自定义背景图 ───────────────────────────────────────────
         val assets = if (customBackdrop != null) {
             // 有自定义背景图时，确保顶部状态栏有柔和暗渐层提升白色/深色图标辨识度
             if (ext.topGlow.alpha == 0f) {
@@ -208,12 +272,30 @@ object AppearanceColorEngine {
             base.assets
         }
 
+        val finalDark = scheme.surface.luminance() < 0.42f
         return base.copy(
             scheme = scheme,
             ext = ext,
             assets = assets,
-            isDark = isSurfaceDark
+            isDark = finalDark,
+            cardAlpha = effectiveCardAlpha,
+            backgroundBlurPercent = effectiveBlurPercent,
+            backgroundScrimPercent = effectiveScrimPercent,
+            dynamicWallpaperEnabled = effectiveDynamicEnabled
         )
+    }
+
+    /** 按主题包 `colorStyle` 调整主色饱和度风格（对齐 SukiSU-Nova / Material 风格枚举）。 */
+    private fun applyColorStyle(raw: Color, style: String?): Color {
+        val normalized = style?.trim()?.uppercase() ?: return raw
+        val hsl = WallpaperColorExtractor.argbToHsl(raw.toArgb())
+        val adjustedS = when (normalized) {
+            "MONOCHROME" -> 0f
+            "NEUTRAL" -> (hsl[1] * 0.28f).coerceIn(0f, 0.24f)
+            "VIBRANT", "EXPRESSIVE", "RAINBOW" -> (hsl[1] * 1.18f).coerceAtMost(0.95f)
+            else -> return raw
+        }
+        return Color(WallpaperColorExtractor.hslToArgb(hsl[0], adjustedS, hsl[2]))
     }
 
     /**

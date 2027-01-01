@@ -92,7 +92,7 @@ class WebAdminServerManager(
         runCatching {
             app.assets.open("webadmin/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
         }.getOrElse {
-            "<!doctype html><html><body><h3>Minexa Web Admin asset missing</h3></body></html>"
+            "<!doctype html><html><body><h3>Mineoxa Web Admin asset missing</h3></body></html>"
         }
     }
 

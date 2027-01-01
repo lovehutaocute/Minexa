@@ -274,7 +274,7 @@ internal class JavaAndPhpInstaller(
             conn.connectTimeout = 20_000
             conn.readTimeout = 60_000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
+            conn.setRequestProperty("User-Agent", "Mineoxa/1.0 (Android)")
             if (conn.responseCode !in 200..299) return false
             conn.inputStream.use { input ->
                 target.outputStream().use { output -> input.copyTo(output, 64 * 1024) }

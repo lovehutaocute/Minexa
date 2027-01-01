@@ -1,4 +1,4 @@
-package com.mineserve.mobile.data
+﻿package com.mineserve.mobile.data
 
 import kotlinx.serialization.Serializable
 
@@ -691,7 +691,9 @@ data class InstalledCore(
      *
      * `coerceInputValues` 对未知枚举值回落默认，因此老配置（没有该字段）能安全读出。
      */
-    val location: StorageLocation = StorageLocation.Internal
+    val location: StorageLocation = StorageLocation.Internal,
+    /** 互通服启动前自动检查更新 Geyser（24h 节流 + 8s 超时保护 + 自动备份旧版） */
+    val autoUpdateGeyser: Boolean = false
 )
 
 /**
@@ -1108,7 +1110,7 @@ enum class StartupPhase(val label: String, val progress: Float) {
  * 这是本函数最容易出错的地方。有两类中文日志都要认：
  *
  * ### 1. 服务端自己的中文输出
- * Minexa 打包的服务端（Fabric/Forge 等）在中文环境下会输出：
+ * Mineoxa 打包的服务端（Fabric/Forge 等）在中文环境下会输出：
  * ```
  * 正在加载 Minecraft server
  * 正在加载 required files

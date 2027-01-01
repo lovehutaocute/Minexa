@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name" formatted="false">Minexa</string>
+    <string name="app_name" formatted="false">Mineoxa</string>
     <string name="notif_channel_id" formatted="false">mc_server_runtime</string>
-    <string name="notif_channel_name" formatted="false">Minexa Service Runtime</string>
+    <string name="notif_channel_name" formatted="false">Mineoxa Service Runtime</string>
     <string name="notif_channel_desc" formatted="false">Displays Minecraft server running status. Disabling this notification will cause the service to be killed by the system</string>
     <string name="notif_title_running" formatted="false">MC Service Running</string>
     <string name="notif_text_running" formatted="false">Tap to view real-time status</string>
@@ -351,7 +351,7 @@
     <string name="s573" formatted="false">Add local storage</string>
     <string name="s574" formatted="false">Find the \"Add local storage\" option in the side panel and tap it.</string>
     <string name="s575" formatted="false">Select this app</string>
-    <string name="s576" formatted="false">In the popup list, find and check \"Minexa\", then tap OK.</string>
+    <string name="s576" formatted="false">In the popup list, find and check \"Mineoxa\", then tap OK.</string>
     <string name="s577" formatted="false">Start managing files</string>
     <string name="s578" formatted="false">Return to MT Manager\'s main screen. This app\'s entry will appear in the side panel — tap it to browse files.</string>
     <string name="s579" formatted="false">Find server files</string>
@@ -1542,7 +1542,7 @@
     <string name="more_widgets">Home screen widgets</string>
     <string name="more_widgets_desc">Widget guide and action settings</string>
     <string name="widget_settings_title">Home screen widgets</string>
-    <string name="widget_settings_intro">Put Minexa server status and common actions on your home screen. Widgets refresh automatically when the app receives new state.</string>
+    <string name="widget_settings_intro">Put Mineoxa server status and common actions on your home screen. Widgets refresh automatically when the app receives new state.</string>
     <string name="widget_settings_types_title">Widget types</string>
     <string name="widget_overview_title">Status overview</string>
     <string name="widget_overview_size">4×1</string>
@@ -1550,13 +1550,13 @@
     <string name="widget_console_size">4×2</string>
     <string name="widget_mod_plugin_size">4×3</string>
     <string name="widget_settings_add_title">Add to home screen</string>
-    <string name="widget_settings_add_steps">1. Long-press an empty area of the home screen and choose Widgets.\n2. Find Minexa, then drag the widget type you want onto the home screen.\n3. Resize it if your launcher offers that option.</string>
+    <string name="widget_settings_add_steps">1. Long-press an empty area of the home screen and choose Widgets.\n2. Find Mineoxa, then drag the widget type you want onto the home screen.\n3. Resize it if your launcher offers that option.</string>
     <string name="widget_settings_scope_hint">Widgets use the server core and Java version selected in the app. All widget instances share those selections.</string>
     <string name="widget_settings_behavior_title">Widget behavior</string>
     <string name="widget_settings_actions">Allow widget action buttons</string>
     <string name="widget_settings_actions_hint">When off, status and metrics remain visible, while start, stop, save, and backup buttons open the app instead of acting directly.</string>
     <string name="widget_settings_refresh">Refresh widgets now</string>
-    <string name="widget_settings_refresh_done">A refresh was requested for all Minexa home-screen widgets.</string>
+    <string name="widget_settings_refresh_done">A refresh was requested for all Mineoxa home-screen widgets.</string>
     <string name="diag_back_title">Runtime Diagnostics</string>
     <string name="diag_eyebrow">SERVER HEALTH</string>
     <string name="diag_result_title">Diagnostic Result</string>
@@ -1702,7 +1702,7 @@
     <string name="msg_banned_temp">Temporarily banned %1$s (%2$s)</string>
     <string name="msg_pardoned">Unbanned %1$s</string>
     <string name="msg_xp_given">Gave %1$s %2$s experience</string>
-    <string name="startup_report_title">Minexa Startup Failure Report</string>
+    <string name="startup_report_title">Mineoxa Startup Failure Report</string>
     <string name="startup_report_time">Time: %1$s</string>
     <string name="startup_report_exception">Exception: %1$s: %2$s</string>
     <string name="startup_report_no_detail">No details provided</string>
@@ -1713,7 +1713,7 @@
     <string name="diag_check_port_none">No server selected, cannot check</string>
     <string name="st_mirror_hint">Global download source (runtimes, server cores, tunnel engines, updates)</string>
     <string name="st_threads_count">%1$d threads</string>
-    <string name="st_feedback_subject">Minexa Feedback</string>
+    <string name="st_feedback_subject">Mineoxa Feedback</string>
     <string name="crash_title">Crash Reports</string>
     <string name="crash_empty">No crash reports</string>
     <string name="crash_finding">%1$s: %2$s</string>
@@ -2333,7 +2333,7 @@
     <string name="mirror_up_ai_name">AI Agent Extensions</string>
     <string name="mirror_up_ai_desc">AI registry manifest and dynamic runtime / tool packs</string>
     <string name="mirror_up_update_name">In-app Updates</string>
-    <string name="mirror_up_update_desc">Minexa Releases APK downloads &amp; version checks</string>
+    <string name="mirror_up_update_desc">Mineoxa Releases APK downloads &amp; version checks</string>
     <string name="mirror_up_bds_data_name">BDS Version Metadata</string>
     <string name="mirror_up_bds_data_desc">Bedrock historical version index, build filenames &amp; SHA-256 hashes</string>
     <string name="mirror_up_independent_name">Distro Images &amp; Official Cores</string>
@@ -2399,7 +2399,7 @@
     <string name="easytier_guide_entry">Invite players</string>
     <string name="easytier_vpn_denied">VPN permission was not granted, so the mesh did not start</string>
     <string name="easytier_copied">Instructions copied — just send them to your players</string>
-    <string name="easytier_share_text">[Minexa mesh server]\n1. Install the EasyTier client\n2. Join the network\n   Network name: %1$s\n   Network secret: %2$s\n3. Once joined, connect in-game to: %3$s</string>
+    <string name="easytier_share_text">[Mineoxa mesh server]\n1. Install the EasyTier client\n2. Join the network\n   Network name: %1$s\n   Network secret: %2$s\n3. Once joined, connect in-game to: %3$s</string>
 
     <!-- Mesh guide page -->
     <string name="easytier_guide_eyebrow">MESH</string>
@@ -2807,7 +2807,7 @@
     <string name="auto_standby_title">Low-power standby auto-wake</string>
     <string name="auto_standby_hint">Keep a lightweight listener on the server port after shutdown; wakes the server automatically when players ping or join.</string>
     <string name="auto_standby_listening">Standby active on port %1$d</string>
-    <string name="notif_title_standby">Minexa Standby Listening</string>
+    <string name="notif_title_standby">Mineoxa Standby Listening</string>
     <string name="notif_text_standby">Listening on port %1$d · Auto-wakes on player ping</string>
 
     <!-- UI redesign strings for EnvManager & Settings -->
@@ -2825,10 +2825,10 @@
     <string name="set_threads_disabled_hint">Multi-part disabled; using single connection</string>
     <string name="set_licenses_title">Open Source Licenses</string>
     <string name="set_licenses_subtitle">Third-party components, licenses &amp; upstream sources</string>
-    <string name="set_licenses_intro">Minexa is licensed under GPL-3.0. The following third-party native and open-source components are distributed under their respective licenses (PRoot runs as a standalone child process):</string>
+    <string name="set_licenses_intro">Mineoxa is licensed under GPL-3.0. The following third-party native and open-source components are distributed under their respective licenses (PRoot runs as a standalone child process):</string>
     <string name="set_licenses_open_repo">Upstream</string>
     <string name="boot_fgs_blocked_title">Auto-start service blocked by system</string>
-    <string name="boot_fgs_blocked_text">System background restrictions prevented the keep-alive service from starting after boot. Tap to open Minexa.</string>
+    <string name="boot_fgs_blocked_text">System background restrictions prevented the keep-alive service from starting after boot. Tap to open Mineoxa.</string>
 
     <!-- Isolated Termux terminal environment & multi-container terminal -->
     <string name="env_native_title">Native Runtime</string>
@@ -2872,11 +2872,11 @@
 
     <!-- Donate -->
     <string name="donate_entry_title">Support the Author</string>
-    <string name="donate_entry_subtitle">Help keep Minexa free, ad-free, and actively maintained</string>
+    <string name="donate_entry_subtitle">Help keep Mineoxa free, ad-free, and actively maintained</string>
     <string name="donate_eyebrow">SUPPORT AUTHOR</string>
     <string name="donate_title">Support &amp; Donate</string>
     <string name="donate_message_title">A Note from the Author</string>
-    <string name="donate_default_message">Minexa is a free, ad-free, open-source Minecraft server manager for Android. If it has saved you time, any voluntary tip is deeply appreciated!</string>
+    <string name="donate_default_message">Mineoxa is a free, ad-free, open-source Minecraft server manager for Android. If it has saved you time, any voluntary tip is deeply appreciated!</string>
     <string name="donate_qr_title">Payment QR Code</string>
     <string name="donate_channel_wechat">WeChat Pay</string>
     <string name="donate_channel_alipay">Alipay</string>
@@ -3217,7 +3217,7 @@
     <string name="dash_battery_opt_warn">Battery optimization is active: screen-off will freeze the server and disable wake locks</string>
     <string name="dash_battery_opt_btn">Exempt</string>
     <string name="dash_battery_opt_dialog_title">Battery Optimization Active</string>
-    <string name="dash_battery_opt_dialog_msg">Battery optimization is not exempted for Minexa. After screen-off, the system may freeze the server process and disable wake locks and keep-alive alarms. Allow unrestricted battery usage before starting.</string>
+    <string name="dash_battery_opt_dialog_msg">Battery optimization is not exempted for Mineoxa. After screen-off, the system may freeze the server process and disable wake locks and keep-alive alarms. Allow unrestricted battery usage before starting.</string>
     <string name="dash_battery_opt_dialog_allow">Exempt Now</string>
     <string name="dash_battery_opt_dialog_continue">Start Anyway</string>
     <string name="dash_oem_bg_warn">OEM power savers may still freeze background apps on screen-off; also allow autostart and high background usage</string>
@@ -3277,7 +3277,7 @@
     <string name="auto_thermal_level_label">Minimum thermal level</string>
 
     <!-- Quick Settings Tile -->
-    <string name="qs_tile_default_label">Minexa Server</string>
+    <string name="qs_tile_default_label">Mineoxa Server</string>
     <string name="qs_tile_no_server">No server installed</string>
     <string name="qs_tile_running_players">Running · %1$d/%2$d</string>
     <string name="qs_tile_standby">Standby wake</string>
@@ -3285,7 +3285,7 @@
     <string name="qs_tile_settings_title">Quick Settings Tile</string>
     <string name="qs_tile_settings_desc">Add a tile to Android Quick Settings to view player count and start/stop your server (respects the action-buttons toggle below).</string>
     <string name="qs_tile_add_btn">Add to Quick Settings</string>
-    <string name="qs_tile_add_manual_steps">Pull down Quick Settings, tap Edit, and drag \"Minexa Server\" into your active tiles.</string>
+    <string name="qs_tile_add_manual_steps">Pull down Quick Settings, tap Edit, and drag \"Mineoxa Server\" into your active tiles.</string>
     <string name="qs_tile_add_result_added">Added to Android Quick Settings</string>
     <string name="qs_tile_add_result_already">Tile is already in Quick Settings</string>
     <string name="qs_tile_add_result_declined">Canceled. You can still drag it in manually from Quick Settings</string>

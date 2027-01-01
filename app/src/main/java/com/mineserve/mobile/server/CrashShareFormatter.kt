@@ -31,7 +31,8 @@ object CrashShareFormatter {
     private val SESSION_REGEX = Regex("""^会话:\s*(\S+)""", RegexOption.MULTILINE)
     private val EXIT_CODE_REGEX = Regex("""^退出码:\s*(-?\d+)""", RegexOption.MULTILINE)
 
-    private const val MARKER_APP_LOG = "--- Minexa 应用日志"
+    private const val MARKER_APP_LOG = "--- Mineoxa 应用日志"
+    private const val LEGACY_MARKER_APP_LOG = "--- Minexa 应用日志"
     private const val MARKER_ENV_DIAG = "--- 启动环境 / native 诊断 ---"
     private const val MARKER_KEY_SEG = "--- 关键片段"
     private const val MARKER_SESSION_LOG = "--- 本次启动日志"
@@ -177,7 +178,7 @@ object CrashShareFormatter {
         }
 
         return buildString {
-            appendLine("=== Minexa 崩溃日志 ===")
+            appendLine("=== Mineoxa 崩溃日志 ===")
             appendLine()
 
             // 1. 环境信息（高密度、去重、无冗余）
@@ -254,7 +255,7 @@ object CrashShareFormatter {
             else -> 0
         }
         return buildString {
-            appendLine("Minexa 崩溃日志（含环境信息与全部日志，详见附件 minexa-crash-log.txt）")
+            appendLine("Mineoxa 崩溃日志（含环境信息与全部日志，详见附件 minexa-crash-log.txt）")
             if (env != null) {
                 val coreText = formatCoreSummary(env)
                 val mcText = env.mcVersion.trim()
@@ -353,6 +354,7 @@ object CrashShareFormatter {
     private fun isTopLevelSectionHeader(trimmed: String): Boolean {
         if (!trimmed.startsWith("--- ")) return false
         return trimmed.startsWith(MARKER_APP_LOG) ||
+            trimmed.startsWith(LEGACY_MARKER_APP_LOG) ||
             trimmed.startsWith(MARKER_ENV_DIAG) ||
             trimmed.startsWith(MARKER_KEY_SEG) ||
             trimmed.startsWith(MARKER_SESSION_LOG) ||

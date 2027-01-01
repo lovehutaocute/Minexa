@@ -150,7 +150,7 @@ class AiDiagnosticReporter(private val app: McApplication) {
 
         val rawReport = buildString {
             appendLine("============================================================")
-            appendLine("Minexa 应用问题反馈报告（隐私已自动隐藏 · 请确认后发送给作者）")
+            appendLine("Mineoxa 应用问题反馈报告（隐私已自动隐藏 · 请确认后发送给作者）")
             appendLine("============================================================")
             appendLine("报告标题：$title")
             appendLine("生成时间：$readableTime")
@@ -288,8 +288,8 @@ class AiDiagnosticReporter(private val app: McApplication) {
             return Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "[Minexa 诊断反馈] ${report.title}")
-                putExtra(Intent.EXTRA_TEXT, "这是 Minexa AI 诊断工具生成的已脱敏诊断文件（${report.fileName}），请查收。")
+                putExtra(Intent.EXTRA_SUBJECT, "[Mineoxa 诊断反馈] ${report.title}")
+                putExtra(Intent.EXTRA_TEXT, "这是 Mineoxa AI 诊断工具生成的已脱敏诊断文件（${report.fileName}），请查收。")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }

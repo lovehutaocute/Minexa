@@ -126,7 +126,7 @@ object BdsPacks {
     /** UUID 形态（BDS 比较时不区分大小写，读写统一小写）。 */
     private val UUID_RE = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-    /** 递归找 manifest 的最大层数（BDS 实测可以多套一层，Minexa 只认 3 层足够）。 */
+    /** 递归找 manifest 的最大层数（BDS 实测可以多套一层，Mineoxa 只认 3 层足够）。 */
     private const val MAX_DEPTH = 3
 
     /** 统计包体积时最多遍历的文件数（超大资源包不能把主线程 IO 拖死）。 */
@@ -559,7 +559,7 @@ object BdsPacks {
      * 展开一个包的依赖闭包。
      *
      * 实测：BDS 会自己把被依赖的包拉进加载栈，但**不登记**它——客户端拿到的资源包
-     * 清单可能因此缺一份，所以 Minexa 仍然显式写入注册表。
+     * 清单可能因此缺一份，所以 Mineoxa 仍然显式写入注册表。
      */
     fun resolveDependencies(target: Pack, all: List<Pack>): DependencyResolution {
         val required = LinkedHashMap<String, Pack>()

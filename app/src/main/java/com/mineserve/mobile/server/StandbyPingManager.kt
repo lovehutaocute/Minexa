@@ -7,7 +7,7 @@ import com.mineserve.mobile.runtime.TermuxRuntime
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coordinates low-power [StandbyPingListener] instances across Minexa servers.
+ * Coordinates low-power [StandbyPingListener] instances across Mineoxa servers.
  */
 object StandbyPingManager {
 

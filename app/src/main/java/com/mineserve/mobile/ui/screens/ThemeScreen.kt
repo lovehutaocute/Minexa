@@ -35,9 +35,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +62,9 @@ import com.mineserve.mobile.McApplication
 import com.mineserve.mobile.R
 import com.mineserve.mobile.data.skin.SkinEntry
 import com.mineserve.mobile.ui.McSurfaceCard
+import com.mineserve.mobile.ui.SegmentedTabs
 import com.mineserve.mobile.ui.SubPageTopHeader
+import com.mineserve.mobile.ui.screens.themestore.ThemeStoreTabContent
 import com.mineserve.mobile.ui.theme.Indigo
 import com.mineserve.mobile.ui.theme.Line
 import com.mineserve.mobile.ui.theme.McIcon
@@ -90,6 +94,8 @@ fun ThemeScreen(onBack: () -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<SkinEntry?>(null) }
     var pendingExportId by remember { mutableStateOf<String?>(null) }
+    var exportingCurrent by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     // 仓库里的一次性提示（例如「可读性偏低」）不自己消失，这里统一收口到页内横幅。
     LaunchedEffect(state.message) {
@@ -120,8 +126,22 @@ fun ThemeScreen(onBack: () -> Unit) {
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val id = pendingExportId
+        val isCurrent = exportingCurrent
         pendingExportId = null
-        if (uri == null || id == null) return@rememberSafeLauncherForActivityResult
+        exportingCurrent = false
+        if (uri == null) return@rememberSafeLauncherForActivityResult
+        if (isCurrent) {
+            scope.launch {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use {
+                        repo.exportCurrentAppearance(name = "Mineoxa Custom", out = it)
+                    }
+                }.onSuccess { notice = context.getString(R.string.theme_export_done) }
+                    .onFailure { notice = context.getString(R.string.theme_export_failed, it.message ?: "") }
+            }
+            return@rememberSafeLauncherForActivityResult
+        }
+        if (id == null) return@rememberSafeLauncherForActivityResult
         scope.launch {
             runCatching {
                 context.contentResolver.openOutputStream(uri, "wt")?.use { repo.export(id, it) }
@@ -139,13 +159,12 @@ fun ThemeScreen(onBack: () -> Unit) {
             title = stringResource(R.string.theme_title),
             subtitle = stringResource(R.string.theme_pack_subtitle)
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            stringResource(R.string.theme_intro),
-            color = Muted,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            modifier = Modifier.padding(horizontal = McSpacing.Page)
+        Spacer(Modifier.height(6.dp))
+        SegmentedTabs(
+            options = listOf("已安装", "主题商店"),
+            selectedIndex = selectedTab,
+            modifier = Modifier.padding(horizontal = McSpacing.Page),
+            onSelect = { selectedTab = it }
         )
         Spacer(Modifier.height(8.dp))
 
@@ -165,6 +184,25 @@ fun ThemeScreen(onBack: () -> Unit) {
                 )
             }
         }
+
+        if (selectedTab == 1) {
+            ThemeStoreTabContent(
+                skinState = state,
+                skinRepository = repo,
+                onNotice = { notice = it }
+            )
+            Spacer(Modifier.height(24.dp))
+            return@Column
+        }
+
+        Text(
+            stringResource(R.string.theme_intro),
+            color = Muted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(horizontal = McSpacing.Page)
+        )
+        Spacer(Modifier.height(6.dp))
 
         // 「默认」不是主题包，而是「不使用主题包」：回到 App 自带配色。
         // 单独列一条，用户才有办法从任何主题退回原样（不然只能删包）。
@@ -203,6 +241,47 @@ fun ThemeScreen(onBack: () -> Unit) {
             busy = importing,
             onClick = { if (!importing) picker.launch(arrayOf("*/*")) }
         )
+
+        McSurfaceCard(
+            onClick = {
+                exportingCurrent = true
+                if (!exporter.launch("minexa-custom-1.0.mctheme")) {
+                    exportingCurrent = false
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = McSpacing.Page, vertical = 4.dp),
+            shape = McShape.Card
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Outlined.FileUpload,
+                    contentDescription = null,
+                    tint = Indigo,
+                    modifier = Modifier.size(McIcon.Item)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "导出当前外观为轻量主题包",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "打包当前配色、背景图、卡片透明度与毛玻璃设置为 v2 .mctheme",
+                        fontSize = 11.sp,
+                        color = Muted
+                    )
+                }
+            }
+        }
 
         if (state.installed.isEmpty()) {
             Text(

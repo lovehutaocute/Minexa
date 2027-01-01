@@ -1,4 +1,4 @@
-package com.mineserve.mobile.ui.vm
+﻿package com.mineserve.mobile.ui.vm
 
 import android.content.Context
 import com.mineserve.mobile.data.AutoBackupType

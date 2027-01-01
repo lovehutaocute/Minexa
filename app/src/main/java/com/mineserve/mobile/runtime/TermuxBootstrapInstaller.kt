@@ -664,7 +664,7 @@ class TermuxBootstrapInstaller(private val context: Context) {
         private const val PROBE_TIMEOUT_MS = 8_000
         private const val EXTRACT_THREADS = 4
         private const val BUFFER_SIZE = 128 * 1024
-        private const val USER_AGENT = "Minexa/1.0 (Android)"
+        private const val USER_AGENT = "Mineoxa/1.0 (Android)"
 
         const val BOOTSTRAP_VERSION = "bootstrap-2026.05.24-r1%2Bapt.android-7"
         const val BOOTSTRAP_RELEASE_TAG = "termux-bootstrap-2026.05.24"

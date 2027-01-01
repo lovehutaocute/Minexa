@@ -590,6 +590,13 @@ private fun CoreStorageSummaryCard(
     dirSizes: Map<String, Long>,
     totalBytes: Long
 ) {
+    val sortedItems = remember(installed, dirSizes) {
+        installed.map { core -> core to (dirSizes[core.dirName] ?: 0L) }
+            .filter { it.second > 0L }
+            .sortedByDescending { it.second }
+    }
+    var expandAll by remember { mutableStateOf(false) }
+
     McSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp)
@@ -598,7 +605,7 @@ private fun CoreStorageSummaryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -608,7 +615,7 @@ private fun CoreStorageSummaryCard(
                 Text(
                     text = stringResource(R.string.ic_storage_summary),
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -621,19 +628,104 @@ private fun CoreStorageSummaryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(8.dp)
                     .clip(CircleShape)
                     .background(FieldGray),
-                horizontalArrangement = Arrangement.spacedBy(1.dp)
+                horizontalArrangement = Arrangement.spacedBy(1.5.dp)
             ) {
-                installed.forEach { core ->
-                    val sz = dirSizes[core.dirName] ?: 0L
-                    if (sz > 0L) {
-                        Box(
+                sortedItems.forEach { (core, sz) ->
+                    Box(
+                        modifier = Modifier
+                            .weight((sz.toFloat() / totalBytes.coerceAtLeast(1L).toFloat()).coerceAtLeast(0.02f))
+                            .height(8.dp)
+                            .background(coreAccent(core.core))
+                    )
+                }
+            }
+            if (sortedItems.isNotEmpty()) {
+                val visibleItems = if (expandAll || sortedItems.size <= 4) sortedItems else sortedItems.take(4)
+                val hiddenItems = if (expandAll || sortedItems.size <= 4) emptyList() else sortedItems.drop(4)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    visibleItems.forEach { (core, sz) ->
+                        val pct = ((sz * 100.0) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(coreAccent(core.core))
+                                )
+                                Text(
+                                    text = core.name,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "${formatSizeCompact(sz)} · $pct%",
+                                color = Muted,
+                                fontSize = 10.5.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
+                    if (hiddenItems.isNotEmpty()) {
+                        val otherBytes = hiddenItems.sumOf { it.second }
+                        val otherPct = ((otherBytes * 100.0) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                        Row(
                             modifier = Modifier
-                                .weight((sz.toFloat() / totalBytes.toFloat()).coerceAtLeast(0.01f))
-                                .height(6.dp)
-                                .background(coreAccent(core.core))
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { expandAll = true }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(Muted.copy(alpha = 0.55f))
+                                )
+                                Text(
+                                    text = "其他 ${hiddenItems.size} 个核心（点击展开）",
+                                    color = Indigo,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "${formatSizeCompact(otherBytes)} · $otherPct%",
+                                color = Muted,
+                                fontSize = 10.5.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    } else if (expandAll && sortedItems.size > 4) {
+                        Text(
+                            text = "收起明细",
+                            color = Indigo,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { expandAll = false }
+                                .padding(top = 2.dp)
                         )
                     }
                 }

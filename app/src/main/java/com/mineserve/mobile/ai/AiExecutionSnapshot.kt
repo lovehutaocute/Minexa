@@ -62,7 +62,7 @@ data class AiLiveExecutionSnapshot(
     /** 次级细节描述（工具进度、审批理由或状态摘要）。 */
     val operationSubtitle: String
         get() = when {
-            requiresApproval -> approvalDetail.ifBlank { statusMessage.ifBlank { "请返回 Minexa 处理审批确认" } }
+            requiresApproval -> approvalDetail.ifBlank { statusMessage.ifBlank { "请返回 Mineoxa 处理审批确认" } }
             jobProgressText.isNotBlank() -> jobProgressText
             statusMessage.isNotBlank() && statusMessage != operationHeadline -> statusMessage
             totalToolCount > 0 -> "本轮已完成 $completedToolCount/$totalToolCount 项操作"

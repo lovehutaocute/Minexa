@@ -103,7 +103,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-private const val GITHUB_REPO_URL = "https://github.com/lovehutaocute/Minexa"
+private const val GITHUB_REPO_URL = "https://github.com/lovehutaocute/Mineoxa"
 private val WECHAT_GREEN = Color(0xFF07C160)
 private val ALIPAY_BLUE = Color(0xFF1677FF)
 
@@ -681,7 +681,7 @@ private suspend fun saveQrCodeToGallery(
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Minexa")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Mineoxa")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -701,7 +701,7 @@ private suspend fun saveQrCodeToGallery(
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                "Minexa"
+                "Mineoxa"
             )
             dir.mkdirs()
             val target = File(dir, fileName)

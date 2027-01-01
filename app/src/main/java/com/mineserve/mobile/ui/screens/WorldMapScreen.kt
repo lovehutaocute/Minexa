@@ -4,6 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -61,6 +66,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -72,7 +79,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,12 +87,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -109,11 +118,8 @@ import com.mineserve.mobile.ui.theme.Mint
 import com.mineserve.mobile.ui.theme.Muted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private data class SelectedMapSpot(
     val title: String,
@@ -124,8 +130,15 @@ private data class SelectedMapSpot(
     val waypoint: MapWaypoint? = null
 )
 
+private val HudDarkBg = Color(0xE0111622)
+private val HudDarkBorder = Color(0x26FFFFFF)
+
 /**
- * 原生全屏服务器世界地图浏览器（零插件离线直读 + 开服实时联动 + 全版本路标同步）。
+ * Mineoxa 原生全屏服务器世界地图浏览器：
+ * - 顶部一体式遥测横幅（坐标、缩放、渲染微进度）
+ * - 右侧贴边垂直悬浮工具坞（单手操作、视野最大化）
+ * - 底部轻盈状态胶囊 / 选点坐标检视抽屉
+ * - 24 小时昼夜渐变时间轴滑块
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -140,7 +153,6 @@ fun WorldMapScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // 视口变换状态：centerX/centerZ 为屏幕中心对应的世界方块坐标，scale 为像素/方块
     var centerX by remember(worldName) { mutableFloatStateOf(0f) }
     var centerZ by remember(worldName) { mutableFloatStateOf(0f) }
     var scale by remember(worldName) { mutableFloatStateOf(0.85f) }
@@ -189,7 +201,7 @@ fun WorldMapScreen(
     }
 
     Scaffold(
-        containerColor = Color(0xFF0E1117),
+        containerColor = Color(0xFF0B0F17),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0.dp)
     ) { padding ->
@@ -225,7 +237,6 @@ fun WorldMapScreen(
                         scale = nextScale
                     },
                     onTapWorld = { wx, wz ->
-                        // 优先命中附近路标
                         val hitRadius = (24f / scale).coerceAtLeast(8f)
                         val hitWp = dimWaypoints.minByOrNull { hypot((it.x - wx).toDouble(), (it.z - wz).toDouble()) }
                             ?.takeIf { hypot((it.x - wx).toDouble(), (it.z - wz).toDouble()) <= hitRadius }
@@ -243,7 +254,7 @@ fun WorldMapScreen(
                             val bz = wz.roundToInt()
                             val safeY = vm.lookupWorldMapSafeY(bx, bz)
                             selectedSpot = SelectedMapSpot(
-                                title = "地图选点",
+                                title = "选定坐标",
                                 subtitle = uiState.dimension.displayName,
                                 x = bx,
                                 y = safeY,
@@ -254,38 +265,106 @@ fun WorldMapScreen(
                 )
             }
 
-            // 2) 顶部浮动胶囊栏（返回、维度切换、时间与天气）
-            Row(
+            // 2) 顶部一体式遥测横幅 + 左对齐维度条（Mineoxa 专属布局）
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
-                    color = Color(0xCC161B26),
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))
+                    shape = RoundedCornerShape(16.dp),
+                    color = HudDarkBg,
+                    border = BorderStroke(1.dp, HudDarkBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "返回",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .padding(10.dp)
-                            .size(20.dp)
-                    )
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = uiState.worldName.ifBlank { worldName },
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "X:${centerX.roundToInt()}  Z:${centerZ.roundToInt()}  ·  ${String.format("%.1fx", scale)}  ·  ${uiState.layerMode.displayName}",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            // 右侧紧凑时间天气徽章
+                            Surface(
+                                onClick = { showTimePanel = !showTimePanel },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (showTimePanel) Indigo.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(0.8.dp, if (showTimePanel) Indigo else Color.Transparent)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.WbSunny,
+                                        contentDescription = "时间与天气",
+                                        tint = if (uiState.isThundering) Coral else if (uiState.isRaining) Color(0xFF60A5FA) else Amber,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = WorldMapLogic.formatMcDayTime(uiState.dayTime),
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+
+                        // 内嵌式细进度条（渲染时出现，不占额外卡片高度）
+                        if (uiState.isRendering && uiState.totalRegions > 0) {
+                            LinearProgressIndicator(
+                                progress = { (uiState.renderedRegions.toFloat() / uiState.totalRegions.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp),
+                                color = Indigo,
+                                trackColor = Color.White.copy(alpha = 0.08f)
+                            )
+                        }
+                    }
                 }
 
-                Spacer(Modifier.weight(1f))
-
-                // 维度胶囊
+                // 左对齐紧凑维度分段条（多维度时出现）
                 if (uiState.availableDimensions.size > 1) {
                     Surface(
-                        shape = CircleShape,
-                        color = Color(0xCC161B26),
-                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))
+                        shape = RoundedCornerShape(11.dp),
+                        color = HudDarkBg,
+                        border = BorderStroke(0.8.dp, HudDarkBorder)
                     ) {
                         Row(
                             modifier = Modifier.padding(3.dp),
@@ -295,67 +374,101 @@ fun WorldMapScreen(
                                 val active = dim == uiState.dimension
                                 Box(
                                     modifier = Modifier
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(8.dp))
                                         .background(if (active) Indigo else Color.Transparent)
                                         .clickable {
                                             selectedSpot = null
                                             centeredOnce = false
                                             vm.switchWorldMapDimension(dim)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
                                 ) {
                                     Text(
                                         text = dim.displayName,
-                                        color = Color.White,
+                                        color = if (active) Color.White else Color(0xFF94A3B8),
                                         fontSize = 11.5.sp,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                                     )
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
-                }
-
-                // 时间/天气胶囊
-                Surface(
-                    onClick = { showTimePanel = !showTimePanel },
-                    shape = CircleShape,
-                    color = Color(0xCC161B26),
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WbSunny,
-                            contentDescription = "时间与天气",
-                            tint = if (uiState.isThundering) Coral else if (uiState.isRaining) Color(0xFF60A5FA) else Amber,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = WorldMapLogic.formatMcDayTime(uiState.dayTime),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
             }
 
-            // 3) 底部浮动面板区（时间表盘 / 聊天条 / Spot 卡片 / 主状态卡）
+            // 3) 右侧垂直悬浮工具坞（单手高频操作，视觉与底部完全解耦）
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = HudDarkBg,
+                border = BorderStroke(1.dp, HudDarkBorder),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    MapRailButton(
+                        icon = Icons.Outlined.MyLocation,
+                        contentDescription = "回到基地或出生点",
+                        active = false,
+                        onClick = {
+                            val home = dimWaypoints.firstOrNull { it.isHome }
+                            centerX = (home?.x ?: uiState.spawnX).toFloat()
+                            centerZ = (home?.z ?: uiState.spawnZ).toFloat()
+                        }
+                    )
+                    MapRailButton(
+                        icon = Icons.Outlined.Layers,
+                        contentDescription = "图层与缓存",
+                        active = uiState.layerMode != MapLayerMode.Terrain,
+                        onClick = { showLayersSheet = true }
+                    )
+                    MapRailButton(
+                        icon = Icons.Outlined.Flag,
+                        contentDescription = "路标管理",
+                        active = dimWaypoints.isNotEmpty(),
+                        badgeCount = dimWaypoints.size.takeIf { it > 0 },
+                        onClick = { showWaypointsSheet = true }
+                    )
+                    MapRailButton(
+                        icon = Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = "全服聊天",
+                        active = showChatBar,
+                        onClick = { showChatBar = !showChatBar }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .height(0.8.dp)
+                            .background(Color.White.copy(alpha = 0.14f))
+                    )
+                    MapRailButton(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = "刷新地图",
+                        active = false,
+                        onClick = { vm.refreshWorldMap(forceRedraw = false) }
+                    )
+                }
+            }
+
+            // 4) 底部交互区：时间轴滑块 / 聊天条 / 选点检视抽屉 / 极简底部胶囊
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (showTimePanel) {
-                    SkyTimeWeatherCard(
+                AnimatedVisibility(
+                    visible = showTimePanel,
+                    enter = slideInVertically { it / 2 } + fadeIn(),
+                    exit = slideOutVertically { it / 2 } + fadeOut()
+                ) {
+                    DayNightTimelineCard(
                         dayTime = uiState.dayTime,
                         isRunning = serverState.isRunning,
                         isRaining = uiState.isRaining,
@@ -366,10 +479,14 @@ fun WorldMapScreen(
                     )
                 }
 
-                if (showChatBar) {
+                AnimatedVisibility(
+                    visible = showChatBar,
+                    enter = slideInVertically { it / 2 } + fadeIn(),
+                    exit = slideOutVertically { it / 2 } + fadeOut()
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
                         border = BorderStroke(1.dp, Line)
                     ) {
                         Row(
@@ -381,7 +498,7 @@ fun WorldMapScreen(
                             OutlinedTextField(
                                 value = chatInput,
                                 onValueChange = { chatInput = it },
-                                placeholder = { Text("向全服玩家发消息…", fontSize = 13.sp) },
+                                placeholder = { Text("向全服玩家广播消息…", fontSize = 13.sp) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -404,7 +521,7 @@ fun WorldMapScreen(
 
                 val spot = selectedSpot
                 if (spot != null) {
-                    SelectedSpotCard(
+                    SpotInspectorDrawer(
                         spot = spot,
                         dimension = uiState.dimension,
                         isRunning = serverState.isRunning,
@@ -419,29 +536,16 @@ fun WorldMapScreen(
                         onClose = { selectedSpot = null }
                     )
                 } else {
-                    MainMapStatusCard(
-                        worldName = uiState.worldName.ifBlank { worldName },
+                    CompactBottomTelemetryPill(
                         exploredText = if (uiState.exploredWidthBlocks > 0) {
-                            "${uiState.exploredWidthBlocks} × ${uiState.exploredHeightBlocks} 格 · ${uiState.layerMode.displayName}"
+                            "已探索 ${uiState.exploredWidthBlocks} × ${uiState.exploredHeightBlocks} 格"
                         } else {
-                            uiState.layerMode.displayName
+                            "点击地图任意位置查看坐标与操作"
                         },
                         prunableHint = if (uiState.layerMode == MapLayerMode.ChunkActivity && uiState.prunableChunksEstimate > 0) {
-                            "发现约 ${uiState.prunableChunksEstimate} 个低停留废区块（红色）"
+                            "废区块 ≈ ${uiState.prunableChunksEstimate}"
                         } else null,
-                        isRendering = uiState.isRendering,
-                        rendered = uiState.renderedRegions,
-                        total = uiState.totalRegions,
                         players = dimPlayers,
-                        onLocateHome = {
-                            val home = dimWaypoints.firstOrNull { it.isHome }
-                            centerX = (home?.x ?: uiState.spawnX).toFloat()
-                            centerZ = (home?.z ?: uiState.spawnZ).toFloat()
-                        },
-                        onOpenWaypoints = { showWaypointsSheet = true },
-                        onOpenLayers = { showLayersSheet = true },
-                        onRefresh = { vm.refreshWorldMap(forceRedraw = false) },
-                        onToggleChat = { showChatBar = !showChatBar },
                         onFocusPlayer = { p ->
                             centerX = p.x.toFloat()
                             centerZ = p.z.toFloat()
@@ -829,6 +933,10 @@ fun WorldMapScreen(
     }
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 地图交互画布
+// ═════════════════════════════════════════════════════════════════════════════
+
 @Composable
 private fun WorldMapCanvas(
     tiles: Map<com.mineserve.mobile.server.worldmap.RegionCoord, Bitmap>,
@@ -872,7 +980,6 @@ private fun WorldMapCanvas(
         fun worldToScreen(wx: Float, wz: Float): Offset =
             Offset(halfW + (wx - centerX) * scale, halfH + (wz - centerZ) * scale)
 
-        // 绘制视口内区域瓦片
         val tilePx = (512f * scale).roundToInt().coerceAtLeast(1)
         tiles.forEach { (coord, bmp) ->
             val tl = worldToScreen(coord.minBlockX.toFloat(), coord.minBlockZ.toFloat())
@@ -887,21 +994,18 @@ private fun WorldMapCanvas(
             )
         }
 
-        // 出生点标记
         if (showSpawn) {
             val sp = worldToScreen(spawnX.toFloat(), spawnZ.toFloat())
             drawCircle(Color(0xFF22C55E), radius = 10f, center = sp)
             drawCircle(Color.White, radius = 10f, center = sp, style = Stroke(width = 3f))
         }
 
-        // 死亡点标记（红叉圆点）
         deaths.forEach { d ->
             val dp = worldToScreen(d.x.toFloat(), d.z.toFloat())
             drawCircle(Color(0xFFEF4444), radius = 8f, center = dp)
             drawCircle(Color.White, radius = 8f, center = dp, style = Stroke(width = 2.5f))
         }
 
-        // 路标标记
         waypoints.forEach { wp ->
             val p = worldToScreen(wp.x.toFloat(), wp.z.toFloat())
             val col = Color(0xFF000000L or (wp.colorHex and 0xFFFFFF))
@@ -909,84 +1013,122 @@ private fun WorldMapCanvas(
             drawCircle(Color.White, radius = if (wp.isHome) 12f else 9.5f, center = p, style = Stroke(width = 3f))
         }
 
-        // 玩家标记
         players.forEach { pl ->
             val p = worldToScreen(pl.x.toFloat(), pl.z.toFloat())
             drawCircle(if (pl.isOnline) Color(0xFF38BDF8) else Color(0xFF94A3B8), radius = 10f, center = p)
             drawCircle(Color.White, radius = 10f, center = p, style = Stroke(width = 3f))
         }
 
-        // 当前点击选点十字准星
         if (selectedSpot != null) {
             val sp = worldToScreen(selectedSpot.x.toFloat(), selectedSpot.z.toFloat())
-            drawCircle(Color(0x554F46E5), radius = 22f, center = sp)
-            drawCircle(Color.White, radius = 14f, center = sp, style = Stroke(width = 3f))
+            drawCircle(Color(0x556366F1), radius = 24f, center = sp)
+            drawCircle(Color.White, radius = 13f, center = sp, style = Stroke(width = 2.8f))
+            // 精细十字准星
+            drawLine(Color.White, Offset(sp.x - 18f, sp.y), Offset(sp.x - 8f, sp.y), strokeWidth = 2f)
+            drawLine(Color.White, Offset(sp.x + 8f, sp.y), Offset(sp.x + 18f, sp.y), strokeWidth = 2f)
+            drawLine(Color.White, Offset(sp.x, sp.y - 18f), Offset(sp.x, sp.y - 8f), strokeWidth = 2f)
+            drawLine(Color.White, Offset(sp.x, sp.y + 8f), Offset(sp.x, sp.y + 18f), strokeWidth = 2f)
         }
     }
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 右侧悬浮工具坞按钮
+// ═════════════════════════════════════════════════════════════════════════════
+
 @Composable
-private fun MainMapStatusCard(
-    worldName: String,
+private fun MapRailButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    badgeCount: Int? = null,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (active) Indigo.copy(alpha = 0.28f) else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (active) Color(0xFFA5B4FC) else Color.White.copy(alpha = 0.9f),
+            modifier = Modifier.size(20.dp)
+        )
+        if (badgeCount != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 4.dp)
+                    .clip(CircleShape)
+                    .background(Indigo)
+                    .padding(horizontal = 4.dp, vertical = 0.5.dp)
+            ) {
+                Text(
+                    text = if (badgeCount > 9) "9+" else "$badgeCount",
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 10.sp
+                )
+            }
+        }
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 底部极简遥测胶囊（默认态，极低视觉遮挡）
+// ═════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun CompactBottomTelemetryPill(
     exploredText: String,
     prunableHint: String?,
-    isRendering: Boolean,
-    rendered: Int,
-    total: Int,
     players: List<PlayerMarker>,
-    onLocateHome: () -> Unit,
-    onOpenWaypoints: () -> Unit,
-    onOpenLayers: () -> Unit,
-    onRefresh: () -> Unit,
-    onToggleChat: () -> Unit,
     onFocusPlayer: (PlayerMarker) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, Line),
+        shape = RoundedCornerShape(16.dp),
+        color = HudDarkBg,
+        border = BorderStroke(1.dp, HudDarkBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(worldName, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(exploredText, fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (prunableHint != null) {
-                        Text(prunableHint, fontSize = 11.5.sp, color = Coral, fontWeight = FontWeight.Medium)
-                    }
-                }
-                IconButton(onClick = onLocateHome, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Outlined.MyLocation, "回到出生点/基地", modifier = Modifier.size(20.dp))
-                }
-                IconButton(onClick = onOpenWaypoints, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Outlined.Flag, "路标", modifier = Modifier.size(20.dp))
-                }
-                IconButton(onClick = onOpenLayers, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Outlined.Layers, "图层与缓存", modifier = Modifier.size(20.dp))
-                }
-                IconButton(onClick = onToggleChat, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Outlined.ChatBubbleOutline, "快捷聊天", modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Outlined.Refresh, "刷新地图", modifier = Modifier.size(20.dp))
-                }
-            }
-
-            if (isRendering && total > 0) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { (rendered.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape),
-                    color = Indigo
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = exploredText,
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                if (prunableHint != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = prunableHint,
+                        color = Coral,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Coral.copy(alpha = 0.16f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
 
             if (players.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -997,21 +1139,26 @@ private fun MainMapStatusCard(
                         Surface(
                             onClick = { onFocusPlayer(p) },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                            border = BorderStroke(0.8.dp, Line)
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(7.dp)
+                                        .size(6.5.dp)
                                         .clip(CircleShape)
-                                        .background(if (p.isOnline) Mint else Muted)
+                                        .background(if (p.isOnline) Mint else Color(0xFF94A3B8))
                                 )
-                                Text(p.name, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = p.name,
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -1021,8 +1168,12 @@ private fun MainMapStatusCard(
     }
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 选点坐标检视抽屉（Mineoxa 深色空间卡片风格）
+// ═════════════════════════════════════════════════════════════════════════════
+
 @Composable
-private fun SelectedSpotCard(
+private fun SpotInspectorDrawer(
     spot: SelectedMapSpot,
     dimension: WorldDimension,
     isRunning: Boolean,
@@ -1037,8 +1188,8 @@ private fun SelectedSpotCard(
     }
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.5f)),
+        color = HudDarkBg,
+        border = BorderStroke(1.dp, Indigo.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1047,63 +1198,105 @@ private fun SelectedSpotCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(spot.title, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "X ${spot.x}  Y ${spot.y}  Z ${spot.z}" + (portalCoords?.let {
-                            "  ·  ${it.first.displayName} (${it.second.first}, ${it.second.second})"
-                        }.orEmpty()),
-                        fontSize = 12.sp,
-                        color = Muted
+                        text = spot.title,
+                        color = Color.White,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold
                     )
+                    Spacer(Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "X:${spot.x}  Y:${spot.y}  Z:${spot.z}",
+                            color = Color(0xFFA5B4FC),
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (portalCoords != null) {
+                            Text(
+                                text = "→ ${portalCoords.first.displayName} (${portalCoords.second.first}, ${portalCoords.second.second})",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
-                IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.ContentCopy, "复制坐标", modifier = Modifier.size(18.dp))
+                IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Outlined.ContentCopy, "复制坐标", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
                 }
-                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.Close, "关闭", modifier = Modifier.size(18.dp))
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Outlined.Close, "关闭", tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
+                Surface(
                     onClick = onAddOrEditWaypoint,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    color = Color.White.copy(alpha = 0.09f),
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.AddLocationAlt, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (spot.waypoint != null) "编辑路标" else "加路标", fontSize = 12.sp)
-                }
-                if (onSyncInGame != null) {
-                    OutlinedButton(
-                        onClick = onSyncInGame,
-                        enabled = isRunning,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Navigation, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("同步游戏", fontSize = 12.sp)
+                        Icon(Icons.Outlined.AddLocationAlt, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (spot.waypoint != null) "编辑路标" else "加路标", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
+
+                if (onSyncInGame != null) {
+                    Surface(
+                        onClick = onSyncInGame,
+                        enabled = isRunning,
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (isRunning) Mint.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f),
+                        border = BorderStroke(0.8.dp, if (isRunning) Mint.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.1f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Navigation, null, tint = if (isRunning) Mint else Color(0xFF64748B), modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("同步游戏", color = if (isRunning) Mint else Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
                 Button(
                     onClick = onTeleport,
                     enabled = isRunning,
                     colors = ButtonDefaults.buttonColors(containerColor = Indigo),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(11.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.Explore, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("安全传送", fontSize = 12.sp)
+                    Text("安全传送", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 24 小时昼夜渐变时间轴滑块卡片（完全区别于 Anvil-MC 圆形天空表盘）
+// ═════════════════════════════════════════════════════════════════════════════
+
 @Composable
-private fun SkyTimeWeatherCard(
+private fun DayNightTimelineCard(
     dayTime: Long,
     isRunning: Boolean,
     isRaining: Boolean,
@@ -1112,73 +1305,141 @@ private fun SkyTimeWeatherCard(
     onSetWeather: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    val normalizedTicks = (dayTime % 24000L).let { if (it < 0) it + 24000L else it }
+    var sliderTicks by remember(normalizedTicks) { mutableFloatStateOf(normalizedTicks.toFloat()) }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-        border = BorderStroke(1.dp, Line),
+        color = HudDarkBg,
+        border = BorderStroke(1.dp, HudDarkBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("时间与天气直控", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Text(WorldMapLogic.formatMcDayTime(dayTime), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Indigo)
-                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, "关闭", modifier = Modifier.size(18.dp))
+                Text("昼夜时间轴与天气", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    text = WorldMapLogic.formatMcDayTime(sliderTicks.toLong()),
+                    color = Amber,
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(6.dp))
+                IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Outlined.Close, "关闭", tint = Color(0xFF94A3B8), modifier = Modifier.size(17.dp))
                 }
             }
 
-            // 简约环形昼夜表盘指示器
-            val dialRingColor = Indigo.copy(alpha = 0.45f)
-            val dialSunColor = Amber
-            Canvas(modifier = Modifier.size(84.dp)) {
-                val r = size.minDimension / 2f - 8f
-                val c = Offset(size.width / 2f, size.height / 2f)
-                drawCircle(Color(0xFF1E293B), radius = r, center = c)
-                drawCircle(dialRingColor, radius = r, center = c, style = Stroke(width = 6f))
-                val angleRad = ((dayTime % 24000L) / 24000.0 * 2.0 * PI) - PI / 2.0
-                val dot = Offset(
-                    c.x + (cos(angleRad) * r).toFloat(),
-                    c.y + (sin(angleRad) * r).toFloat()
-                )
-                val isNight = (dayTime % 24000L) >= 13000L
-                drawCircle(if (isNight) Color(0xFF93C5FD) else dialSunColor, radius = 9f, center = dot)
-            }
+            // 24 小时昼夜渐变色带
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFFF59E0B), // 06:00 黎明
+                                Color(0xFF38BDF8), // 12:00 正午
+                                Color(0xFFF97316), // 18:00 黄昏
+                                Color(0xFF1E3A8A), // 00:00 午夜
+                                Color(0xFF312E81)  // 05:59 拂晓前
+                            )
+                        )
+                    )
+            )
 
+            Slider(
+                value = sliderTicks,
+                onValueChange = { sliderTicks = it },
+                onValueChangeFinished = { if (isRunning) onSetTime(sliderTicks.toLong()) },
+                enabled = isRunning,
+                valueRange = 0f..23999f,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Amber,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                )
+            )
+
+            // 4 个快捷时刻
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 listOf("黎明" to 0L, "正午" to 6000L, "黄昏" to 12000L, "午夜" to 18000L).forEach { (label, ticks) ->
-                    OutlinedButton(
-                        onClick = { onSetTime(ticks) },
+                    Surface(
+                        onClick = {
+                            sliderTicks = ticks.toFloat()
+                            onSetTime(ticks)
+                        },
                         enabled = isRunning,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(9.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.12f)),
                         modifier = Modifier.weight(1f)
-                    ) { Text(label, fontSize = 11.5.sp) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isRunning) Color.White else Color(0xFF64748B),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            // 3 段一体式天气选择器
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 listOf(
                     Triple("clear", "晴天", !isRaining && !isThundering),
                     Triple("rain", "雨天", isRaining && !isThundering),
                     Triple("thunder", "雷暴", isThundering)
                 ).forEach { (cmd, label, active) ->
-                    FilterChip(
-                        selected = active,
-                        enabled = isRunning,
-                        onClick = { onSetWeather(cmd) },
-                        label = { Text(label, fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) Indigo else Color.Transparent)
+                            .clickable(enabled = isRunning) { onSetWeather(cmd) }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = when {
+                                active -> Color.White
+                                isRunning -> Color(0xFFCBD5E1)
+                                else -> Color(0xFF64748B)
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
                 }
             }
+
             if (!isRunning) {
-                Text("启动服务器后即可实时修改时间与天气", fontSize = 11.5.sp, color = Muted)
+                Text(
+                    text = "启动服务器后即可拖动时间轴与切换天气",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp
+                )
             }
         }
     }

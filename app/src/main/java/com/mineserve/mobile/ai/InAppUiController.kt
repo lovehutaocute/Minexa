@@ -29,7 +29,7 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 
 /**
- * Minexa 原生应用内 UI 交互引擎（零截图、零无障碍权限、零悬浮窗权限、零私有 API 反射）。
+ * Mineoxa 原生应用内 UI 交互引擎（零截图、零无障碍权限、零悬浮窗权限、零私有 API 反射）。
  *
  * 实现原理：
  * 1. 通过 [WindowInspector.getGlobalWindowViews]（Android 10+ 公开 SDK API，低版本回退 DecorView）
@@ -134,7 +134,7 @@ class InAppUiController {
         val roots = collectComposeRoots()
         if (roots.isEmpty()) {
             return@withContext AiToolResult(
-                "未找到前台 Compose 界面树（请确保 Minexa 主界面处于前台打开状态）。当前路由：${currentScreenSummary()}",
+                "未找到前台 Compose 界面树（请确保 Mineoxa 主界面处于前台打开状态）。当前路由：${currentScreenSummary()}",
                 isError = true
             )
         }

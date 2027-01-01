@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import com.mineserve.mobile.BuildConfig
+import com.mineserve.mobile.data.skin.store.SukiThemeAdapter
+import com.mineserve.mobile.data.skin.store.SukiThemeImportMeta
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -13,21 +15,19 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * 主题包安装器：解压 → 校验 → 原子落盘，另外负责导出与删除。
+ * 轻量主题包（`.mctheme` Schema v2）安装器：解压 → 校验 → 原子落盘，并支持导出与删除。
  *
- * 设计上的两条硬约束：
- * 1. **先落 staging 再 rename**：断流/杀进程只会留下 `.staging-*`，不会出现「列表里有、点开就崩」的半个主题。
- * 2. **校验只有一份实现**：`install(uri)` 与 `installStream()` 只差第一步（落盘 vs 直接用流），
- *    落到临时文件之后统一走 [installFrom]。安全逻辑写两遍迟早漏改一处。
+ * 彻底移除旧版 v1 的 112 键色表校验与 21 槽位贴图校验：
+ * - 只接受 `schemaVersion == 2` 的轻量主题包；
+ * - 只需合法 `manifest.json` + `theme.json`，背景图与预览图均为可选；
+ * - 仍保持完整的路径穿越防护、ZIP 炸弹限额、图片解码与尺寸校验、SHA-256 校验与原子落盘。
  */
 class SkinInstaller(private val context: Context) {
 
-    /** validate() 失败时写入的原因，供上层拼错误提示（避免为每个失败分支定义异常类型）。 */
     private var lastError: String = "主题包校验失败"
 
     sealed interface Result {
@@ -37,7 +37,7 @@ class SkinInstaller(private val context: Context) {
 
     fun themesDir(): File = File(context.filesDir, "themes").apply { mkdirs() }
 
-    /** 从 SAF uri 安装。整个方法必须在 Dispatchers.IO 上调用。 */
+    /** 从 SAF uri 安装。必须在 Dispatchers.IO 上调用。 */
     fun install(uri: Uri): Result {
         val tmp = File(context.cacheDir, "import-${System.nanoTime()}.mctheme")
         return try {
@@ -53,16 +53,16 @@ class SkinInstaller(private val context: Context) {
         }
     }
 
-    /**
-     * 从输入流安装（首启解压内置包走这里）。
-     *
-     * 内置包与用户包共用同一条路径：只有一套加载代码，才不会出现「内置主题能显示、导入主题不显示」的分叉。
-     */
-    fun installStream(input: InputStream): Result {
-        val tmp = File(context.cacheDir, "import-${System.nanoTime()}.mctheme")
+    /** 从输入流安装（用于内置、本地或在线商店下载流；自动识别 `.mctheme` v2 与 SukiSU-Nova `SKTH` 主题包）。 */
+    fun installStream(
+        input: InputStream,
+        allowBuiltin: Boolean = false,
+        sukiMeta: SukiThemeImportMeta? = null
+    ): Result {
+        val tmp = File(context.cacheDir, "import-${System.nanoTime()}.theme")
         return try {
-            tmp.outputStream().use { out -> copyLimited(input, out, SkinPack.MAX_TOTAL_BYTES) }
-            installFrom(tmp, allowBuiltin = true)
+            tmp.outputStream().use { out -> copyLimited(input, out, MAX_IMPORT_DOWNLOAD_BYTES) }
+            installFrom(tmp, allowBuiltin = allowBuiltin, sukiMeta = sukiMeta)
         } catch (t: Throwable) {
             Log.w(TAG, "installStream failed", t)
             Result.Failed(friendly(t))
@@ -71,11 +71,84 @@ class SkinInstaller(private val context: Context) {
         }
     }
 
-    /** 落盘之后的公共流程。[allowBuiltin] 为 true 时允许写内置主题 id（仅首启 bootstrap 用）。 */
-    private fun installFrom(tmp: File, allowBuiltin: Boolean = false): Result {
+    /** 从本地已下载文件安装（供主题商店下载完成后调用）。 */
+    fun installFile(file: File, sukiMeta: SukiThemeImportMeta? = null): Result =
+        installFrom(file, allowBuiltin = false, sukiMeta = sukiMeta)
+
+    /** 将一份已构造好的轻量主题配置和可选背景/扩展资源打包为标准 v2 `.mctheme` 输出流。 */
+    fun exportPack(
+        manifest: SkinManifest,
+        config: SkinThemeConfig,
+        backgroundFile: File?,
+        out: OutputStream,
+        extraFiles: Map<String, File> = emptyMap()
+    ) {
+        val effectiveManifest = if (backgroundFile != null && backgroundFile.isFile) {
+            val ext = backgroundFile.extension.lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp") } ?: "jpg"
+            val bgName = manifest.background?.takeIf { it.isNotBlank() } ?: "background.$ext"
+            manifest.copy(
+                schemaVersion = SkinPack.SCHEMA_VERSION,
+                theme = "theme.json",
+                background = bgName,
+                preview = manifest.preview?.takeIf { it.isNotBlank() } ?: bgName
+            )
+        } else {
+            manifest.copy(
+                schemaVersion = SkinPack.SCHEMA_VERSION,
+                theme = "theme.json"
+            )
+        }
+
+        val written = HashSet<String>()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(SkinPack.encodeManifest(effectiveManifest).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            written.add("manifest.json")
+
+            zip.putNextEntry(ZipEntry("theme.json"))
+            zip.write(SkinPack.encodeThemeConfig(config.copy(schemaVersion = SkinPack.SCHEMA_VERSION)).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            written.add("theme.json")
+
+            val bgPath = effectiveManifest.background
+            if (bgPath != null && backgroundFile != null && backgroundFile.isFile && written.add(bgPath)) {
+                zip.putNextEntry(ZipEntry(bgPath))
+                backgroundFile.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+
+            extraFiles.forEach { (relPath, file) ->
+                if (file.isFile && SkinPack.unsafeName(relPath) == null && written.add(relPath)) {
+                    zip.putNextEntry(ZipEntry(relPath))
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+        }
+    }
+
+    private fun installFrom(
+        tmp: File,
+        allowBuiltin: Boolean = false,
+        sukiMeta: SukiThemeImportMeta? = null
+    ): Result {
         if (tmp.length() <= 0) return Result.Failed("主题包为空")
 
-        // 1. 扫一遍条目做限额与路径检查（不解压）
+        // 自动识别 SukiSU-Nova 加密主题包（SKTH 头），解密并转为标准 v2 .mctheme 后走统一校验与落盘。
+        if (SukiThemeAdapter.isSukiPackage(tmp)) {
+            val converted = File(context.cacheDir, "suki-converted-${System.nanoTime()}.mctheme")
+            return try {
+                SukiThemeAdapter.convertToMcThemeV2(tmp, converted, meta = sukiMeta)
+                installFrom(converted, allowBuiltin = allowBuiltin, sukiMeta = null)
+            } catch (t: Throwable) {
+                Log.w(TAG, "SukiSU theme conversion failed", t)
+                Result.Failed(friendly(t))
+            } finally {
+                converted.delete()
+            }
+        }
+
         val entries = scan(tmp) ?: return Result.Failed(
             lastError.takeIf { it.isNotBlank() && it != "主题包校验失败" }
                 ?: "不是合法的主题包（ZIP 解析失败）"
@@ -84,7 +157,6 @@ class SkinInstaller(private val context: Context) {
             return Result.Failed("主题包文件数过多（${entries.size} > ${SkinPack.MAX_ENTRIES}）")
         }
 
-        // 2. 解压到 staging（登记为活跃临时目录，防止冷启动异步 bootstrap 误清正在解压的目录）
         val stagingName = ".staging-${System.nanoTime()}"
         activeTempDirNames.add(stagingName)
         val staging = File(themesDir(), stagingName).apply { mkdirs() }
@@ -92,17 +164,14 @@ class SkinInstaller(private val context: Context) {
             unzip(tmp, staging, entries)
             val checked = validate(staging) ?: return Result.Failed(lastError)
 
-            // 内置 id 不允许被用户包覆盖（防止恶意包冒充内置主题）。
-            // allowBuiltin 只在首启解压内置包时为 true。
             if (!allowBuiltin && checked.manifest.id in SkinRuntime.BUILTIN_IDS) {
                 return Result.Failed("「${checked.manifest.id}」是内置主题，不能通过导入覆盖")
             }
 
-            // 3. 原子落位 + 留一份原始 zip 供导出（保证导出包与导入包字节一致，含 checksums.json）
             val target = File(themesDir(), checked.manifest.id)
             replaceDir(staging, target)
             runCatching { tmp.copyTo(File(themesDir(), "${checked.manifest.id}.source"), overwrite = true) }
-            return Result.Ok(checked.manifest, checked.warnings)
+            Result.Ok(checked.manifest, checked.warnings)
         } catch (t: Throwable) {
             Log.w(TAG, "installFrom failed", t)
             Result.Failed(friendly(t))
@@ -112,15 +181,13 @@ class SkinInstaller(private val context: Context) {
         }
     }
 
-    /** 内置包安装期间允许写同名目录（`bootstrap` 用）。 */
-    /** 导出：优先原样复制安装时留下的 source 包。 */
+    /** 导出已安装主题包：优先原样复制安装时留下的 source 包。 */
     fun export(id: String, out: OutputStream) {
         val source = File(themesDir(), "$id.source")
         if (source.isFile) {
             source.inputStream().use { it.copyTo(out) }
             return
         }
-        // 没有 source（例如主题目录是手动放进去的）：现场重新压缩
         val dir = File(themesDir(), id)
         if (!dir.isDirectory) throw IllegalStateException("主题不存在：$id")
         ZipOutputStream(out).use { zip ->
@@ -134,16 +201,13 @@ class SkinInstaller(private val context: Context) {
         }
     }
 
-    /** 删除已安装主题目录（含其 source 包）。不允许删当前生效主题 —— 由 UI 层先切走。 */
+    /** 删除已安装主题目录（含其 source 包）。 */
     fun delete(id: String) {
         if (!SkinPack.validId(id)) return
         File(themesDir(), id).deleteRecursively()
         File(themesDir(), "$id.source").delete()
     }
 
-    // ── 内部实现 ────────────────────────────────────────────────
-
-    /** 读到 limit + 1 就抛：`openInputStream` 也可能是永不 EOF 的管道。 */
     private fun copyLimited(input: InputStream, out: OutputStream, limit: Long) {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
@@ -157,7 +221,6 @@ class SkinInstaller(private val context: Context) {
         out.flush()
     }
 
-    /** null = 不是合法 zip。条目名与体积在这里就拦掉，避免解压阶段才发现。 */
     private fun scan(zip: File): List<ZipEntry>? {
         val entries = ArrayList<ZipEntry>()
         var total = 0L
@@ -174,18 +237,15 @@ class SkinInstaller(private val context: Context) {
                         lastError = "非法条目 ${entry.name}：$it"
                         return null
                     }
-                    // entry.size == -1（data descriptor）时不可信：单文件按上限判，
-                    // 但总量不累加 —— 真正的总量上限在 unzip 里按「已读字节」硬校验，
-                    // 在这里累加会把几个用 data descriptor 的正常包误判成炸弹。
                     val size = if (entry.size < 0) SkinPack.MAX_FILE_BYTES else entry.size
                     if (size > SkinPack.MAX_FILE_BYTES) {
-                        lastError = "${entry.name} 体积超过 8MiB"
+                        lastError = "${entry.name} 体积超过 ${SkinPack.MAX_FILE_BYTES / 1024 / 1024}MiB"
                         return null
                     }
                     if (entry.size >= 0) {
                         total += size
                         if (total > SkinPack.MAX_TOTAL_BYTES) {
-                            lastError = "主题包解压后超过 24MiB"
+                            lastError = "主题包解压后超过 ${SkinPack.MAX_TOTAL_BYTES / 1024 / 1024}MiB"
                             return null
                         }
                     }
@@ -200,7 +260,6 @@ class SkinInstaller(private val context: Context) {
         return entries
     }
 
-    /** 只解 allowed 里的条目，且逐条累计已读字节二次校验（ZipEntry.size 可能撒谎）。 */
     private fun unzip(zip: File, dest: File, allowed: List<ZipEntry>) {
         val allowedNames = allowed.map { it.name }.toHashSet()
         var total = 0L
@@ -227,10 +286,10 @@ class SkinInstaller(private val context: Context) {
                         fileBytes += n
                         total += n
                         if (fileBytes > SkinPack.MAX_FILE_BYTES) {
-                            throw IllegalStateException("${entry.name} 解压后超过 8MiB")
+                            throw IllegalStateException("${entry.name} 解压后超过 ${SkinPack.MAX_FILE_BYTES / 1024 / 1024}MiB")
                         }
                         if (total > SkinPack.MAX_TOTAL_BYTES) {
-                            throw IllegalStateException("主题包解压后超过 24MiB")
+                            throw IllegalStateException("主题包解压后超过 ${SkinPack.MAX_TOTAL_BYTES / 1024 / 1024}MiB")
                         }
                         out.write(buffer, 0, n)
                     }
@@ -242,7 +301,6 @@ class SkinInstaller(private val context: Context) {
 
     private data class Checked(val manifest: SkinManifest, val warnings: List<String>)
 
-    /** 校验解压后的目录。失败返回 null 并写 [lastError]。 */
     private fun validate(dir: File): Checked? {
         fun fail(reason: String): Checked? {
             lastError = reason
@@ -251,16 +309,12 @@ class SkinInstaller(private val context: Context) {
 
         val manifestFile = File(dir, "manifest.json")
         if (!manifestFile.isFile) return fail("缺少 manifest.json")
-        val tokensFileName = runCatching {
-            SkinPack.parseManifest(manifestFile.readText()).tokens.ifBlank { "tokens.json" }
-        }.getOrDefault("tokens.json")
-        if (!File(dir, tokensFileName).isFile) return fail("缺少 $tokensFileName")
 
         val manifest = runCatching { SkinPack.parseManifest(manifestFile.readText()) }
             .getOrElse { return fail("manifest.json 解析失败：${it.message}") }
 
         if (manifest.schemaVersion != SkinPack.SCHEMA_VERSION) {
-            return fail("主题包格式版本 ${manifest.schemaVersion} 不受支持，请升级 App")
+            return fail("主题包格式版本 ${manifest.schemaVersion} 不受支持（当前仅支持 v${SkinPack.SCHEMA_VERSION} 轻量主题包）")
         }
         if (!SkinPack.validId(manifest.id)) {
             return fail("id 非法：${manifest.id}（只允许小写字母、数字、. _ -，2–64 字符）")
@@ -279,69 +333,90 @@ class SkinInstaller(private val context: Context) {
             return fail("该主题需要 App 版本 ${manifest.minAppVersionCode} 或更高，当前为 ${BuildConfig.VERSION_CODE}")
         }
 
-        val tokens = runCatching { SkinPack.parseTokens(File(dir, tokensFileName).readText()) }
-            .getOrElse { return fail("$tokensFileName 解析失败：${it.message}") }
+        val themeFileName = manifest.theme.ifBlank { "theme.json" }
+        SkinPack.unsafeName(themeFileName)?.let { return fail("manifest.theme 路径非法：$it") }
+        val themeFile = File(dir, themeFileName)
+        if (!themeFile.isFile) return fail("缺少 $themeFileName")
 
-        // 颜色：32 + 24 × 2 套，逐键检查，保留第一个出错键名方便主题作者定位
-        for (side in listOf("light", "dark")) {
-            val colors = if (side == "light") tokens.color.light else tokens.color.dark
-            if (colors == null) return fail("tokens.color.$side 缺失")
-            colors.entries.forEach { (key, value) ->
-                if (parseHexColor(value) == null) {
-                    return fail("tokens.color.$side.$key 不是合法颜色：${value ?: "缺失"}")
+        val config = runCatching { SkinPack.parseThemeConfig(themeFile.readText()) }
+            .getOrElse { return fail("$themeFileName 解析失败：${it.message}") }
+        if (config.schemaVersion != SkinPack.SCHEMA_VERSION) {
+            return fail("$themeFileName 格式版本 ${config.schemaVersion} 不受支持")
+        }
+
+        // 校验显式声明的颜色字符串与卡片透明度范围（省略项自动回退，不强制填写）
+        listOf("default" to config.default, "light" to config.light, "dark" to config.dark)
+            .forEach { (section, variant) ->
+                if (variant == null) return@forEach
+                variant.colorEntries().forEach { (key, value) ->
+                    if (value != null && parseHexColor(value) == null) {
+                        return fail("theme.$section.$key 不是合法颜色：$value")
+                    }
+                }
+                variant.cardAlpha?.let { alpha ->
+                    if (alpha.isNaN() || alpha < CARD_ALPHA_MIN || alpha > CARD_ALPHA_MAX) {
+                        return fail("theme.$section.cardAlpha 超出范围（需在 $CARD_ALPHA_MIN..$CARD_ALPHA_MAX 之间）")
+                    }
                 }
             }
-            val ext = if (side == "light") tokens.ext.light else tokens.ext.dark
-            if (ext == null) return fail("tokens.ext.$side 缺失")
-            ext.entries.forEach { (key, value) ->
-                if (parseHexColor(value) == null) {
-                    return fail("tokens.ext.$side.$key 不是合法颜色：${value ?: "缺失"}")
+
+        // 校验静态外观覆盖层中的显式颜色字符串
+        config.appearanceOverlay?.let { overlay ->
+            listOf(
+                "shared" to overlay.shared,
+                "light" to overlay.light,
+                "dark" to overlay.dark
+            ).forEach { (section, tokens) ->
+                tokens?.colorEntries()?.forEach { (key, value) ->
+                    if (value != null && parseHexColor(value) == null) {
+                        return fail("theme.appearanceOverlay.$section.$key 不是合法颜色：$value")
+                    }
                 }
             }
         }
 
-        // 资产：路径必须在包内（canonicalPath 二次校验，防 assets/../../x 逃逸），图片必须可解码
-        val backgroundPath = manifest.assets["background"]
-            ?: return fail("manifest.assets.background 缺失（整屏背景是唯一必需资产）")
+        // 校验声明的所有静态图片（背景图 / Hero 图 / 贴纸 / 底栏图标 / 预览图）路径与可解码性
         val root = dir.canonicalPath
-        // assetsDark 是可选的一套深色贴图，校验规则与 assets 完全一致
-        listOf("assets" to manifest.assets, "assetsDark" to manifest.assetsDark).forEach { (label, map) ->
-            map.forEach { (slot, path) ->
-                SkinPack.unsafeName(path)?.let { return fail("$label.$slot 路径非法：$it") }
-                val file = File(dir, path)
-                val canonical = runCatching { file.canonicalPath }.getOrNull()
-                    ?: return fail("$label.$slot 路径非法：$path")
-                if (canonical != root && !canonical.startsWith(root + File.separator)) {
-                    return fail("$label.$slot 指向包外路径：$path")
-                }
-                if (!file.isFile) return fail("$label.$slot 指向的 $path 不存在于包内")
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.path, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    return fail("$path 不是可解码的图片")
-                }
-                if (maxOf(bounds.outWidth, bounds.outHeight) > SkinPack.MAX_IMAGE_EDGE) {
-                    return fail("$path 单边 ${maxOf(bounds.outWidth, bounds.outHeight)}px 超过上限 ${SkinPack.MAX_IMAGE_EDGE}px")
-                }
+        manifest.declaredImagePaths().forEach { (slot, path) ->
+            SkinPack.unsafeName(path)?.let { return fail("$slot 路径非法：$it") }
+            val file = File(dir, path)
+            val canonical = runCatching { file.canonicalPath }.getOrNull()
+                ?: return fail("$slot 路径非法：$path")
+            if (canonical != root && !canonical.startsWith(root + File.separator)) {
+                return fail("$slot 指向包外路径：$path")
             }
-        }
-        if (backgroundPath.isBlank()) return fail("manifest.assets.background 为空")
-
-        if (manifest.preview != null) {
-            val preview = File(dir, manifest.preview)
-            if (!preview.isFile) {
-                Log.w(TAG, "preview 缺失：${manifest.preview}")
+            if (!file.isFile) return fail("$slot 指向的 $path 不存在于包内")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return fail("$path 不是可解码的图片")
+            }
+            if (maxOf(bounds.outWidth, bounds.outHeight) > SkinPack.MAX_IMAGE_EDGE) {
+                return fail("$path 单边 ${maxOf(bounds.outWidth, bounds.outHeight)}px 超过上限 ${SkinPack.MAX_IMAGE_EDGE}px")
             }
         }
 
-        // checksums（可选）：存在就必须全部匹配
+        // 校验声明的所有动态媒体（MP4 / WebM / GIF / WebP）路径安全与存在性
+        manifest.declaredDynamicMediaPaths().forEach { (slot, path) ->
+            SkinPack.unsafeName(path)?.let { return fail("$slot 路径非法：$it") }
+            val file = File(dir, path)
+            val canonical = runCatching { file.canonicalPath }.getOrNull()
+                ?: return fail("$slot 路径非法：$path")
+            if (canonical != root && !canonical.startsWith(root + File.separator)) {
+                return fail("$slot 指向包外路径：$path")
+            }
+            if (!file.isFile || file.length() <= 0L) {
+                return fail("$slot 指向的 $path 不存在或为空")
+            }
+        }
+
         val checksumsFile = File(dir, "checksums.json")
         if (checksumsFile.isFile) {
             val problem = verifyChecksums(dir, checksumsFile)
             if (problem != null) return fail(problem)
         }
 
-        return Checked(manifest, contrastWarnings(tokens))
+        return Checked(manifest, emptyList())
     }
 
     private fun verifyChecksums(dir: File, checksumsFile: File): String? = runCatching {
@@ -373,28 +448,6 @@ class SkinInstaller(private val context: Context) {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** 对比度不拦截，只产出警告文案。 */
-    private fun contrastWarnings(tokens: SkinTokens): List<String> {
-        val out = ArrayList<String>()
-        for (side in listOf("light", "dark")) {
-            val colors = (if (side == "light") tokens.color.light else tokens.color.dark) ?: continue
-            val ext = (if (side == "light") tokens.ext.light else tokens.ext.dark) ?: continue
-            val label = if (side == "light") "浅色" else "深色"
-            CONTRAST_RULES.forEach { rule ->
-                val table = if (rule.group == "color") colors.byKey(rule.fgKey) else ext.byKey(rule.fgKey)
-                val bgTable = if (rule.group == "color") colors.byKey(rule.bgKey) else ext.byKey(rule.bgKey)
-                val fg = parseRgba(table) ?: return@forEach
-                val bg = parseRgba(bgTable) ?: return@forEach
-                val ratio = contrastRatio(fg, bg)
-                if (ratio < rule.min) {
-                    out.add("$label · ${rule.label} 对比度 ${"%.2f".format(ratio)}:1 < ${rule.min}:1")
-                }
-            }
-        }
-        return out
-    }
-
-    /** 同分区 rename 是原子的；跨分区（或 rename 失败）退回「复制 + 删除」。 */
     private fun replaceDir(src: File, target: File) {
         val parent = target.parentFile ?: return
         val trashName = ".trash-${System.nanoTime()}"
@@ -423,6 +476,7 @@ class SkinInstaller(private val context: Context) {
 
     internal companion object {
         private const val TAG = "SkinInstaller"
+        private const val MAX_IMPORT_DOWNLOAD_BYTES = 128L * 1024 * 1024
         private val activeTempDirNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         fun isTempDirActive(name: String): Boolean = activeTempDirNames.contains(name)

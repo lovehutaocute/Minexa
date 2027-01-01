@@ -269,7 +269,7 @@ internal class UpnpPortMapper {
       <NewInternalPort>$port</NewInternalPort>
       <NewInternalClient>$localIp</NewInternalClient>
       <NewEnabled>1</NewEnabled>
-      <NewPortMappingDescription>Minexa STUN</NewPortMappingDescription>
+      <NewPortMappingDescription>Mineoxa STUN</NewPortMappingDescription>
       <NewLeaseDuration>$leaseSeconds</NewLeaseDuration>
     </u:AddPortMapping>
   </s:Body>

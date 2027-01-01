@@ -34,18 +34,25 @@ object WorldMapMetadataReader {
         val deaths: List<DeathMarker> = emptyList()
     )
 
-    /** 定位指定维度对应的 `region/` 目录，自动兼容 Vanilla 与 Paper 目录布局。 */
+    /** 定位指定维度对应的 `region/` 目录，自动兼容 Vanilla、Paper 与 Minecraft 26.x (`dimensions/minecraft/...`) 目录布局。 */
     fun resolveRegionDir(serverDir: File, worldDir: File, dimension: WorldDimension): File? {
         val worldName = worldDir.name
         val candidates = when (dimension) {
-            WorldDimension.Overworld -> listOf(File(worldDir, "region"))
+            WorldDimension.Overworld -> listOf(
+                File(worldDir, "dimensions/minecraft/overworld/region"),
+                File(worldDir, "region")
+            )
             WorldDimension.Nether -> listOf(
+                File(worldDir, "dimensions/minecraft/the_nether/region"),
                 File(worldDir, "DIM-1/region"),
-                File(serverDir, "${worldName}_nether/DIM-1/region")
+                File(serverDir, "${worldName}_nether/DIM-1/region"),
+                File(serverDir, "${worldName}_nether/dimensions/minecraft/the_nether/region")
             )
             WorldDimension.End -> listOf(
+                File(worldDir, "dimensions/minecraft/the_end/region"),
                 File(worldDir, "DIM1/region"),
-                File(serverDir, "${worldName}_the_end/DIM1/region")
+                File(serverDir, "${worldName}_the_end/DIM1/region"),
+                File(serverDir, "${worldName}_the_end/dimensions/minecraft/the_end/region")
             )
         }
         return candidates.firstOrNull { dir ->
@@ -94,11 +101,13 @@ object WorldMapMetadataReader {
         )
     }
 
-    /** 读取 `usercache.json` 与 `playerdata` 目录下的 `.dat` 文件提取玩家坐标与死亡点。 */
+    /** 读取 `usercache.json` 与 `players/data`（26.x）/`playerdata`（≤1.21）目录下的 `.dat` 文件提取玩家坐标与死亡点。 */
     fun readPlayersAndDeaths(serverDir: File, worldDir: File): PlayerScanResult {
         val nameMap = readUserCache(serverDir)
-        val playerDataDir = File(worldDir, "playerdata")
-        if (!playerDataDir.isDirectory) return PlayerScanResult()
+        val playerDataDir = listOf(
+            File(worldDir, "players/data"),
+            File(worldDir, "playerdata")
+        ).firstOrNull { it.isDirectory } ?: return PlayerScanResult()
 
         val players = mutableListOf<PlayerMarker>()
         val deaths = mutableListOf<DeathMarker>()

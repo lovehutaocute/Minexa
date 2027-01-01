@@ -23,7 +23,7 @@ export const KV_KEYS = {
 
 const DEFAULT_GITHUB = {
   owner: 'lovehutaocute',
-  repo: 'Minexa',
+  repo: 'Mineoxa',
   branch: 'master',
   path: 'docs/donate-config.json',
 };
@@ -302,7 +302,7 @@ function githubHeaders(token) {
   return {
     'Authorization': `Bearer ${token}`,
     'Accept': 'application/vnd.github+json',
-    'User-Agent': 'Minexa-Admin-Worker/1.0',
+    'User-Agent': 'Mineoxa-Admin-Worker/1.0',
     'X-GitHub-Api-Version': '2022-11-28',
     'Content-Type': 'application/json',
   };

@@ -102,13 +102,16 @@ fun Modifier.frostedGlass(
     val skinExt = skin.ext
     val hasBackdrop = skin.assets.background != null
     val isDark = skin.isDark
+    val cardAlpha = skin.cardAlpha.coerceIn(0.35f, 1f)
     // 有背景图时在预模糊底图上叠加平衡雾面：既能清晰透出背后色彩光晕，又能保证任意用户照片下的文字高可读性；
-    // 无背景图（纯色底）时退化为柔和半透明玻璃面 + 清晰高光边，避免卡片与背景融为一体看不清边界。
-    val glassTint = tint ?: if (hasBackdrop) {
-        skinExt.glassTop.copy(alpha = if (isDark) 0.56f else 0.58f)
+    // 若用户/主题指定了 cardAlpha < 1f，按比例柔和调节雾面浓度。
+    val baseGlassAlpha = if (hasBackdrop) {
+        if (isDark) 0.56f else 0.58f
     } else {
-        skinExt.glassTop.copy(alpha = if (isDark) 0.68f else 0.76f)
+        if (isDark) 0.68f else 0.76f
     }
+    val effectiveGlassAlpha = (baseGlassAlpha * cardAlpha).coerceIn(0.24f, 0.92f)
+    val glassTint = tint ?: skinExt.glassTop.copy(alpha = effectiveGlassAlpha)
     val rimColor = if (hasBackdrop) {
         if (isDark) skinExt.glassRim.copy(alpha = 0.24f) else skinExt.glassRim.copy(alpha = 0.68f)
     } else {

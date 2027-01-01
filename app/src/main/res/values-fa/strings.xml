@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Minexa</string>
+    <string name="app_name">Mineoxa</string>
     <string name="notif_channel_id">mc_server_runtime</string>
-    <string name="notif_channel_name">محیط اجرای سرویس Minexa</string>
+    <string name="notif_channel_name">محیط اجرای سرویس Mineoxa</string>
     <string name="notif_channel_desc">وضعیت اجرای سرور Minecraft را نشان می‌دهد؛ خاموش کردن این اعلان باعث می‌شود سیستم سرویس را ببندد</string>
     <string name="notif_title_running">سرویس MC در حال اجراست</string>
     <string name="notif_text_running">برای دیدن وضعیت لحظه‌ای لمس کنید</string>
@@ -352,7 +352,7 @@
     <string name="s573">افزودن حافظه محلی</string>
     <string name="s574">در کشوی کناری گزینه «افزودن حافظه محلی» را پیدا کنید و بزنید.</string>
     <string name="s575">انتخاب این برنامه</string>
-    <string name="s576">در فهرست بازشده «Minexa» را تیک بزنید و تأیید کنید.</string>
+    <string name="s576">در فهرست بازشده «Mineoxa» را تیک بزنید و تأیید کنید.</string>
     <string name="s577">شروع مدیریت فایل‌ها</string>
     <string name="s578">به صفحه اصلی MT Manager برگردید؛ در کشوی کناری ورودی این برنامه ظاهر می‌شود و با زدن آن فایل‌ها نمایش داده می‌شوند.</string>
     <string name="s579">پیدا کردن فایل‌های سرور</string>
@@ -925,7 +925,7 @@
     <string name="more_widgets">ویجت صفحه اصلی</string>
     <string name="more_widgets_desc">دیدن توضیح ویجت‌ها و تنظیمات عملکرد</string>
     <string name="widget_settings_title">ویجت صفحه اصلی</string>
-    <string name="widget_settings_intro">وضعیت سرور Minexa و عملیات پرکاربرد را روی صفحه اصلی بگذارید؛ پس از باز کردن برنامه، ویجت‌ها خودکار بازخوانی می‌شوند.</string>
+    <string name="widget_settings_intro">وضعیت سرور Mineoxa و عملیات پرکاربرد را روی صفحه اصلی بگذارید؛ پس از باز کردن برنامه، ویجت‌ها خودکار بازخوانی می‌شوند.</string>
     <string name="widget_settings_types_title">نوع ویجت</string>
     <string name="widget_overview_title">نمای کلی وضعیت</string>
     <string name="widget_overview_size">4×1</string>
@@ -933,13 +933,13 @@
     <string name="widget_console_size">4×2</string>
     <string name="widget_mod_plugin_size">4×3</string>
     <string name="widget_settings_add_title">افزودن به صفحه اصلی</string>
-    <string name="widget_settings_add_steps">۱. یک نقطه خالی صفحه اصلی را نگه دارید و «ویجت» را انتخاب کنید.\n۲. Minexa را پیدا کنید، نوع ویجت مورد نظر را انتخاب و روی صفحه بکشید.\n۳. اندازه ویجت را طبق راهنمای لانچر تنظیم کنید.</string>
+    <string name="widget_settings_add_steps">۱. یک نقطه خالی صفحه اصلی را نگه دارید و «ویجت» را انتخاب کنید.\n۲. Mineoxa را پیدا کنید، نوع ویجت مورد نظر را انتخاب و روی صفحه بکشید.\n۳. اندازه ویجت را طبق راهنمای لانچر تنظیم کنید.</string>
     <string name="widget_settings_scope_hint">ویجت‌ها از هسته سرور و نسخه Java انتخاب‌شده در برنامه استفاده می‌کنند؛ همه نمونه‌های ویجت این انتخاب را به اشتراک می‌گذارند.</string>
     <string name="widget_settings_behavior_title">رفتار ویجت</string>
     <string name="widget_settings_actions">اجازه دکمه‌های عملیات در ویجت</string>
     <string name="widget_settings_actions_hint">با خاموش کردن آن، وضعیت و شاخص‌ها همچنان نمایش داده می‌شوند اما دکمه‌های اجرا، توقف، ذخیره و پشتیبان فقط برنامه را باز می‌کنند و عمل را مستقیم انجام نمی‌دهند.</string>
     <string name="widget_settings_refresh">بازخوانی فوری ویجت‌ها</string>
-    <string name="widget_settings_refresh_done">بازخوانی همه ویجت‌های Minexa درخواست شد.</string>
+    <string name="widget_settings_refresh_done">بازخوانی همه ویجت‌های Mineoxa درخواست شد.</string>
     <string name="diag_back_title">اجرای تشخیص</string>
     <string name="diag_eyebrow">سلامت سرور</string>
     <string name="diag_result_title">نتیجه تشخیص</string>
@@ -1093,7 +1093,7 @@
     <string name="msg_banned_temp">%1$s برای مدت محدود مسدود شد (%2$s)</string>
     <string name="msg_pardoned">مسدودسازی %1$s برداشته شد</string>
     <string name="msg_xp_given">%2$s تجربه به %1$s داده شد</string>
-    <string name="startup_report_title">گزارش خطای اجرای Minexa</string>
+    <string name="startup_report_title">گزارش خطای اجرای Mineoxa</string>
     <string name="startup_report_time">زمان: %1$s</string>
     <string name="startup_report_exception">استثنا: %1$s: %2$s</string>
     <string name="startup_report_no_detail">جزئیاتی داده نشده</string>
@@ -1108,7 +1108,7 @@
     <string name="st_mirror_test">امتحان منبع‌های دانلود به ترتیب</string>
     <string name="st_mirror_test_running">در حال امتحان…</string>
     <string name="st_threads_count">%1$d رشته</string>
-    <string name="st_feedback_subject">بازخورد Minexa</string>
+    <string name="st_feedback_subject">بازخورد Mineoxa</string>
     <string name="crash_title">گزارش کرش</string>
     <string name="crash_empty">گزارش کرشی وجود ندارد</string>
     <string name="crash_finding">%1$s: %2$s</string>
@@ -2287,7 +2287,7 @@
     <string name="mirror_up_ai_name">افزونه‌های هوش مصنوعی</string>
     <string name="mirror_up_ai_desc">مانیفست و بسته‌های ابزار/اجرای هوش مصنوعی</string>
     <string name="mirror_up_update_name">به‌روزرسانی برنامه</string>
-    <string name="mirror_up_update_desc">بررسی نسخه و دانلود APK از Minexa Releases</string>
+    <string name="mirror_up_update_desc">بررسی نسخه و دانلود APK از Mineoxa Releases</string>
     <string name="mirror_up_bds_data_name">فراداده نسخه‌های BDS</string>
     <string name="mirror_up_bds_data_desc">فهرست نسخه‌های تاریخی Bedrock، نام فایل بیلد و هش SHA-256</string>
     <string name="mirror_up_independent_name">تصاویر سیستم و هسته‌های رسمی</string>
@@ -2353,7 +2353,7 @@
     <string name="easytier_guide_entry">دعوت بازیکنان</string>
     <string name="easytier_vpn_denied">مجوز VPN داده نشد، بنابراین شبکه راه نیفتاد</string>
     <string name="easytier_copied">راهنما کپی شد؛ همین را برای بازیکنان بفرستید</string>
-    <string name="easytier_share_text">[سرور شبکهٔ مش Minexa]\n۱. کلاینت EasyTier را نصب کنید\n۲. به شبکه بپیوندید\n   نام شبکه: %1$s\n   کلید شبکه: %2$s\n۳. پس از اتصال، در بازی به این نشانی وصل شوید: %3$s</string>
+    <string name="easytier_share_text">[سرور شبکهٔ مش Mineoxa]\n۱. کلاینت EasyTier را نصب کنید\n۲. به شبکه بپیوندید\n   نام شبکه: %1$s\n   کلید شبکه: %2$s\n۳. پس از اتصال، در بازی به این نشانی وصل شوید: %3$s</string>
 
     <!-- صفحهٔ راهنمای شبکهٔ مش -->
     <string name="easytier_guide_eyebrow">شبکهٔ مش</string>
@@ -2750,10 +2750,10 @@
     <string name="set_threads_disabled_hint">چندبخشی خاموش است؛ دانلود تک‌اتصالی</string>
     <string name="set_licenses_title">مجوزهای متن‌باز</string>
     <string name="set_licenses_subtitle">نسخه اجزای شخص ثالث، مجوزها و مخازن بالادستی</string>
-    <string name="set_licenses_intro">Minexa تحت مجوز GPL-3.0 منتشر می‌شود. اجزای متن‌باز و بومی زیر بر اساس مجوزهای مربوطه خود استفاده و توزیع می‌شوند (PRoot به‌صورت پردازش فرزند مستقل اجرا می‌شود):</string>
+    <string name="set_licenses_intro">Mineoxa تحت مجوز GPL-3.0 منتشر می‌شود. اجزای متن‌باز و بومی زیر بر اساس مجوزهای مربوطه خود استفاده و توزیع می‌شوند (PRoot به‌صورت پردازش فرزند مستقل اجرا می‌شود):</string>
     <string name="set_licenses_open_repo">مخزن بالادستی</string>
     <string name="boot_fgs_blocked_title">شروع خودکار سرویس مسدود شد</string>
-    <string name="boot_fgs_blocked_text">محدودیت‌های پس‌زمینه سیستم مانع شروع سرویس پس از راه‌اندازی شد. برای باز کردن Minexa ضربه بزنید.</string>
+    <string name="boot_fgs_blocked_text">محدودیت‌های پس‌زمینه سیستم مانع شروع سرویس پس از راه‌اندازی شد. برای باز کردن Mineoxa ضربه بزنید.</string>
 
     <!-- محیط ترمینال ایزوله Termux و ترمینال چندکانتینری -->
     <string name="env_native_title">محیط اجرای بومی</string>
@@ -2797,11 +2797,11 @@
 
     <!-- حمایت از سازنده -->
     <string name="donate_entry_title">حمایت از سازنده</string>
-    <string name="donate_entry_subtitle">پشتیبانی از توسعه مستمر و متن‌باز Minexa</string>
+    <string name="donate_entry_subtitle">پشتیبانی از توسعه مستمر و متن‌باز Mineoxa</string>
     <string name="donate_eyebrow">SUPPORT AUTHOR</string>
     <string name="donate_title">حمایت و دونیت</string>
     <string name="donate_message_title">پیام سازنده</string>
-    <string name="donate_default_message">Minexa یک ابزار رایگان، بدون تبلیغات و متن‌باز برای مدیریت سرور ماینکرفت در اندروید است. اگر برای شما مفید بوده، هرگونه حمایت داوطلبانه مایه دلگرمی است.</string>
+    <string name="donate_default_message">Mineoxa یک ابزار رایگان، بدون تبلیغات و متن‌باز برای مدیریت سرور ماینکرفت در اندروید است. اگر برای شما مفید بوده، هرگونه حمایت داوطلبانه مایه دلگرمی است.</string>
     <string name="donate_qr_title">کد QR پرداخت</string>
     <string name="donate_channel_wechat">WeChat Pay</string>
     <string name="donate_channel_alipay">Alipay</string>
@@ -3178,7 +3178,7 @@
     <string name="auto_thermal_level_label">حداقل سطح حرارتی</string>
 
     <!-- کاشی تنظیمات سریع اندروید -->
-    <string name="qs_tile_default_label">سرور Minexa</string>
+    <string name="qs_tile_default_label">سرور Mineoxa</string>
     <string name="qs_tile_no_server">هسته‌ای نصب نشده</string>
     <string name="qs_tile_running_players">در حال اجرا · %1$d/%2$d</string>
     <string name="qs_tile_standby">آماده‌باش بیدارباش</string>
@@ -3186,7 +3186,7 @@
     <string name="qs_tile_settings_title">کاشی تنظیمات سریع</string>
     <string name="qs_tile_settings_desc">برای مشاهده تعداد بازیکنان و روشن/خاموش کردن سریع سرور به پنل تنظیمات سریع اندروید اضافه کنید.</string>
     <string name="qs_tile_add_btn">افزودن به تنظیمات سریع</string>
-    <string name="qs_tile_add_manual_steps">پنل تنظیمات سریع را پایین بکشید، ویرایش را بزنید و «سرور Minexa» را به کاشی‌های فعال بکشید.</string>
+    <string name="qs_tile_add_manual_steps">پنل تنظیمات سریع را پایین بکشید، ویرایش را بزنید و «سرور Mineoxa» را به کاشی‌های فعال بکشید.</string>
     <string name="qs_tile_add_result_added">به تنظیمات سریع اندروید اضافه شد</string>
     <string name="qs_tile_add_result_already">این کاشی از قبل اضافه شده است</string>
     <string name="qs_tile_add_result_declined">لغو شد؛ همچنان می‌توانید دستی اضافه کنید</string>

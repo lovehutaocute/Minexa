@@ -459,7 +459,7 @@ internal class ProotContainerManager(
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Minexa/1.0")
+            setRequestProperty("User-Agent", "Mineoxa/1.0")
         }
         try {
             connection.connect()

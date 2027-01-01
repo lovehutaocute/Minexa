@@ -268,7 +268,7 @@ private fun SettingsHeader() {
             border = BorderStroke(1.dp, Line)
         ) {
             Text(
-                text = "Minexa v${BuildConfig.VERSION_NAME}",
+                text = "Mineoxa v${BuildConfig.VERSION_NAME}",
                 color = Muted,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,

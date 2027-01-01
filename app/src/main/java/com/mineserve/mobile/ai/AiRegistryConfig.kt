@@ -5,7 +5,7 @@ import com.mineserve.mobile.data.DownloadSource
 import kotlinx.serialization.Serializable
 
 /**
- * AI Agent 分发清单配置（合并托管于主仓库 `lovehutaocute/Minexa` 的 `ai-registry/` 目录）。
+ * AI Agent 分发清单配置（合并托管于主仓库 `lovehutaocute/Mineoxa` 的 `ai-registry/` 目录）。
  *
  * 托管内容：
  * - `ai-registry/manifest.json`（版本索引、ABI 契约版本、最低 App 版本与强制 SHA-256）
@@ -14,8 +14,8 @@ import kotlinx.serialization.Serializable
  */
 object AiRegistryConfig {
 
-    /** AI 组件分发仓库（owner/repo，已合并至主仓库 Minexa） */
-    const val DEFAULT_REGISTRY_REPO = "lovehutaocute/Minexa"
+    /** AI 组件分发仓库（owner/repo，已合并至主仓库 Mineoxa） */
+    const val DEFAULT_REGISTRY_REPO = "lovehutaocute/Mineoxa"
     const val DEFAULT_REGISTRY_BRANCH = "master"
     const val DEFAULT_REGISTRY_DIR = "ai-registry"
 

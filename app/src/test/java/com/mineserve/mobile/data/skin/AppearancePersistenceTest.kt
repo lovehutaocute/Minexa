@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 验证外观设置（内置主题解包、自定义颜色、自定义背景图、提取背景色调、毛玻璃开关）
+ * 验证外观设置（自定义颜色、卡片不透明度、自定义背景图、提取背景色调、毛玻璃开关、导出当前外观为主题包）
  * 真正生效并在应用重启（新建 SkinRepository 实例）后完整保留。
  */
 @RunWith(RobolectricTestRunner::class)
@@ -46,25 +46,22 @@ class AppearancePersistenceTest {
     }
 
     @Test
-    fun `颜色与毛玻璃与背景设置在重启后完整保留`() = runBlocking {
+    fun `颜色与卡片透明度与毛玻璃与背景设置在重启后完整保留`() = runBlocking {
         val dsFile = File(context.cacheDir, "appearance-persist-${System.nanoTime()}.preferences_pb")
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val repo1 = SkinRepository(context, SkinInstaller(context), newDataStore(dsFile, scope1))
+        val installer = SkinInstaller(context)
+        val repo1 = SkinRepository(context, installer, newDataStore(dsFile, scope1))
 
         repo1.bootstrap()
-        // 确认内置 furina-cloud 主题包已随首次启动解包，但默认初始配色仍保持为「默认」
-        assertTrue(
-            "内置主题 furina-cloud 应在已安装列表中且标为内置",
-            repo1.state.value.installed.any { it.id == "furina-cloud" && it.isBuiltin }
-        )
         assertEquals("", repo1.state.value.activeId)
         assertFalse(repo1.state.value.glassEnabled)
 
-        // 设置自定义颜色与毛玻璃开关
+        // 设置自定义颜色、卡片不透明度与毛玻璃开关
         val customPrimary = 0xFF2E8B57.toInt()
         val customSurface = 0xFFFDFBF7.toInt()
         repo1.setColor(AppearanceColorRole.Primary, customPrimary)
         repo1.setColor(AppearanceColorRole.Surface, customSurface)
+        repo1.setCardAlpha(0.72f)
         repo1.setGlass(true)
 
         // 设置自定义背景图并提取背景色调
@@ -83,32 +80,41 @@ class AppearancePersistenceTest {
         assertEquals(extracted.secondary, repo1.state.value.appearance.secondaryColor)
         assertEquals(extracted.tertiary, repo1.state.value.appearance.tertiaryColor)
 
+        // 导出当前外观为标准 v2 .mctheme 并验证可重新安装
+        val exported = File(context.cacheDir, "exported-current-${System.nanoTime()}.mctheme")
+        exported.outputStream().use { repo1.exportCurrentAppearance(name = "My Theme", out = it) }
+        val importRes = installer.installStream(exported.inputStream())
+        assertTrue("导出的主题包应能通过 v2 校验：$importRes", importRes is SkinInstaller.Result.Ok)
+
         // 等待旧 DataStore 作用域彻底释放文件句柄，模拟进程重启后新建实例重新读取同一磁盘文件
         scope1.coroutineContext[Job]?.cancelAndJoin()
 
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val repo2 = SkinRepository(context, SkinInstaller(context), newDataStore(dsFile, scope2))
-            // bootstrap 先异步预解析颜色与毛玻璃状态，再解码背景图与模糊图
+            val repo2 = SkinRepository(context, installer, newDataStore(dsFile, scope2))
             repo2.bootstrap()
             assertEquals(extracted.primary, repo2.state.value.appearance.primaryColor)
             assertEquals(extracted.secondary, repo2.state.value.appearance.secondaryColor)
             assertEquals(extracted.tertiary, repo2.state.value.appearance.tertiaryColor)
             assertEquals(customSurface, repo2.state.value.appearance.surfaceColor)
+            assertEquals(0.72f, repo2.state.value.appearance.cardAlpha ?: 0f, 0.001f)
             assertTrue(repo2.state.value.glassEnabled)
             assertTrue(repo2.state.value.appearance.hasCustomBackdrop)
             assertNotNull("重启后背景图必须恢复", repo2.state.value.customBackdrop)
             assertNotNull("重启后毛玻璃模糊图必须恢复", repo2.state.value.customBlurredBackdrop)
 
-            // 关闭毛玻璃并恢复默认背景
+            // 关闭毛玻璃并恢复默认背景与卡片不透明度
             repo2.setGlass(false)
+            repo2.setCardAlpha(null)
             repo2.clearCustomBackdrop()
             assertFalse(repo2.state.value.glassEnabled)
+            assertNull(repo2.state.value.appearance.cardAlpha)
             assertFalse(repo2.state.value.appearance.hasCustomBackdrop)
             assertNull(repo2.state.value.customBackdrop)
         } finally {
             scope2.coroutineContext[Job]?.cancelAndJoin()
             wallpaper.delete()
+            exported.delete()
             dsFile.delete()
         }
     }

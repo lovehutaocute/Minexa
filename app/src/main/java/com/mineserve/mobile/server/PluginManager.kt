@@ -2050,42 +2050,62 @@ class PluginManager(
         }
     }
 
-    /** 读取 URL 文本（Modrinth 要求 User-Agent；低版本 Android 启用 TLS 1.3 兼容） */
+    /** 读取 URL 文本（支持 Modrinth 国内镜像自动回退；低版本 Android 启用 TLS 1.3 兼容） */
     private fun fetchModrinthText(urlStr: String): String {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        try {
-            com.mineserve.mobile.data.Tls13Compat.configure(conn)
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 15_000
-            conn.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
-            val code = conn.responseCode
-            if (code !in 200..299) throw RuntimeException("HTTP $code")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
+        val candidates = com.mineserve.mobile.data.MirrorUrlResolver.modrinthApiUrls(urlStr)
+        var lastError: Exception? = null
+        for (candidate in candidates) {
+            val conn = URL(candidate).openConnection() as HttpURLConnection
+            try {
+                com.mineserve.mobile.data.Tls13Compat.configure(conn)
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 15_000
+                conn.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    lastError = RuntimeException("HTTP $code ($candidate)")
+                    continue
+                }
+                return conn.inputStream.bufferedReader().use { it.readText() }
+            } catch (e: Exception) {
+                lastError = e
+            } finally {
+                conn.disconnect()
+            }
         }
+        throw (lastError ?: RuntimeException("请求失败: $urlStr"))
     }
 
-    /** 发送 JSON POST 到 Modrinth API（用于 version_files / version_files/update 批量 SHA-1 查询） */
+    /** 发送 JSON POST 到 Modrinth API（支持国内镜像回退） */
     private fun postModrinthJson(urlStr: String, jsonBody: String): String {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        try {
-            com.mineserve.mobile.data.Tls13Compat.configure(conn)
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 20_000
-            conn.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            conn.setRequestProperty("Accept", "application/json")
-            val payload = jsonBody.toByteArray(Charsets.UTF_8)
-            conn.setFixedLengthStreamingMode(payload.size)
-            conn.outputStream.use { it.write(payload) }
-            val code = conn.responseCode
-            if (code !in 200..299) throw RuntimeException("HTTP $code")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
+        val candidates = com.mineserve.mobile.data.MirrorUrlResolver.modrinthApiUrls(urlStr)
+        var lastError: Exception? = null
+        val payload = jsonBody.toByteArray(Charsets.UTF_8)
+        for (candidate in candidates) {
+            val conn = URL(candidate).openConnection() as HttpURLConnection
+            try {
+                com.mineserve.mobile.data.Tls13Compat.configure(conn)
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 20_000
+                conn.setRequestProperty("User-Agent", "McServerManager/1.0 (mcserver-manager)")
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.outputStream.use { it.write(payload) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    lastError = RuntimeException("HTTP $code ($candidate)")
+                    continue
+                }
+                return conn.inputStream.bufferedReader().use { it.readText() }
+            } catch (e: Exception) {
+                lastError = e
+            } finally {
+                conn.disconnect()
+            }
         }
+        throw (lastError ?: RuntimeException("POST 请求失败: $urlStr"))
     }
 }

@@ -167,7 +167,7 @@ class AiComponentInstaller(
             val note = when {
                 newer != null -> null
                 remoteRuntime != null && remoteRuntime.versionCode > currentCode && !compatOk ->
-                    "远端已有 v${remoteRuntime.versionName}，需先更新 Minexa 主程序（要求 ABI ${remoteRuntime.abiVersion} / versionCode ≥ ${remoteRuntime.minAppVersionCode}）"
+                    "远端已有 v${remoteRuntime.versionName}，需先更新 Mineoxa 主程序（要求 ABI ${remoteRuntime.abiVersion} / versionCode ≥ ${remoteRuntime.minAppVersionCode}）"
                 else -> {
                     val ver = currentMeta?.runtimeVersionName?.takeIf { it.isNotBlank() && currentCode >= (remoteRuntime?.versionCode ?: 0) }
                         ?: remoteRuntime?.versionName?.takeIf { it.isNotBlank() }
@@ -236,10 +236,10 @@ class AiComponentInstaller(
             val tp = manifest.toolPack ?: error("清单缺少 toolPack 定义")
 
             if (rt.abiVersion != AiApiContract.ABI_VERSION) {
-                error("远端运行时 ABI 版本(${rt.abiVersion})与当前应用(${AiApiContract.ABI_VERSION})不兼容，请先更新 Minexa 主程序或等待分发仓库同步兼容版本")
+                error("远端运行时 ABI 版本(${rt.abiVersion})与当前应用(${AiApiContract.ABI_VERSION})不兼容，请先更新 Mineoxa 主程序或等待分发仓库同步兼容版本")
             }
             if (rt.minAppVersionCode > appVersionCode) {
-                error("该 AI 运行时需要 Minexa versionCode >= ${rt.minAppVersionCode}（当前 $appVersionCode）")
+                error("该 AI 运行时需要 Mineoxa versionCode >= ${rt.minAppVersionCode}（当前 $appVersionCode）")
             }
             if (currentCode > rt.versionCode && runtimeDexFile.isFile && toolPackFile.isFile) {
                 error("检测到 CDN 镜像缓存滞后（远端 v${rt.versionName} 低于本地 v${readMeta()?.runtimeVersionName}），请稍后重试或清空 CDN 缓存")
@@ -755,7 +755,7 @@ class AiComponentInstaller(
         conn.instanceFollowRedirects = true
         conn.connectTimeout = connectMs
         conn.readTimeout = readMs
-        conn.setRequestProperty("User-Agent", "Minexa-Android/${BuildConfig.VERSION_NAME}")
+        conn.setRequestProperty("User-Agent", "Mineoxa-Android/${BuildConfig.VERSION_NAME}")
         conn.setRequestProperty("Accept", "*/*")
         conn.setRequestProperty("Cache-Control", "no-cache")
         conn.setRequestProperty("Pragma", "no-cache")
@@ -851,10 +851,10 @@ class AiComponentInstaller(
         }
         if (enforceCompat) {
             if (rt.abiVersion != AiApiContract.ABI_VERSION) {
-                return "远端运行时 ABI 版本(${rt.abiVersion})与当前应用(${AiApiContract.ABI_VERSION})不兼容，请先更新 Minexa 主程序"
+                return "远端运行时 ABI 版本(${rt.abiVersion})与当前应用(${AiApiContract.ABI_VERSION})不兼容，请先更新 Mineoxa 主程序"
             }
             if (rt.minAppVersionCode > appVersionCode) {
-                return "该 AI 运行时需要 Minexa versionCode >= ${rt.minAppVersionCode}（当前 $appVersionCode），请先更新主程序"
+                return "该 AI 运行时需要 Mineoxa versionCode >= ${rt.minAppVersionCode}（当前 $appVersionCode），请先更新主程序"
             }
         }
         return null

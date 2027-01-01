@@ -10,11 +10,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mineserve.mobile.data.skin.store.SukiThemeImportMeta
 import java.io.File
 import java.io.OutputStream
 import kotlin.math.max
@@ -64,8 +67,11 @@ data class SkinState(
     /** 一次性提示，消费后置空。 */
     val message: String? = null
 ) {
-    /** 当前是否启用毛玻璃 = 手动设置优先，否则跟随主题包是否启用。 */
-    val glassEnabled: Boolean get() = glassOverride ?: activeId.isNotEmpty()
+    /** 当前是否启用毛玻璃 = 手动设置优先，其次主题包偏好，否则跟随「是否有背景图」。 */
+    val glassEnabled: Boolean
+        get() = glassOverride
+            ?: active?.takeIf { !it.isFallback }?.defaultGlassEnabled()
+            ?: (activeId.isNotEmpty() && hasBackdropImage)
 
     /** 当前是否具备可提取色调的背景图片（自定义背景图或当前生效主题包的背景图）。 */
     val hasBackdropImage: Boolean
@@ -105,7 +111,12 @@ class SkinRepository(
         val TERTIARY_COLOR = intPreferencesKey("appearance_tertiary")
         val BACKGROUND_COLOR = intPreferencesKey("appearance_background")
         val SURFACE_COLOR = intPreferencesKey("appearance_surface")
+        val CARD_ALPHA = floatPreferencesKey("appearance_card_alpha")
         val BACKDROP_VERSION = longPreferencesKey("appearance_backdrop_ver")
+        val BACKGROUND_BLUR = intPreferencesKey("appearance_bg_blur")
+        val BACKGROUND_SCRIM = intPreferencesKey("appearance_bg_scrim")
+        val DYNAMIC_WALLPAPER = booleanPreferencesKey("appearance_dynamic_wallpaper")
+        val THEME_MODE_OVERRIDE = intPreferencesKey("appearance_theme_mode")
     }
 
     private fun glassOf(raw: String?): Boolean? = when (raw) {
@@ -128,7 +139,12 @@ class SkinRepository(
             tertiaryColor = prefs[Key.TERTIARY_COLOR],
             backgroundColor = prefs[Key.BACKGROUND_COLOR],
             surfaceColor = prefs[Key.SURFACE_COLOR],
-            customBackdropVersion = effectiveVer
+            cardAlpha = prefs[Key.CARD_ALPHA]?.coerceIn(CARD_ALPHA_MIN, CARD_ALPHA_MAX),
+            customBackdropVersion = effectiveVer,
+            backgroundBlurPercent = prefs[Key.BACKGROUND_BLUR]?.coerceIn(0, 100),
+            backgroundScrimPercent = prefs[Key.BACKGROUND_SCRIM]?.coerceIn(0, 100),
+            dynamicWallpaperEnabled = prefs[Key.DYNAMIC_WALLPAPER] ?: true,
+            themeModeOverride = prefs[Key.THEME_MODE_OVERRIDE]?.takeIf { it in 0..2 }
         )
     }
 
@@ -241,7 +257,7 @@ class SkinRepository(
             if (marker.takeIf { it.isFile }?.readText() != signature) {
                 runCatching {
                     packNames.forEach { name ->
-                        context.assets.open("themes/$name").use { installer.installStream(it) }
+                        context.assets.open("themes/$name").use { installer.installStream(it, allowBuiltin = true) }
                     }
                     marker.writeText(signature)
                 }
@@ -259,7 +275,7 @@ class SkinRepository(
             ?.map { entry ->
                 val manifest = runCatching {
                     SkinPack.parseManifest(File(entry, "manifest.json").readText())
-                }.getOrNull()
+                }.getOrNull()?.takeIf { it.schemaVersion == SkinPack.SCHEMA_VERSION }
                 if (manifest == null) {
                     SkinEntry(
                         id = entry.name, name = entry.name, version = "", author = "",
@@ -354,12 +370,163 @@ class SkinRepository(
         _state.value = _state.value.copy(appearance = next)
     }
 
-    /** 恢复全部自定义主题颜色为默认。 */
-    suspend fun resetColors() = withContext(Dispatchers.IO) {
-        dataStore.edit { prefs -> clearColorKeys(prefs) }
+    /** 更新卡片不透明度（传 `null` 恢复默认）。 */
+    suspend fun setCardAlpha(alpha: Float?) = withContext(Dispatchers.IO) {
+        val clamped = alpha?.coerceIn(CARD_ALPHA_MIN, CARD_ALPHA_MAX)
+        dataStore.edit { prefs ->
+            if (clamped == null) prefs.remove(Key.CARD_ALPHA) else prefs[Key.CARD_ALPHA] = clamped
+        }
         _state.value = _state.value.copy(
-            appearance = _state.value.appearance.clearColors(),
+            appearance = _state.value.appearance.copy(cardAlpha = clamped)
+        )
+    }
+
+    /** 更新背景模糊度覆盖（0..100，传 `null` 恢复主题默认）。 */
+    suspend fun setBackgroundBlurPercent(percent: Int?) = withContext(Dispatchers.IO) {
+        val clamped = percent?.coerceIn(0, 100)
+        dataStore.edit { prefs ->
+            if (clamped == null) prefs.remove(Key.BACKGROUND_BLUR) else prefs[Key.BACKGROUND_BLUR] = clamped
+        }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.copy(backgroundBlurPercent = clamped)
+        )
+    }
+
+    /** 更新背景暗色压罩覆盖（0..100，传 `null` 恢复主题默认）。 */
+    suspend fun setBackgroundScrimPercent(percent: Int?) = withContext(Dispatchers.IO) {
+        val clamped = percent?.coerceIn(0, 100)
+        dataStore.edit { prefs ->
+            if (clamped == null) prefs.remove(Key.BACKGROUND_SCRIM) else prefs[Key.BACKGROUND_SCRIM] = clamped
+        }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.copy(backgroundScrimPercent = clamped)
+        )
+    }
+
+    /** 设置动态壁纸与动态 Hero 卡片开关（持久化，关闭后自动降级为静态图省电）。 */
+    suspend fun setDynamicWallpaperEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        dataStore.edit { prefs -> prefs[Key.DYNAMIC_WALLPAPER] = enabled }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.copy(dynamicWallpaperEnabled = enabled)
+        )
+    }
+
+    /** 设置深浅模式覆盖（null = 跟随主题默认，0 = 跟随系统，1 = 浅色，2 = 深色）。 */
+    suspend fun setThemeModeOverride(mode: Int?) = withContext(Dispatchers.IO) {
+        val valid = mode?.takeIf { it in 0..2 }
+        dataStore.edit { prefs ->
+            if (valid == null) prefs.remove(Key.THEME_MODE_OVERRIDE) else prefs[Key.THEME_MODE_OVERRIDE] = valid
+        }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.copy(themeModeOverride = valid)
+        )
+    }
+
+    /** 一键还原背景模糊、暗色压罩、动态开关与深浅模式到主题包默认。 */
+    suspend fun resetAdvancedEffects() = withContext(Dispatchers.IO) {
+        dataStore.edit { prefs ->
+            prefs.remove(Key.BACKGROUND_BLUR)
+            prefs.remove(Key.BACKGROUND_SCRIM)
+            prefs.remove(Key.DYNAMIC_WALLPAPER)
+            prefs.remove(Key.THEME_MODE_OVERRIDE)
+        }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.copy(
+                backgroundBlurPercent = null,
+                backgroundScrimPercent = null,
+                dynamicWallpaperEnabled = true,
+                themeModeOverride = null
+            )
+        )
+    }
+
+    /** 恢复全部自定义主题颜色与卡片透明度为默认。 */
+    suspend fun resetColors() = withContext(Dispatchers.IO) {
+        dataStore.edit { prefs ->
+            clearColorKeys(prefs)
+            prefs.remove(Key.CARD_ALPHA)
+        }
+        _state.value = _state.value.copy(
+            appearance = _state.value.appearance.clearColors().copy(cardAlpha = null),
             extractedPalette = null
+        )
+    }
+
+    /** 将当前外观配置（含颜色、透明度、模糊/压罩、深浅偏好、背景图及当前主题的扩展资产）打包导出为标准 v2 `.mctheme`。 */
+    suspend fun exportCurrentAppearance(
+        name: String,
+        author: String = "Mineoxa User",
+        description: String = "从当前外观导出的轻量主题",
+        out: OutputStream
+    ) = withContext(Dispatchers.IO) {
+        val current = _state.value
+        val app = current.appearance
+        val activeRuntime = current.active?.takeIf { !it.isFallback }
+        val activeManifest = activeRuntime?.manifest
+        val activeTheme = activeRuntime?.themeConfig
+        val safeName = name.trim().ifBlank { "My Theme" }.take(32)
+        val slug = safeName.lowercase()
+            .replace(Regex("[^a-z0-9._-]+"), "-")
+            .trim('-')
+            .ifBlank { "custom-theme" }
+        val id = ("custom-" + slug).take(SkinPack.MAX_ID_LEN)
+
+        val baseVariant = activeTheme?.default ?: ThemeVariantConfig()
+        val variant = baseVariant.copy(
+            primaryColor = app.primaryColor?.let(::formatRgbHex) ?: baseVariant.primaryColor,
+            secondaryColor = app.secondaryColor?.let(::formatRgbHex) ?: baseVariant.secondaryColor,
+            tertiaryColor = app.tertiaryColor?.let(::formatRgbHex) ?: baseVariant.tertiaryColor,
+            backgroundColor = app.backgroundColor?.let(::formatRgbHex) ?: baseVariant.backgroundColor,
+            surfaceColor = app.surfaceColor?.let(::formatRgbHex) ?: baseVariant.surfaceColor,
+            cardAlpha = app.cardAlpha ?: baseVariant.cardAlpha,
+            glassEnabled = current.glassEnabled,
+            themeMode = app.themeModeOverride ?: baseVariant.themeMode,
+            backgroundBlurPercent = app.backgroundBlurPercent ?: baseVariant.backgroundBlurPercent,
+            backgroundScrimPercent = app.backgroundScrimPercent ?: baseVariant.backgroundScrimPercent
+        )
+        val bgFile = when {
+            app.hasCustomBackdrop && customBackdropFile().isFile -> customBackdropFile()
+            else -> activeRuntime?.backgroundFile()
+        }
+        val extraFiles = activeRuntime?.exportableExtraFiles().orEmpty()
+        val manifest = SkinManifest(
+            schemaVersion = SkinPack.SCHEMA_VERSION,
+            id = id,
+            name = safeName,
+            version = "1.0",
+            author = author.trim().ifBlank { "Mineoxa User" }.take(64),
+            description = description.trim().ifBlank { safeName }.take(200),
+            supportsDark = true,
+            backgroundLight = if (app.hasCustomBackdrop) null else activeManifest?.backgroundLight,
+            backgroundDark = if (app.hasCustomBackdrop) null else activeManifest?.backgroundDark,
+            cardBackground = activeManifest?.cardBackground,
+            cardBackgroundLight = activeManifest?.cardBackgroundLight,
+            cardBackgroundDark = activeManifest?.cardBackgroundDark,
+            cardStickers = activeManifest?.cardStickers.orEmpty(),
+            cardStickersLight = activeManifest?.cardStickersLight.orEmpty(),
+            cardStickersDark = activeManifest?.cardStickersDark.orEmpty(),
+            bottomBarIcons = activeManifest?.bottomBarIcons.orEmpty(),
+            dynamicWallpaper = activeManifest?.dynamicWallpaper,
+            dynamicHeroCard = activeManifest?.dynamicHeroCard
+        )
+        val config = SkinThemeConfig(
+            schemaVersion = SkinPack.SCHEMA_VERSION,
+            default = variant,
+            light = activeTheme?.light,
+            dark = activeTheme?.dark,
+            shape = activeTheme?.shape ?: ShapeTokens(),
+            metrics = activeTheme?.metrics ?: MetricTokens(),
+            typography = activeTheme?.typography ?: TypographyTokens(),
+            appearanceOverlay = activeTheme?.appearanceOverlay,
+            dynamicWallpaperGeometry = activeTheme?.dynamicWallpaperGeometry,
+            dynamicHeroCardGeometry = activeTheme?.dynamicHeroCardGeometry
+        )
+        installer.exportPack(
+            manifest = manifest,
+            config = config,
+            backgroundFile = bgFile,
+            out = out,
+            extraFiles = extraFiles
         )
     }
 
@@ -515,6 +682,22 @@ class SkinRepository(
         }
     }
 
+    /** 从主题商店已下载文件安装并立即切换生效。 */
+    suspend fun installDownloaded(
+        file: File,
+        sukiMeta: SukiThemeImportMeta? = null
+    ): Result<SkinManifest> = withContext(Dispatchers.IO) {
+        when (val result = installer.installFile(file, sukiMeta = sukiMeta)) {
+            is SkinInstaller.Result.Failed -> Result.failure(SkinInstallException(result.reason))
+            is SkinInstaller.Result.Ok -> {
+                clearCustomOverridesOnPackSwitch()
+                runCatching { dataStore.edit { it[Key.ACTIVE] = result.manifest.id } }
+                refresh()
+                Result.success(result.manifest)
+            }
+        }
+    }
+
     /** 导入用户包。成功后自动切换到新主题，并清除旧的自定义色彩/背景覆盖，确保主题包完整展现。 */
     suspend fun install(uri: Uri): Result<SkinManifest> = withContext(Dispatchers.IO) {
         when (val result = installer.install(uri)) {
@@ -615,7 +798,11 @@ class SkinRepository(
         cachedBlurredBackdrop = null
         dataStore.edit { prefs ->
             clearColorKeys(prefs)
+            prefs.remove(Key.CARD_ALPHA)
             prefs.remove(Key.BACKDROP_VERSION)
+            prefs.remove(Key.BACKGROUND_BLUR)
+            prefs.remove(Key.BACKGROUND_SCRIM)
+            prefs.remove(Key.THEME_MODE_OVERRIDE)
         }
         _state.value = _state.value.copy(extractedPalette = null)
     }

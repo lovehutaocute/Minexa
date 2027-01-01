@@ -33,10 +33,10 @@ object McpSkillDoc {
         val body = """
             |---
             |name: minexa-mobile
-            |description: 用 MCP 驱动 Minexa —— 手机上的 Minecraft 服务端 App。当用户要求在这台手机上「开服 / 装服务端核心 / 装插件模组或 BDS 附加包 / 改 server.properties 或管理玩家 / 启停与重启服务端 / 查看控制台与崩溃分析 / 备份还原与区块优化 / 配置内网穿透或自动化任务」，或给出 Minexa 的 MCP 端点（形如 http://192.168.x.x:8931/mcp 加 Bearer 令牌）时使用。
+            |description: 用 MCP 驱动 Mineoxa —— 手机上的 Minecraft 服务端 App。当用户要求在这台手机上「开服 / 装服务端核心 / 装插件模组或 BDS 附加包 / 改 server.properties 或管理玩家 / 启停与重启服务端 / 查看控制台与崩溃分析 / 备份还原与区块优化 / 配置内网穿透或自动化任务」，或给出 Mineoxa 的 MCP 端点（形如 http://192.168.x.x:8931/mcp 加 Bearer 令牌）时使用。
             |---
             |
-            |# Minexa · AI 操作手册
+            |# Mineoxa · AI 操作手册
             |
             |手机上的 Minecraft 服务端 App（Java 系 Paper / Purpur / Leaves / Leaf / Spigot / CraftBukkit /
             |Fabric / Forge / NeoForge / Quilt / Vanilla / Velocity / BungeeCord，
@@ -100,7 +100,7 @@ object McpSkillDoc {
             |
             |---
             |
-            |本文件由 Minexa 导出，工具清单按当前版本的 `tools/list` 生成。
+            |本文件由 Mineoxa 导出，工具清单按当前版本的 `tools/list` 生成。
         """.trimMargin()
         val toolList = tools
             .groupBy { it.category }

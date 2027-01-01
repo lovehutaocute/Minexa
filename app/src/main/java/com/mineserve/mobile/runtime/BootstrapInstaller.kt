@@ -390,7 +390,7 @@ class BootstrapInstaller(private val context: Context) {
     companion object {
         private const val TAG = "BootstrapInstaller"
         private const val PROBE_TIMEOUT_MS = 8_000
-        private const val USER_AGENT = "Minexa/1.0 (Android)"
+        private const val USER_AGENT = "Mineoxa/1.0 (Android)"
 
         /**
          * 探测某个 GitHub 反代镜像延迟时使用的轻量下载 URL（只取 `Range: bytes=0-1`）。

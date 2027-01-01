@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/app-icon.png" alt="Minexa App Icon" width="112" />
+<img src="docs/assets/app-icon.png" alt="Mineoxa App Icon" width="112" />
 
-# Minexa
+# Mineoxa
 
 **把完整的 Minecraft 服务端装进安卓口袋 —— 免 Root 运行 Java 版 & 官方基岩版（BDS）**
 
-<sub>旧名：MineServe Mobile · 当前版本 <b>v1.6.1（versionCode 72）</b> · AI 运行时 <b>v1.4.9</b></sub>
+<sub>旧名：Minexa / MineServe Mobile · 当前版本 <b>v1.6.1（versionCode 72）</b> · AI 运行时 <b>v1.4.9</b></sub>
 
 <p>
-  <a href="https://github.com/lovehutaocute/Minexa/releases"><img src="https://img.shields.io/badge/release-v1.6.1-5cc94c?style=flat-square&logo=github" alt="Release v1.6.1" /></a>
+  <a href="https://github.com/lovehutaocute/Mineoxa/releases"><img src="https://img.shields.io/badge/release-v1.6.1-5cc94c?style=flat-square&logo=github" alt="Release v1.6.1" /></a>
   <img src="https://img.shields.io/badge/Android-8.0--16%20(API%2036)-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0-16" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%2016KB-2f6feb?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/AI%20Runtime-v1.4.9-6f42c1?style=flat-square" alt="AI Runtime v1.4.9" />
@@ -20,19 +20,19 @@
 
 <p>
   <a href="./README.md">English</a> ·
-  <a href="https://minexa.xn--fjqu03a.top">主官网</a> ·
+  <a href="https://mineoxa.xn--fjqu03a.top">主官网</a> ·
   <a href="https://manual.xn--fjqu03a.top">中文说明书</a> ·
   <a href="https://minexa-blog.pages.dev">专题百科</a> ·
   <a href="./ARCHITECTURE.md">架构文档</a> ·
   <a href="./CHANGELOG.md">更新日志</a> ·
-  <a href="https://github.com/lovehutaocute/Minexa/releases">下载 APK</a>
+  <a href="https://github.com/lovehutaocute/Mineoxa/releases">下载 APK</a>
 </p>
 
 </div>
 
 ---
 
-Minexa 是一款原生 Android 应用（`targetSdk 36` / Android 16，仅 `arm64-v8a`，全原生二进制支持 16 KB 页对齐），在手机上免 Root 运行 Minecraft **Java 版与基岩版**服务端：
+Mineoxa 是一款原生 Android 应用（`targetSdk 36` / Android 16，仅 `arm64-v8a`，全原生二进制支持 16 KB 页对齐），在手机上免 Root 运行 Minecraft **Java 版与基岩版**服务端：
 
 - **Java 系**：通过 NDK 原生启动器 `liblaunch.so` 运行宿主原生运行时（纯 Kotlin APT 安装 JDK）、PRoot Linux 容器（`libproot.so`）或 Pojav / FCL 原生 JRE（覆盖 **Java 8–25**）。
 - **基岩版**：支持 PowerNukkitX / PocketMine-MP（`libphploader.so`） / Allay，以及 **Mojang 官方基岩版专用服务器（BDS）**（PRoot Ubuntu + `box64` 转译）。
@@ -49,15 +49,15 @@ Minexa 是一款原生 Android 应用（`targetSdk 36` / Android 16，仅 `arm64
   </tr>
   <tr>
     <td align="center">
-      <a href="docs/assets/minexa-demo.mp4">
-        <img src="docs/assets/minexa-demo.gif" alt="Minexa v1.6.1 自制功能演示动图" width="100%" />
+      <a href="docs/assets/mineoxa-demo.mp4">
+        <img src="docs/assets/mineoxa-demo.gif" alt="Mineoxa v1.6.1 自制功能演示动图" width="100%" />
       </a>
       <br />
-      <sub><a href="docs/assets/minexa-demo.mp4">▶ 点击查看高清 MP4（1280×720 · 30fps · 1.15 MB）</a></sub>
+      <sub><a href="docs/assets/mineoxa-demo.mp4">▶ 点击查看高清 MP4（1280×720 · 30fps · 1.59 MB）</a></sub>
     </td>
     <td align="center">
       <a href="https://www.bilibili.com/video/BV1ZK15zeEMF">
-        <img src="docs/assets/bilibili-cover.jpg" alt="Minexa B站演示视频封面" width="100%" />
+        <img src="docs/assets/bilibili-cover.jpg" alt="Mineoxa B站演示视频封面" width="100%" />
       </a>
       <br />
       <sub><a href="https://www.bilibili.com/video/BV1ZK15zeEMF">▶ 前往 B 站观看完整视频（BV1ZK15zeEMF）</a> · <a href="https://b23.tv/2AJGc2n">b23.tv 短链</a></sub>
@@ -65,7 +65,7 @@ Minexa 是一款原生 Android 应用（`targetSdk 36` / Android 16，仅 `arm64
   </tr>
 </table>
 
-> **视频标题**：《把 Minecraft 服务器装进口袋！安卓免 Root 直开 Java 版 & 官方基岩版（BDS），内置穿透还能让 AI 接管｜开源项目 Minexa》
+> **视频标题**：《把 Minecraft 服务器装进口袋！安卓免 Root 直开 Java 版 & 官方基岩版（BDS），内置穿透还能让 AI 接管｜开源项目 Mineoxa》
 
 ---
 
@@ -132,12 +132,12 @@ Minexa 是一款原生 Android 应用（`targetSdk 36` / Android 16，仅 `arm64
 
 ### 1. 获取应用
 
-- **直接安装（推荐）**：前往 [Releases 页面](https://github.com/lovehutaocute/Minexa/releases) 下载 `arm64-v8a` APK。
+- **直接安装（推荐）**：前往 [Releases 页面](https://github.com/lovehutaocute/Mineoxa/releases) 下载 `arm64-v8a` APK。
 - **自行编译**：
 
 ```powershell
-git clone https://github.com/lovehutaocute/Minexa.git
-cd Minexa
+git clone https://github.com/lovehutaocute/Mineoxa.git
+cd Mineoxa
 .\gradlew.bat :app:assembleDebug
 # APK 输出路径：app/build/outputs/apk/debug/
 ```
@@ -284,9 +284,9 @@ Java 11/17/21/25（及 Pojav/FCL JRE）通过 `nativeLibraryDir` 内的 `liblaun
 
 | 站点 / 服务 | 地址 | 说明 |
 |---|---|---|
-| **主官网（中文 / English）** | [minexa.xn--fjqu03a.top](https://minexa.xn--fjqu03a.top) · [/en/](https://minexa.xn--fjqu03a.top/en/) | 项目展示、v1.6.1 新截图与下载入口 |
+| **主官网（中文 / English）** | [mineoxa.xn--fjqu03a.top](https://mineoxa.xn--fjqu03a.top) · [/en/](https://mineoxa.xn--fjqu03a.top/en/) | 项目展示、v1.6.1 新截图与下载入口 |
 | **官方中文说明书** | [manual.xn--fjqu03a.top](https://manual.xn--fjqu03a.top) | 69 篇完整使用与排障文档 |
-| **双语专题百科 / 博客** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/minexa-articles/) | 120 篇 SEO 百科与教程 |
+| **双语专题百科 / 博客** | [minexa-blog.pages.dev](https://minexa-blog.pages.dev) · [GitHub Pages](https://lovehutaocute.github.io/mineoxa-articles/) | 120 篇 SEO 百科与教程 |
 
 
 ## 📄 许可证

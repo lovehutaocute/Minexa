@@ -58,7 +58,7 @@ class AiHostInstallerAndVaultTest {
     fun registryConfigUsesMergedMinexaAiRegistryPath() {
         val sources = AiRegistryConfig.manifestSources(DownloadMirror.Auto)
         assertTrue(sources.isNotEmpty())
-        assertTrue(sources.all { it.url.contains("lovehutaocute/Minexa") && it.url.contains("/ai-registry/manifest.json") })
+        assertTrue(sources.all { it.url.contains("lovehutaocute/Mineoxa") && it.url.contains("/ai-registry/manifest.json") })
         assertTrue(
             "manifestSources must prefer raw.githubusercontent.com first to avoid jsDelivr 12h cache",
             sources.first().url.startsWith("https://raw.githubusercontent.com/")
@@ -72,9 +72,9 @@ class AiHostInstallerAndVaultTest {
         assertTrue(mirrorSources.first().url.startsWith("https://raw.githubusercontent.com/"))
 
         val artifactInput = listOf(
-            "https://raw.githubusercontent.com/lovehutaocute/Minexa/master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
-            "https://cdn.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
-            "https://fastly.jsdelivr.net/gh/lovehutaocute/Minexa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex"
+            "https://raw.githubusercontent.com/lovehutaocute/Mineoxa/master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
+            "https://cdn.jsdelivr.net/gh/lovehutaocute/Mineoxa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex",
+            "https://fastly.jsdelivr.net/gh/lovehutaocute/Mineoxa@master/ai-registry/releases/v1.4.7/ai-agent-runtime.dex"
         )
         val originalLocale = Locale.getDefault()
         try {

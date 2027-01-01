@@ -201,8 +201,9 @@ object AnvilTileRenderer {
             }
             val blockStates = sec["block_states"] as? LevelDat.Tag.CompoundTag
             val paletteList = ((blockStates?.get("palette") ?: sec["Palette"]) as? LevelDat.Tag.ListTag) ?: continue
-            val palette = paletteList.items.mapNotNull { entry ->
-                ((entry as? LevelDat.Tag.CompoundTag)?.get("Name") as? LevelDat.Tag.StringTag)?.value
+            if (paletteList.items.isEmpty()) continue
+            val palette = paletteList.items.map { entry ->
+                extractPaletteBlockName(entry) ?: "minecraft:air"
             }
             if (palette.isEmpty()) continue
             val dataArr = ((blockStates?.get("data") ?: sec["BlockStates"]) as? LevelDat.Tag.LongArrayTag)?.value
@@ -270,6 +271,22 @@ object AnvilTileRenderer {
             }
         }
         return anyBlock
+    }
+
+    private fun extractPaletteBlockName(entry: LevelDat.Tag): String? = when (entry) {
+        is LevelDat.Tag.StringTag -> entry.value
+        is LevelDat.Tag.CompoundTag -> {
+            // 1.13~1.21: { Name: "minecraft:..." }
+            // 26.x: StringTag, { "": "minecraft:..." }, 或 { id: "minecraft:...", properties: {...} }
+            (entry["Name"] as? LevelDat.Tag.StringTag)?.value
+                ?: (entry["id"] as? LevelDat.Tag.StringTag)?.value
+                ?: (entry[""] as? LevelDat.Tag.StringTag)?.value
+                ?: (entry[""] as? LevelDat.Tag.CompoundTag)?.let { inner ->
+                    (inner["Name"] as? LevelDat.Tag.StringTag)?.value
+                        ?: (inner["id"] as? LevelDat.Tag.StringTag)?.value
+                }
+        }
+        else -> null
     }
 
     private fun sampleBlock(sec: ParsedSection, x: Int, y: Int, z: Int): String {

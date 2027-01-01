@@ -661,7 +661,7 @@ class PlayitBackend(private val context: Context) : TunnelBackend {
                 doOutput = true
                 setRequestProperty("Authorization", "Agent-Key $safeKey")
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "Minexa")
+                setRequestProperty("User-Agent", "Mineoxa")
             }
             conn.outputStream.use { it.write("{}".toByteArray(StandardCharsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null

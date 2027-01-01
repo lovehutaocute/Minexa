@@ -281,7 +281,7 @@ class StandbyPingListener(
                 val cleanName = target.serverName.replace(";", "")
                 val safeVersion = target.gameVersion.replace(";", "")
                 val maxPlayers = target.maxPlayers.coerceAtLeast(1)
-                val motd = "MCPE;§e⚡ $cleanName (Standby);${target.bedrockProtocol};$safeVersion;0;$maxPlayers;$serverGuid;Minexa;Survival;1;$bedrockPort;$bedrockPort;"
+                val motd = "MCPE;§e⚡ $cleanName (Standby);${target.bedrockProtocol};$safeVersion;0;$maxPlayers;$serverGuid;Mineoxa;Survival;1;$bedrockPort;$bedrockPort;"
                 val motdBytes = motd.toByteArray(Charsets.UTF_8)
 
                 val pongBuffer = ByteBuffer.allocate(1 + 8 + 8 + 16 + 2 + motdBytes.size)
@@ -330,7 +330,7 @@ class StandbyPingListener(
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
         val maxPlayers = target.maxPlayers.coerceAtLeast(1)
-        return """{"version":{"name":"Minexa Standby ($escapedVer)","protocol":-1},"players":{"max":$maxPlayers,"online":0,"sample":[]},"description":{"text":"§e⚡ $escapedName (Standby)\n§aPinging wakes the server..."}}"""
+        return """{"version":{"name":"Mineoxa Standby ($escapedVer)","protocol":-1},"players":{"max":$maxPlayers,"online":0,"sample":[]},"description":{"text":"§e⚡ $escapedName (Standby)\n§aPinging wakes the server..."}}"""
     }
 
     private fun readVarInt(input: InputStream): Int {

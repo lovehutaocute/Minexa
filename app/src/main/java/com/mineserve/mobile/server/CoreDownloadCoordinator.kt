@@ -297,7 +297,7 @@ internal class CoreDownloadCoordinator(
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20_000
                 readTimeout = 60_000
-                setRequestProperty("User-Agent", "Minexa/1.0")
+                setRequestProperty("User-Agent", "Mineoxa/1.0")
                 setRequestProperty("Connection", "keep-alive")
                 setRequestProperty("Accept-Encoding", "identity")
             }
@@ -365,7 +365,7 @@ internal class CoreDownloadCoordinator(
             val now = Date()
             val file = File(dir, "install_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(now)}.txt")
             val header = buildString {
-                append("=== Minexa 安装失败现场 ===\n")
+                append("=== Mineoxa 安装失败现场 ===\n")
                 append("时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)}\n")
                 append("核心: ${config.selectedCore.displayName} (${config.selectedCore})\n")
                 append("MC 版本: ${config.mcVersion}\n")
@@ -1113,7 +1113,7 @@ internal class CoreDownloadCoordinator(
         conn.requestMethod = "HEAD"
         conn.connectTimeout = BUKKIT_PROBE_TIMEOUT_MS
         conn.readTimeout = BUKKIT_PROBE_TIMEOUT_MS
-        conn.setRequestProperty("User-Agent", "Minexa/1.0")
+        conn.setRequestProperty("User-Agent", "Mineoxa/1.0")
         conn.setRequestProperty("Accept-Encoding", "identity")
         try {
             conn.responseCode

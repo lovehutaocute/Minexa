@@ -24,7 +24,7 @@ import java.security.MessageDigest
  * ## 托管位置与镜像
  *
  * 引擎托管在独立仓库 `lovehutaocute/EasyTierEngine` 的 Release（tag `v<版本>`）上，
- * 不和 Minexa 主仓库混在一起 —— 引擎有自己独立的发布节奏（跟随上游 EasyTier），
+ * 不和 Mineoxa 主仓库混在一起 —— 引擎有自己独立的发布节奏（跟随上游 EasyTier），
  * 混在主仓库的 release 列表里只会互相干扰。
  * 官方公共节点死掉的教训之一就是"单一来源"：所以这里和 frpc 引擎一样，
  * 直连 + 多个 GitHub 加速镜像逐个试，手机网络千差万别，总得有一条通。

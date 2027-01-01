@@ -127,7 +127,7 @@ class WorldMapEngine(private val context: Context) {
         var totalPrunable = 0
         for ((coord, mcaFile) in ordered) {
             coroutineContext.ensureActive()
-            val sig = "${mcaFile.lastModified()}_${mcaFile.length()}"
+            val sig = "v2_${mcaFile.lastModified()}_${mcaFile.length()}"
             val sigFile = File(dir, "r.${coord.rx}.${coord.rz}.sig")
             val activePng = pngFile(dir, coord, activeLayer)
 

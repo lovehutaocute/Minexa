@@ -1,4 +1,4 @@
-package com.mineserve.mobile.server
+﻿package com.mineserve.mobile.server
 
 import com.mineserve.mobile.data.Tls13Compat
 import kotlinx.coroutines.Dispatchers
@@ -465,7 +465,7 @@ class WebDavBackupTarget(
     }
 
     companion object {
-        private const val USER_AGENT = "Minexa/1.0 (Android WebDAV)"
+        private const val USER_AGENT = "Mineoxa/1.0 (Android WebDAV)"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val CONTROL_TIMEOUT_MS = 20_000
         private const val TRANSFER_TIMEOUT_MS = 120_000

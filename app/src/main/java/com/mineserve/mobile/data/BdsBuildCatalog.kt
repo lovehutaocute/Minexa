@@ -151,7 +151,7 @@ object BdsBuildCatalog {
         try {
             conn.connectTimeout = 12_000
             conn.readTimeout = 12_000
-            conn.setRequestProperty("User-Agent", "Minexa/1.0 (Android)")
+            conn.setRequestProperty("User-Agent", "Mineoxa/1.0 (Android)")
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
             val text = conn.inputStream.bufferedReader().use { it.readText() }

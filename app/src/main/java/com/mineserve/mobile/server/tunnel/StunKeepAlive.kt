@@ -55,7 +55,7 @@ internal class StunHttpKeepAlive(
             (
                 "HEAD ${target.path} HTTP/1.1\r\n" +
                     "Host: ${target.host}\r\n" +
-                    "User-Agent: Minexa-STUN/1.0\r\n" +
+                    "User-Agent: Mineoxa-STUN/1.0\r\n" +
                     "Accept: */*\r\n" +
                     "Connection: keep-alive\r\n\r\n"
                 ).toByteArray(Charsets.US_ASCII)

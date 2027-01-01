@@ -195,7 +195,7 @@ object SakuraFrpApi {
             put("node", node.toIntOrNull() ?: 0)
             put("name", name)
             put("type", type)
-            put("note", "Create By Minexa")
+            put("note", "Create By Mineoxa")
             put("local_ip", localIp)
             put("local_port", localPort)
             if (remotePort != null) put("remote", "$remotePort")

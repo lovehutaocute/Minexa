@@ -675,7 +675,7 @@ private fun SakuraCreateTunnelDialog(
 ) {
     var selectedNode by remember { mutableStateOf(nodes.firstOrNull { it.online }) }
     var nodeMenu by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("Minexa") }
+    var name by remember { mutableStateOf("Mineoxa") }
     var type by remember { mutableStateOf("tcp") }
     var portText by remember { mutableStateOf(defaultPort.toString()) }
     val port = portText.toIntOrNull()
@@ -748,7 +748,7 @@ private fun SakuraCreateTunnelDialog(
                 modifier = Modifier.skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.Control),
                 onClick = {
                     val node = selectedNode ?: return@Button
-                    onConfirm(node, name.ifBlank { "Minexa" }, type, port ?: defaultPort)
+                    onConfirm(node, name.ifBlank { "Mineoxa" }, type, port ?: defaultPort)
                 },
                 enabled = selectedNode != null && port != null && name.isNotBlank(),
                 colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, Indigo),

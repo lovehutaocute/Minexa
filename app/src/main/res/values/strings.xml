@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Minexa</string>
+    <string name="app_name">Mineoxa</string>
     <string name="notif_channel_id">mc_server_runtime</string>
-    <string name="notif_channel_name">Minexa 服务运行时</string>
+    <string name="notif_channel_name">Mineoxa 服务运行时</string>
     <string name="notif_channel_desc">显示 Minecraft 服务器运行状态，关闭通知会导致服务被系统杀死</string>
     <string name="notif_title_running">MC 服务运行中</string>
     <string name="notif_text_running">点击查看实时状态</string>
@@ -352,7 +352,7 @@
     <string name="s573">添加本地存储</string>
     <string name="s574">在侧拉栏中找到「添加本地存储」选项并点击。</string>
     <string name="s575">选择本应用</string>
-    <string name="s576">在弹出的列表中，找到并勾选「Minexa」，点击确定。</string>
+    <string name="s576">在弹出的列表中，找到并勾选「Mineoxa」，点击确定。</string>
     <string name="s577">开始管理文件</string>
     <string name="s578">返回 MT 管理器主界面，在侧拉栏中会出现本应用的条目，点击即可浏览文件。</string>
     <string name="s579">找到服务器文件</string>
@@ -931,7 +931,7 @@
     <string name="more_widgets">桌面组件</string>
     <string name="more_widgets_desc">查看组件说明与操作设置</string>
     <string name="widget_settings_title">桌面组件</string>
-    <string name="widget_settings_intro">把 Minexa 的服务器状态和常用操作放到桌面，打开应用后组件会自动刷新。</string>
+    <string name="widget_settings_intro">把 Mineoxa 的服务器状态和常用操作放到桌面，打开应用后组件会自动刷新。</string>
     <string name="widget_settings_types_title">组件类型</string>
     <string name="widget_overview_title">状态总览</string>
     <string name="widget_overview_size">4×1</string>
@@ -939,13 +939,13 @@
     <string name="widget_console_size">4×2</string>
     <string name="widget_mod_plugin_size">4×3</string>
     <string name="widget_settings_add_title">添加到桌面</string>
-    <string name="widget_settings_add_steps">1. 长按桌面空白处，选择“组件”或“小部件”。\n2. 找到 Minexa，选择需要的组件类型并拖到桌面。\n3. 按桌面启动器提示调整组件大小。</string>
+    <string name="widget_settings_add_steps">1. 长按桌面空白处，选择“组件”或“小部件”。\n2. 找到 Mineoxa，选择需要的组件类型并拖到桌面。\n3. 按桌面启动器提示调整组件大小。</string>
     <string name="widget_settings_scope_hint">当前组件使用应用内选中的服务器核心和 Java 版本；所有组件实例共享这套选择。</string>
     <string name="widget_settings_behavior_title">组件行为</string>
     <string name="widget_settings_actions">允许组件操作按钮</string>
     <string name="widget_settings_actions_hint">关闭后仍显示状态和指标，启动、停止、保存和备份按钮会打开应用而不直接执行操作。</string>
     <string name="widget_settings_refresh">立即刷新组件</string>
-    <string name="widget_settings_refresh_done">已请求刷新所有 Minexa 桌面组件。</string>
+    <string name="widget_settings_refresh_done">已请求刷新所有 Mineoxa 桌面组件。</string>
     <!-- 备份页 -->
     <!-- 诊断页 -->
     <string name="diag_back_title">运行诊断</string>
@@ -1104,7 +1104,7 @@
     <string name="msg_banned_temp">已限时封禁 %1$s（%2$s）</string>
     <string name="msg_pardoned">已解除 %1$s 的封禁</string>
     <string name="msg_xp_given">已给予 %1$s %2$s 经验</string>
-    <string name="startup_report_title">Minexa 启动失败报告</string>
+    <string name="startup_report_title">Mineoxa 启动失败报告</string>
     <string name="startup_report_time">时间: %1$s</string>
     <string name="startup_report_exception">异常: %1$s: %2$s</string>
     <string name="startup_report_no_detail">未提供详情</string>
@@ -1119,7 +1119,7 @@
     <string name="st_mirror_test">依次尝试下载源</string>
     <string name="st_mirror_test_running">正在测试…</string>
     <string name="st_threads_count">%1$d 线程</string>
-    <string name="st_feedback_subject">Minexa 意见反馈</string>
+    <string name="st_feedback_subject">Mineoxa 意见反馈</string>
     <string name="crash_title">崩溃报告</string>
     <string name="crash_empty">暂无崩溃报告</string>
     <string name="crash_finding">%1$s: %2$s</string>
@@ -2350,7 +2350,7 @@
     <string name="mirror_up_ai_name">AI 扩展与工具包</string>
     <string name="mirror_up_ai_desc">AI 注册表清单与可动态更新的运行时 / 工具包</string>
     <string name="mirror_up_update_name">应用内版本更新</string>
-    <string name="mirror_up_update_desc">Minexa Releases 安装包（APK）及版本更新检查</string>
+    <string name="mirror_up_update_desc">Mineoxa Releases 安装包（APK）及版本更新检查</string>
     <string name="mirror_up_bds_data_name">BDS 版本元数据</string>
     <string name="mirror_up_bds_data_desc">基岩版历史版本目录、构建文件名与 SHA-256 校验索引</string>
     <string name="mirror_up_independent_name">系统镜像与非 GitHub 核心</string>
@@ -2418,7 +2418,7 @@
     <string name="easytier_guide_entry">邀请玩家</string>
     <string name="easytier_vpn_denied">没有拿到 VPN 授权，组网没有启动</string>
     <string name="easytier_copied">已复制组网说明，直接发给玩家即可</string>
-    <string name="easytier_share_text">【Minexa 组网服务器】\n1. 安装 EasyTier 客户端\n2. 加入网络\n   网络名：%1$s\n   网络密钥：%2$s\n3. 加入后，在游戏里连接：%3$s</string>
+    <string name="easytier_share_text">【Mineoxa 组网服务器】\n1. 安装 EasyTier 客户端\n2. 加入网络\n   网络名：%1$s\n   网络密钥：%2$s\n3. 加入后，在游戏里连接：%3$s</string>
 
     <!-- 组网引导页 -->
     <string name="easytier_guide_eyebrow">组网</string>
@@ -2834,7 +2834,7 @@
     <string name="auto_standby_title">低功耗待机唤醒</string>
     <string name="auto_standby_hint">停服后释放服务端内存并保持轻量端口监听，有玩家刷新服务器列表或尝试连入时自动拉起服务器</string>
     <string name="auto_standby_listening">当前待机监听端口：%1$d</string>
-    <string name="notif_title_standby">Minexa 待机唤醒监听中</string>
+    <string name="notif_title_standby">Mineoxa 待机唤醒监听中</string>
     <string name="notif_text_standby">轻量监听端口 %1$d · 玩家连接时自动启动服务端</string>
 
     <!-- 依赖与环境管理 / 设置页 UI 改版新增文案 -->
@@ -2852,10 +2852,10 @@
     <string name="set_threads_disabled_hint">已关闭并行分片，回退单连接下载</string>
     <string name="set_licenses_title">开源许可</string>
     <string name="set_licenses_subtitle">第三方组件版本、许可证与上游源码地址</string>
-    <string name="set_licenses_intro">Minexa 以 GPL-3.0 协议发布；以下第三方原生与开源组件按各自许可证条款使用与分发（PRoot 以独立子进程运行）：</string>
+    <string name="set_licenses_intro">Mineoxa 以 GPL-3.0 协议发布；以下第三方原生与开源组件按各自许可证条款使用与分发（PRoot 以独立子进程运行）：</string>
     <string name="set_licenses_open_repo">查看上游项目</string>
     <string name="boot_fgs_blocked_title">开机自启服务被系统拦截</string>
-    <string name="boot_fgs_blocked_text">受系统后台限制，未能自动拉起保活服务；点击此处打开 Minexa 即可恢复。</string>
+    <string name="boot_fgs_blocked_text">受系统后台限制，未能自动拉起保活服务；点击此处打开 Mineoxa 即可恢复。</string>
 
     <!-- 独立 Termux 终端环境与多容器终端 -->
     <string name="env_native_title">原生运行环境</string>
@@ -2899,11 +2899,11 @@
 
     <!-- 捐赠作者 -->
     <string name="donate_entry_title">捐赠作者</string>
-    <string name="donate_entry_subtitle">支持 Minexa 的持续开发与开源维护</string>
+    <string name="donate_entry_subtitle">支持 Mineoxa 的持续开发与开源维护</string>
     <string name="donate_eyebrow">SUPPORT AUTHOR</string>
     <string name="donate_title">支持与赞赏</string>
     <string name="donate_message_title">作者寄语</string>
-    <string name="donate_default_message">Minexa 是一款免费、无广告且开源的 Android Minecraft 服务端管理工具。如果它为你节省了时间，欢迎自愿赞赏支持作者持续维护。</string>
+    <string name="donate_default_message">Mineoxa 是一款免费、无广告且开源的 Android Minecraft 服务端管理工具。如果它为你节省了时间，欢迎自愿赞赏支持作者持续维护。</string>
     <string name="donate_qr_title">赞赏收款码</string>
     <string name="donate_channel_wechat">微信赞赏</string>
     <string name="donate_channel_alipay">支付宝</string>
@@ -3331,7 +3331,7 @@
     <string name="auto_thermal_level_label">触发温控等级（及以上）</string>
 
     <!-- Android 快捷设置磁贴 -->
-    <string name="qs_tile_default_label">Minexa 服务器</string>
+    <string name="qs_tile_default_label">Mineoxa 服务器</string>
     <string name="qs_tile_no_server">未安装核心</string>
     <string name="qs_tile_running_players">运行中 · %1$d/%2$d</string>
     <string name="qs_tile_standby">待机唤醒中</string>
@@ -3339,7 +3339,7 @@
     <string name="qs_tile_settings_title">下拉快捷设置磁贴</string>
     <string name="qs_tile_settings_desc">添加到系统下拉控制中心，随时查看在线人数并一键启停服务器（遵循下方“允许操作按钮”权限开关）。</string>
     <string name="qs_tile_add_btn">添加到下拉快捷设置</string>
-    <string name="qs_tile_add_manual_steps">下拉通知栏进入“编辑快捷开关”，将“Minexa 服务器”拖入控制中心即可使用。</string>
+    <string name="qs_tile_add_manual_steps">下拉通知栏进入“编辑快捷开关”，将“Mineoxa 服务器”拖入控制中心即可使用。</string>
     <string name="qs_tile_add_result_added">已添加到系统下拉快捷设置</string>
     <string name="qs_tile_add_result_already">磁贴已在系统快捷设置中</string>
     <string name="qs_tile_add_result_declined">已取消添加，你仍可从下拉栏手动拖入</string>

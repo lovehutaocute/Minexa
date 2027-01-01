@@ -101,7 +101,7 @@ class AppUpdateServiceTest {
     fun prefersMinexaApkAndUsesHtmlUrl() {
         val dto = ReleaseDto(
             tag_name = "v1.6.0",
-            html_url = "https://github.com/lovehutaocute/Minexa/releases/tag/v1.6.0",
+            html_url = "https://github.com/lovehutaocute/Mineoxa/releases/tag/v1.6.0",
             body = "更新内容",
             assets = listOf(
                 AssetDto("Minexa-universal.apk", "https://example.com/universal.apk"),
@@ -112,7 +112,7 @@ class AppUpdateServiceTest {
 
         assertNotNull(release)
         assertEquals("1.6.0", release!!.tag)
-        assertEquals("https://github.com/lovehutaocute/Minexa/releases/tag/v1.6.0", release.releaseUrl)
+        assertEquals("https://github.com/lovehutaocute/Mineoxa/releases/tag/v1.6.0", release.releaseUrl)
         assertTrue(release.apkUrls.any { it.endsWith("Minexa-arm64-v8a-release.apk") })
     }
 
@@ -132,19 +132,19 @@ class AppUpdateServiceTest {
             <feed xmlns="http://www.w3.org/2005/Atom">
               <entry>
                 <id>tag:github.com,2008:Repository/12345/v1.6.1-rc1</id>
-                <link rel="alternate" type="text/html" href="https://github.com/lovehutaocute/Minexa/releases/tag/v1.6.1-rc1"/>
+                <link rel="alternate" type="text/html" href="https://github.com/lovehutaocute/Mineoxa/releases/tag/v1.6.1-rc1"/>
                 <title>v1.6.1-rc1</title>
                 <content type="html">&lt;p&gt;预发布测试&lt;/p&gt;</content>
               </entry>
               <entry>
                 <id>tag:github.com,2008:Repository/12345/v1.5.9</id>
-                <link rel="alternate" type="text/html" href="https://github.com/lovehutaocute/Minexa/releases/tag/v1.5.9"/>
+                <link rel="alternate" type="text/html" href="https://github.com/lovehutaocute/Mineoxa/releases/tag/v1.5.9"/>
                 <title>v1.5.9</title>
                 <content type="html">&lt;p&gt;旧版本&lt;/p&gt;</content>
               </entry>
               <entry>
                 <id>tag:github.com,2008:Repository/12345/v1.6.0</id>
-                <link rel="alternate" type="text/html" href="https://github.com/lovehutaocute/Minexa/releases/tag/v1.6.0"/>
+                <link rel="alternate" type="text/html" href="https://github.com/lovehutaocute/Mineoxa/releases/tag/v1.6.0"/>
                 <title>v1.6.0</title>
                 <content type="html">&lt;ul&gt;&lt;li&gt;优化更新检测&lt;/li&gt;&lt;li&gt;美化界面&lt;/li&gt;&lt;/ul&gt;</content>
               </entry>
@@ -155,10 +155,10 @@ class AppUpdateServiceTest {
 
         assertNotNull(release)
         assertEquals("1.6.0", release!!.tag)
-        assertEquals("https://github.com/lovehutaocute/Minexa/releases/tag/v1.6.0", release.releaseUrl)
+        assertEquals("https://github.com/lovehutaocute/Mineoxa/releases/tag/v1.6.0", release.releaseUrl)
         assertTrue(release.notes.contains("优化更新检测"))
         assertTrue(release.notes.contains("美化界面"))
-        assertTrue(release.apkUrls.any { it.contains("releases/download/v1.6.0/Minexa-arm64-v8a-release.apk") })
+        assertTrue(release.apkUrls.any { it.contains("releases/download/v1.6.0/Mineoxa-arm64-v8a-release.apk") })
     }
 
     /**

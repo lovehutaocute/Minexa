@@ -836,7 +836,7 @@ class ServerImporter(
                                 readTimeout = 20_000
                                 setRequestProperty("Content-Type", "application/json")
                                 setRequestProperty("Connection", "keep-alive")
-                                setRequestProperty("User-Agent", "Minexa/1.5")
+                                setRequestProperty("User-Agent", "Mineoxa/1.5")
                             }
                             conn.outputStream.use { it.write(payloadBytes) }
                             val code = conn.responseCode
