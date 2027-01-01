@@ -180,13 +180,15 @@ jobs:
       - name: Configure & Build libdatachannel-java.so (arm64-v8a, 16KB page aligned)
         run: |
           set -euo pipefail
-          OPENSSL_CRYPTO=$(find "$HOME/.conan2" -type f -name 'libcrypto.a' | head -n1)
-          OPENSSL_SSL=$(find "$HOME/.conan2" -type f -name 'libssl.a' | head -n1)
+          OPENSSL_CRYPTO=$(find "$HOME/.conan2" -path '*/p/lib/libcrypto.a' -type f | head -n1)
+          OPENSSL_SSL=$(find "$HOME/.conan2" -path '*/p/lib/libssl.a' -type f | head -n1)
           if [ -z "$OPENSSL_CRYPTO" ] || [ -z "$OPENSSL_SSL" ]; then
-            echo "::error::未在 Conan 缓存中找到静态编译的 libcrypto.a / libssl.a"
+            echo "::error::未在 Conan package 目录中找到静态编译的 libcrypto.a / libssl.a"
+            find "$HOME/.conan2" -name 'libcrypto.a' || true
             exit 1
           fi
           OPENSSL_PKG_DIR=$(dirname "$(dirname "$OPENSSL_CRYPTO")")
+          test -f "$OPENSSL_PKG_DIR/include/openssl/ssl.h" || { echo "::error::缺少 $OPENSSL_PKG_DIR/include/openssl/ssl.h"; exit 1; }
           echo "使用 Conan 静态 OpenSSL: $OPENSSL_PKG_DIR"
           ls -lh "$OPENSSL_CRYPTO" "$OPENSSL_SSL"
 
