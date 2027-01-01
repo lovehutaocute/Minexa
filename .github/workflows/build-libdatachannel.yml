@@ -13,16 +13,16 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: opencollab-incubator/libdatachannel-java 分支/Tag/Commit（留空取默认分支最新）
+        description: "opencollab-incubator/libdatachannel-java 分支/Tag/Commit（留空取默认分支最新）"
         required: false
         default: ""
       force_build:
-        description: 即使版本与 upstream-lock.json 一致也强制重新编译
+        description: "即使版本与 upstream-lock.json 一致也强制重新编译"
         type: boolean
         required: false
         default: true
       publish_release:
-        description: 编译通过后发布到本仓库 Release (tag: libdatachannel-android)
+        description: "编译通过后发布到本仓库 Release (tag: libdatachannel-android)"
         type: boolean
         required: false
         default: true
