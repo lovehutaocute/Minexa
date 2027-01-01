@@ -248,11 +248,24 @@ jobs:
           # 3. 与最新 Geyser-Spigot.jar 内的 libdatachannel-java.so 做 100% JNI 符号集合比对
           curl -fsSL --retry 3 -o geyser-latest.jar \
             "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot"
-          unzip -p geyser-latest.jar linux-musl-aarch64/native/libdatachannel-java.so > geyser-ref.so
-          readelf --dyn-syms geyser-ref.so \
+          REF_ENTRY=$(unzip -Z1 geyser-latest.jar | grep -E 'aarch64.*libdatachannel-java\.so$' | head -n1)
+          if [ -z "$REF_ENTRY" ]; then
+            echo "::error::未在最新 Geyser-Spigot.jar 中找到 aarch64 libdatachannel-java.so"
+            unzip -Z1 geyser-latest.jar | grep -i datachannel || true
+            exit 1
+          fi
+          echo "使用 Geyser 参考库: $REF_ENTRY"
+          unzip -p geyser-latest.jar "$REF_ENTRY" > geyser-ref.so
+          readelf -W --dyn-syms geyser-ref.so \
             | grep -oE 'Java_tel_schich_libdatachannel_[A-Za-z0-9_]+' | sort -u > ref_syms.txt
-          readelf --dyn-syms "$OUT" \
+          readelf -W --dyn-syms "$OUT" \
             | grep -oE 'Java_tel_schich_libdatachannel_[A-Za-z0-9_]+' | sort -u > our_syms.txt
+
+          REF_COUNT=$(wc -l < ref_syms.txt | tr -d ' ')
+          if [ "$REF_COUNT" -lt 10 ]; then
+            echo "::error::从 Geyser 参考库提取到的 JNI 符号数异常（$REF_COUNT）"
+            exit 1
+          fi
 
           MISSING=$(comm -23 ref_syms.txt our_syms.txt || true)
           if [ -n "$MISSING" ]; then
