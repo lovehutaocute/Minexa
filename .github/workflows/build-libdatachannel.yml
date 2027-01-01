@@ -180,6 +180,16 @@ jobs:
       - name: Configure & Build libdatachannel-java.so (arm64-v8a, 16KB page aligned)
         run: |
           set -euo pipefail
+          OPENSSL_CRYPTO=$(find "$HOME/.conan2" -type f -name 'libcrypto.a' | head -n1)
+          OPENSSL_SSL=$(find "$HOME/.conan2" -type f -name 'libssl.a' | head -n1)
+          if [ -z "$OPENSSL_CRYPTO" ] || [ -z "$OPENSSL_SSL" ]; then
+            echo "::error::未在 Conan 缓存中找到静态编译的 libcrypto.a / libssl.a"
+            exit 1
+          fi
+          OPENSSL_PKG_DIR=$(dirname "$(dirname "$OPENSSL_CRYPTO")")
+          echo "使用 Conan 静态 OpenSSL: $OPENSSL_PKG_DIR"
+          ls -lh "$OPENSSL_CRYPTO" "$OPENSSL_SSL"
+
           TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
           cmake -S ldc-src/jni -B build-android/cmake \
             -G Ninja \
@@ -188,10 +198,17 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM="android-${API_LEVEL}" \
             -DANDROID_STL=c++_static \
-            -DCMAKE_PREFIX_PATH="$PWD/build-android" \
-            -DCMAKE_FIND_ROOT_PATH="$PWD/build-android" \
+            -DCMAKE_PREFIX_PATH="$PWD/build-android;$OPENSSL_PKG_DIR" \
+            -DCMAKE_FIND_ROOT_PATH="$PWD/build-android;$OPENSSL_PKG_DIR" \
             -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -static-libstdc++" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_PKG_DIR" \
+            -DOPENSSL_INCLUDE_DIR="$OPENSSL_PKG_DIR/include" \
+            -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_CRYPTO" \
+            -DOPENSSL_SSL_LIBRARY="$OPENSSL_SSL" \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL" \
             -DPROJECT_VERSION="$UPSTREAM_VERSION" \
             -DENABLE_HARDENING=ON
           cmake --build build-android/cmake --target datachannel-java -j"$(nproc)"
@@ -286,6 +303,7 @@ jobs:
             gh release edit "$RELEASE_TAG" --notes "$(printf '%b' "$NOTES")"
           else
             gh release create "$RELEASE_TAG" "dist/${ASSET_NAME}" "dist/${MANIFEST_NAME}" \
+              --latest=false \
               --title "Android Native libdatachannel-java (arm64-v8a)" \
               --notes "$(printf '%b' "$NOTES")"
           fi
