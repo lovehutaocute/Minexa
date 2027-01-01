@@ -193,10 +193,11 @@ jobs:
           ls -lh "$OPENSSL_CRYPTO" "$OPENSSL_SSL"
 
           TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
-          cmake -S ldc-src/jni -B build-android/cmake \
+          PKG_CONFIG_LIBDIR=/dev/null cmake -S ldc-src/jni -B build-android/cmake \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM="android-${API_LEVEL}" \
             -DANDROID_STL=c++_static \
