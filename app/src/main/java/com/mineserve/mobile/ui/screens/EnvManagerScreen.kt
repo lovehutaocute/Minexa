@@ -666,9 +666,132 @@ private fun DependenciesModule(vm: McViewModel, requestConfirm: (String, () -> U
         )
     }
 
-    // 卡片 2 & 3：同级平铺的 frpc 引擎与 EasyTier 引擎
+    // 卡片 2 & 3 & 4：frpc 引擎、EasyTier 引擎与 Geyser 原生 NetherNet 库
     FrpcEngineSection(vm = vm)
     EasyTierEngineSection(vm = vm)
+    NetherNetNativeSection(vm = vm)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NetherNetNativeSection(vm: McViewModel) {
+    val status by vm.netherNetStatus.collectAsState()
+    val download by vm.netherNetDownload.collectAsState()
+    val message by vm.netherNetMessage.collectAsState()
+
+    LaunchedEffect(Unit) { vm.refreshNetherNetNative() }
+
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    if (confirmDelete) {
+        AppDialog(
+            onDismissRequest = { confirmDelete = false },
+            shape = McShape.Dialog,
+            title = { Text("删除原生 NetherNet 库", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "删除后，Pojav / Termux 原生 Java 运行 Geyser 互通服时将无法直连基岩版 1.26.60+，需要重新下载或切换 PRoot。",
+                    color = Muted,
+                    fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    vm.deleteNetherNetNative()
+                }) { Text("删除", color = Coral, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.env_cancel), color = Muted)
+                }
+            }
+        )
+    }
+
+    TonalSurfaceCard {
+        CardSectionHeader(
+            icon = Icons.Outlined.Hub,
+            iconBg = if (status.installed) MintSoft else FieldBg,
+            iconTint = if (status.installed) Mint else Muted,
+            title = "Geyser 原生 NetherNet 库",
+            badgeText = if (status.installed) "已安装" else "按需下载",
+            badgeColor = if (status.installed) Mint else Muted
+        )
+
+        EngineMetaStrip(status.version, status.sizeBytes, null)
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Android arm64-v8a 原生 libdatachannel-java.so（约 3.8 MB），让 Pojav 原生 Java 免 PRoot 直接支持基岩版 1.26.60+ / 1.26.71 互通。创建或启动互通服时会自动按需下载与更新。",
+            color = Muted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+
+        if (!message.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                message.orEmpty(),
+                color = if (message!!.contains("失败")) Coral else Mint,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val downloading = download is McViewModel.DownloadState.Downloading
+            Button(
+                modifier = Modifier
+                    .height(36.dp)
+                    .pressScale(0.96f, enabled = !downloading)
+                    .skinTileOverlay(SkinTileSlots.PRIMARY_BUTTON, McShape.ControlCompact),
+                colors = skinButtonColors(SkinTileSlots.PRIMARY_BUTTON, MaterialTheme.colorScheme.primary),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                onClick = { vm.downloadOrUpdateNetherNetNative() },
+                enabled = !downloading,
+                shape = McShape.ControlCompact
+            ) {
+                if (downloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        (download as? McViewModel.DownloadState.Downloading)
+                            ?.fraction?.takeIf { it >= 0f }
+                            ?.let { "${(it * 100).toInt()}%" }
+                            ?: "下载中…",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else {
+                    Text(
+                        if (status.installed) "检查更新" else "在线下载",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (status.installed) {
+                OutlinedButton(
+                    onClick = { confirmDelete = true },
+                    enabled = !downloading,
+                    shape = McShape.ControlCompact,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    Text("删除", color = Coral, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }
 
 /** 引擎信息条：版本 + 体积 + 截断 SHA-256（等宽字体）。 */

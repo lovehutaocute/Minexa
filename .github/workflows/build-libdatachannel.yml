@@ -1,0 +1,321 @@
+name: Build Android libdatachannel-java (arm64-v8a)
+
+# 为 Android 原生 Pojav / Termux Java (Bionic libc) 编译 Geyser 2.13+ NetherNet 所需的
+# `libdatachannel-java.so`（静态链接 OpenSSL 3.6.3、libjuice、usrsctp、libsrtp、c++_static），
+# 使手机端免 PRoot 直接支持 Minecraft 基岩版 1.26.60+ / 1.26.71 NetherNet 直连。
+#
+# 触发方式：
+#  - schedule：每周一 UTC 04:00 自动巡检 GeyserMC/Geyser 的 gradle/libs.versions.toml，
+#              若上游 libdatachannel 版本与 native/libdatachannel/upstream-lock.json 一致则跳过编译；
+#              若检测到升级则自动编发、校验全部 JNI 符号并更新 Release 与锁文件。
+#  - workflow_dispatch：支持随时手动重编或强制发布。
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: opencollab-incubator/libdatachannel-java 分支/Tag/Commit（留空取默认分支最新）
+        required: false
+        default: ""
+      force_build:
+        description: 即使版本与 upstream-lock.json 一致也强制重新编译
+        type: boolean
+        required: false
+        default: true
+      publish_release:
+        description: 编译通过后发布到本仓库 Release (tag: libdatachannel-android)
+        type: boolean
+        required: false
+        default: true
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  API_LEVEL: "26"
+  RELEASE_TAG: "libdatachannel-android"
+  ASSET_NAME: "libdatachannel-java-arm64-v8a.so"
+  MANIFEST_NAME: "libdatachannel-manifest.json"
+  LOCK_FILE: "native/libdatachannel/upstream-lock.json"
+
+jobs:
+  check-upstream:
+    name: Check Geyser libdatachannel version
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      upstream_version: ${{ steps.check.outputs.upstream_version }}
+      pinned_version: ${{ steps.check.outputs.pinned_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compare Geyser libs.versions.toml with upstream-lock.json
+        id: check
+        env:
+          FORCE_BUILD: ${{ inputs.force_build || 'false' }}
+        run: |
+          set -euo pipefail
+          PINNED=""
+          if [ -f "$LOCK_FILE" ]; then
+            PINNED=$(jq -r '.pinnedVersion // ""' "$LOCK_FILE")
+          fi
+          TOML=$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/GeyserMC/Geyser/master/gradle/libs.versions.toml")
+          UPSTREAM=$(echo "$TOML" | sed -nE 's/^[[:space:]]*libdatachannel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n1)
+          if [ -z "$UPSTREAM" ]; then
+            echo "::error::无法从 GeyserMC/Geyser/master/gradle/libs.versions.toml 解析 libdatachannel 版本"
+            exit 1
+          fi
+          echo "pinned=$PINNED, upstream=$UPSTREAM, force=$FORCE_BUILD"
+          echo "pinned_version=$PINNED" >> "$GITHUB_OUTPUT"
+          echo "upstream_version=$UPSTREAM" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE_BUILD" = "true" ] || [ "$PINNED" != "$UPSTREAM" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "上游版本未变化，跳过编译。"
+          fi
+
+  build:
+    name: Build & Verify libdatachannel-java.so (arm64-v8a)
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      UPSTREAM_REF: ${{ inputs.upstream_ref || '' }}
+      UPSTREAM_VERSION: ${{ needs.check-upstream.outputs.upstream_version }}
+      PUBLISH_RELEASE: ${{ github.event_name == 'schedule' && 'true' || inputs.publish_release }}
+    steps:
+      - name: Checkout Mineoxa
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 & Python / Conan / CMake / Ninja
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install build tools (Conan 2, Ninja, CMake)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake pkg-config binutils unzip jq python3-pip
+          pipx install conan || pip3 install --user conan
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          conan --version
+          cmake --version
+          ninja --version
+
+      - name: Set up Android NDK 26
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR=$(ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1)
+          if [ -z "$SDKMGR" ]; then
+            echo "::error::未找到 sdkmanager"
+            exit 1
+          fi
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" --install "ndk;26.3.11579264" > /dev/null
+          NDK_HOME="$SDK_ROOT/ndk/26.3.11579264"
+          echo "ANDROID_NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_HOME" >> "$GITHUB_ENV"
+          echo "使用 NDK: $NDK_HOME"
+
+      - name: Clone opencollab-incubator/libdatachannel-java
+        run: |
+          set -euo pipefail
+          git clone --recurse-submodules --depth 1 https://github.com/opencollab-incubator/libdatachannel-java.git ldc-src
+          if [ -n "$UPSTREAM_REF" ]; then
+            git -C ldc-src fetch --depth 1 origin "$UPSTREAM_REF"
+            git -C ldc-src checkout FETCH_HEAD
+            git -C ldc-src submodule update --init --recursive --depth 1
+          fi
+          COMMIT=$(git -C ldc-src rev-parse --short=12 HEAD)
+          echo "UPSTREAM_COMMIT=$COMMIT" >> "$GITHUB_ENV"
+          echo "已拉取 opencollab-incubator/libdatachannel-java @ $COMMIT"
+
+      - name: Generate JNI headers via upstream Gradle
+        working-directory: ldc-src
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          # 仅生成 C JNI 头文件与 generated/jni-c-to-java.c，不触发桌面本地编译
+          ./gradlew :compileJava --no-daemon
+          test -d jni/generated || mkdir -p jni/generated
+          ls -la jni/generated
+
+      - name: Build static OpenSSL via Conan 2 for Android arm64-v8a
+        run: |
+          set -euo pipefail
+          conan profile detect --force || true
+          cat > android-arm64.profile <<EOF
+          [settings]
+          os=Android
+          os.api_level=${API_LEVEL}
+          arch=armv8
+          compiler=clang
+          compiler.version=17
+          compiler.libcxx=c++_static
+          compiler.cppstd=20
+          build_type=Release
+
+          [conf]
+          tools.android:ndk_path=${ANDROID_NDK_HOME}
+          tools.cmake.cmaketoolchain:generator=Ninja
+          EOF
+          conan install ldc-src/jni \
+            --profile:host=android-arm64.profile \
+            --profile:build=default \
+            --build=missing \
+            --output-folder=build-android
+
+      - name: Configure & Build libdatachannel-java.so (arm64-v8a, 16KB page aligned)
+        run: |
+          set -euo pipefail
+          TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          cmake -S ldc-src/jni -B build-android/cmake \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="android-${API_LEVEL}" \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_PREFIX_PATH="$PWD/build-android" \
+            -DCMAKE_FIND_ROOT_PATH="$PWD/build-android" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -static-libstdc++" \
+            -DPROJECT_VERSION="$UPSTREAM_VERSION" \
+            -DENABLE_HARDENING=ON
+          cmake --build build-android/cmake --target datachannel-java -j"$(nproc)"
+          SO_PATH=$(find build-android/cmake -type f -name 'libdatachannel-java.so' | head -n1)
+          if [ -z "$SO_PATH" ]; then
+            echo "::error::未找到编译产物 libdatachannel-java.so"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$SO_PATH" "dist/${ASSET_NAME}"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "dist/${ASSET_NAME}"
+          ls -lh "dist/${ASSET_NAME}"
+
+      - name: Verify ELF architecture, NEEDED deps, and 100% Geyser JNI symbol coverage
+        run: |
+          set -euo pipefail
+          OUT="dist/${ASSET_NAME}"
+          # 1. 架构检查：必须为 AArch64
+          readelf -h "$OUT" | grep -q 'AArch64' \
+            || { echo "::error::产物架构不是 AArch64"; exit 1; }
+
+          # 2. 动态依赖检查：只允许 Android 系统自带库（绝不允许 glibc / musl / libssl / libc++_shared 泄漏）
+          UNEXPECTED=$(readelf -d "$OUT" \
+            | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' \
+            | grep -vx -e 'libc.so' -e 'libdl.so' -e 'libm.so' -e 'liblog.so' || true)
+          if [ -n "$UNEXPECTED" ]; then
+            echo "::error::产物引入了 Android 宿主机不存在的外部依赖：$UNEXPECTED"
+            readelf -d "$OUT"
+            exit 1
+          fi
+          echo "ELF 架构与动态依赖校验通过（仅依赖 Android 系统库）"
+
+          # 3. 与最新 Geyser-Spigot.jar 内的 libdatachannel-java.so 做 100% JNI 符号集合比对
+          curl -fsSL --retry 3 -o geyser-latest.jar \
+            "https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot"
+          unzip -p geyser-latest.jar linux-musl-aarch64/native/libdatachannel-java.so > geyser-ref.so
+          readelf --dyn-syms geyser-ref.so \
+            | grep -oE 'Java_tel_schich_libdatachannel_[A-Za-z0-9_]+' | sort -u > ref_syms.txt
+          readelf --dyn-syms "$OUT" \
+            | grep -oE 'Java_tel_schich_libdatachannel_[A-Za-z0-9_]+' | sort -u > our_syms.txt
+
+          MISSING=$(comm -23 ref_syms.txt our_syms.txt || true)
+          if [ -n "$MISSING" ]; then
+            echo "::error::编译产物缺少 Geyser 所需的 JNI 符号："
+            echo "$MISSING"
+            exit 1
+          fi
+
+          SYM_COUNT=$(wc -l < our_syms.txt | tr -d ' ')
+          SYM_SHA=$(sha256sum our_syms.txt | awk '{print $1}')
+          SO_SHA=$(sha256sum "$OUT" | awk '{print $1}')
+          SO_SIZE=$(stat -c%s "$OUT")
+          NOW_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          echo "JNI 符号校验通过：共 ${SYM_COUNT} 个符号（100% 覆盖最新 Geyser）"
+          cat > "dist/${MANIFEST_NAME}" <<EOF
+          {
+            "version": "${UPSTREAM_VERSION}",
+            "upstreamCommit": "${UPSTREAM_COMMIT}",
+            "assetFileName": "${ASSET_NAME}",
+            "soSha256": "${SO_SHA}",
+            "soSize": ${SO_SIZE},
+            "jniSymbolCount": ${SYM_COUNT},
+            "jniSymbolsSha256": "${SYM_SHA}",
+            "updatedAt": "${NOW_UTC}"
+          }
+          EOF
+          cat "dist/${MANIFEST_NAME}"
+
+          echo "SYM_COUNT=${SYM_COUNT}" >> "$GITHUB_ENV"
+          echo "SYM_SHA=${SYM_SHA}" >> "$GITHUB_ENV"
+          echo "NOW_UTC=${NOW_UTC}" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libdatachannel-android-arm64-${{ env.UPSTREAM_VERSION }}
+          path: |
+            dist/${{ env.ASSET_NAME }}
+            dist/${{ env.MANIFEST_NAME }}
+          if-no-files-found: error
+
+      - name: Publish to GitHub Release (libdatachannel-android)
+        if: env.PUBLISH_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="Android arm64-v8a Bionic 原生 libdatachannel-java.so（静态 OpenSSL 3.6.3，免 PRoot 支持 Geyser 2.13+ / 基岩版 1.26.60+ NetherNet）。\n\n- 上游版本：\`${UPSTREAM_VERSION}\` (\`${UPSTREAM_COMMIT}\`)\n- JNI 符号覆盖：${SYM_COUNT} 个（与最新 Geyser 100% 匹配）\n- 更新时间：${NOW_UTC}"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "dist/${ASSET_NAME}" "dist/${MANIFEST_NAME}" --clobber
+            gh release edit "$RELEASE_TAG" --notes "$(printf '%b' "$NOTES")"
+          else
+            gh release create "$RELEASE_TAG" "dist/${ASSET_NAME}" "dist/${MANIFEST_NAME}" \
+              --title "Android Native libdatachannel-java (arm64-v8a)" \
+              --notes "$(printf '%b' "$NOTES")"
+          fi
+
+      - name: Update upstream-lock.json
+        if: env.PUBLISH_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$LOCK_FILE")"
+          cat > "$LOCK_FILE" <<EOF
+          {
+            "upstreamRepo": "opencollab-incubator/libdatachannel-java",
+            "geyserTomlUrl": "https://raw.githubusercontent.com/GeyserMC/Geyser/master/gradle/libs.versions.toml",
+            "pinnedVersion": "${UPSTREAM_VERSION}",
+            "upstreamCommit": "${UPSTREAM_COMMIT}",
+            "jniSymbolCount": ${SYM_COUNT},
+            "jniSymbolsSha256": "${SYM_SHA}",
+            "releaseRepo": "${GITHUB_REPOSITORY}",
+            "releaseTag": "${RELEASE_TAG}",
+            "assetFileName": "${ASSET_NAME}",
+            "manifestFileName": "${MANIFEST_NAME}",
+            "updatedAt": "${NOW_UTC}"
+          }
+          EOF
+          if [ -z "$(git status --porcelain -- "$LOCK_FILE")" ]; then
+            echo "upstream-lock.json 无变更，跳过提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$LOCK_FILE"
+          git commit -m "chore(native): 同步 libdatachannel-java 基线至 ${UPSTREAM_VERSION} [skip ci]"
+          git push

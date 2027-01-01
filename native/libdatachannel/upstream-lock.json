@@ -1,0 +1,13 @@
+{
+  "upstreamRepo": "opencollab-incubator/libdatachannel-java",
+  "geyserTomlUrl": "https://raw.githubusercontent.com/GeyserMC/Geyser/master/gradle/libs.versions.toml",
+  "pinnedVersion": "0.24.6.0-20261211.180842-17",
+  "upstreamCommit": "15919aa293f5",
+  "jniSymbolCount": 80,
+  "jniSymbolsSha256": "5ed40e87bee545c26ceb373d96d3098162b99c11dfa4b32a7ee0980c04564047",
+  "releaseRepo": "lovehutaocute/Mineoxa",
+  "releaseTag": "libdatachannel-android",
+  "assetFileName": "libdatachannel-java-arm64-v8a.so",
+  "manifestFileName": "libdatachannel-manifest.json",
+  "updatedAt": "2027-01-01T08:00:00Z"
+}

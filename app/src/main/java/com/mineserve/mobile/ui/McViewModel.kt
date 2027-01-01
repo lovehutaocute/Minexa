@@ -611,6 +611,65 @@ class McViewModel(
 
     fun uninstallEasyTierEngine() = easyTierEngineDelegate.uninstallEasyTierEngine()
 
+    // ── Android 原生 NetherNet 库（libdatachannel-java.so，按需在线下载） ──
+
+    private val _netherNetStatus = MutableStateFlow(
+        com.mineserve.mobile.runtime.NetherNetNativeManager.inspectStatus(app.filesDir)
+    )
+    val netherNetStatus: StateFlow<com.mineserve.mobile.runtime.NetherNetNativeStatus> =
+        _netherNetStatus.asStateFlow()
+
+    private val _netherNetDownload = MutableStateFlow<DownloadState>(DownloadState.Idle)
+    val netherNetDownload: StateFlow<DownloadState> = _netherNetDownload.asStateFlow()
+
+    private val _netherNetMessage = MutableStateFlow<String?>(null)
+    val netherNetMessage: StateFlow<String?> = _netherNetMessage.asStateFlow()
+
+    fun clearNetherNetMessage() {
+        _netherNetMessage.value = null
+    }
+
+    fun refreshNetherNetNative() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _netherNetStatus.value =
+                com.mineserve.mobile.runtime.NetherNetNativeManager.inspectStatus(app.filesDir)
+        }
+    }
+
+    fun downloadOrUpdateNetherNetNative() {
+        if (_netherNetDownload.value is DownloadState.Downloading) return
+        _netherNetDownload.value = DownloadState.Downloading(-1f)
+        _netherNetMessage.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = com.mineserve.mobile.runtime.NetherNetNativeManager.ensureInstalled(
+                    filesDir = app.filesDir,
+                    forceUpdate = true,
+                    onProgress = { downloaded, total, _ ->
+                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
+                        _netherNetDownload.value = DownloadState.Downloading(frac)
+                    }
+                )
+                _netherNetStatus.value =
+                    com.mineserve.mobile.runtime.NetherNetNativeManager.inspectStatus(app.filesDir)
+                _netherNetMessage.value = res.message
+            } catch (e: Exception) {
+                _netherNetMessage.value = e.message ?: "下载失败"
+            } finally {
+                _netherNetDownload.value = DownloadState.Idle
+            }
+        }
+    }
+
+    fun deleteNetherNetNative() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.mineserve.mobile.runtime.NetherNetNativeManager.deleteInstalled(app.filesDir)
+            _netherNetStatus.value =
+                com.mineserve.mobile.runtime.NetherNetNativeManager.inspectStatus(app.filesDir)
+            _netherNetMessage.value = if (ok) "已删除 Android 原生 NetherNet 库" else "删除失败"
+        }
+    }
+
     // ── frpc 引擎（内置引擎，不依赖 Termux） ────────────────────────
 
     /** frpc 引擎信息快照，供隧道页展示「已安装 / 未安装」。 */

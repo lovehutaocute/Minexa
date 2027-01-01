@@ -16,6 +16,7 @@ import com.mineserve.mobile.data.ServerState
 import com.mineserve.mobile.data.StartupPhase
 import com.mineserve.mobile.data.StepStatus
 import com.mineserve.mobile.data.StorageLocation
+import com.mineserve.mobile.runtime.NetherNetNativeManager
 import com.mineserve.mobile.runtime.TermuxRuntime
 import com.mineserve.mobile.service.McForegroundService
 import kotlinx.coroutines.CancellationException
@@ -383,10 +384,32 @@ internal class ServerLifecycleOrchestrator(
         val hadGeyserConfigBeforeLaunch = GeyserPlatform.forCore(coreType)
             ?.let { File(serverDir, it.configRelPath).isFile } == true
         if (GeyserSetupManager.patchGeyserConfigIfNeeded(serverDir, coreType)) {
-            termux.emitLog("[Mineoxa] 已自动校准 Geyser config.yml（Floodgate 免正版直连）")
+            termux.emitLog("[Minexa] 已自动校准 Geyser config.yml（Floodgate 免正版直连）")
         }
         if (launchVendor != JavaVendor.Proot && GeyserSetupManager.findInstalledGeyserJar(serverDir) != null) {
-            termux.emitLog("[Mineoxa] 提示：基岩版 1.26.60+ 强制使用 NetherNet（依赖 glibc 的 WebRTC 原生库），Pojav 原生 Java 仅支持旧版 RakNet；若基岩端提示 Terracotta / InitialConnection-149，请在「依赖与环境管理」切换到 PRoot · Java 启动")
+            val filesDir = repo.context.filesDir
+            val preReady = NetherNetNativeManager.readyLibFile(filesDir)
+            val shouldAttemptSync = preReady == null || activeCore?.autoUpdateGeyser == true
+            val nnResult = if (shouldAttemptSync) {
+                runCatching {
+                    NetherNetNativeManager.ensureInstalled(
+                        filesDir = filesDir,
+                        forceUpdate = false,
+                        perSourceTimeoutMs = 12_000L,
+                        overallTimeoutMs = 35_000L,
+                        onLog = { termux.emitLog(it) }
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            val finalReady = NetherNetNativeManager.inspectStatus(filesDir)
+            if (finalReady.installed) {
+                val ver = finalReady.version ?: nnResult?.version ?: "ready"
+                termux.emitLog("[Minexa] 已启用 Android 原生 NetherNet 库 (libdatachannel-java $ver)，免 PRoot 支持基岩版 1.26.60+ 直连")
+            } else {
+                termux.emitLog("[Minexa] 提示：未下载到 Android 原生 NetherNet 库，Pojav/Termux 原生 Java 仅支持旧版 RakNet；若基岩版 1.26.60+ 报 Terracotta / 149，可在「依赖与环境管理 → 依赖」手动下载或切至 PRoot · Java")
+            }
         }
 
         termux.autoRepairRuntime(

@@ -375,6 +375,20 @@
       "suggest": "先从备份快照恢复该世界；若没有备份，可考虑重置世界（会丢失存档，请先确认）。"
     },
     {
+      "id": "geyser-nethernet-native",
+      "level": "Identified",
+      "contains": [
+        "tel.schich.libdatachannel",
+        "NetherNet will not start",
+        "libdatachannel.libc",
+        "Java_tel_schich_libdatachannel"
+      ],
+      "label": "Geyser 原生 NetherNet 库缺失或版本不匹配",
+      "detail": "Geyser 2.13+ 的 NetherNet (WebRTC) 原生库 libdatachannel-java.so 未在当前 Android 原生 Java 环境中加载，或因 Geyser 升级导致 JNI 签名不匹配，基岩版 1.26.60+ 玩家会收到 Terracotta (149) 报错。",
+      "evidence": "检测到 libdatachannel / NetherNet 原生库加载或符号异常",
+      "suggest": "前往「依赖与环境管理 → 依赖」下载或更新「Geyser 原生 NetherNet 库（免 PRoot）」；若当前网络无法拉取最新原生库，可临时在「运行环境」切换到 PRoot · Java 启动。"
+    },
+    {
       "id": "missing-native-library",
       "level": "Identified",
       "contains": [

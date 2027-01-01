@@ -111,10 +111,14 @@ internal class JvmProcessLauncher(
             userLaunchArgs = launchArgs
         )
         logMobileOptimizations(mobileJvmOptimizationsEnabled, activeMobileOpts)
+        val netherNetArg = NetherNetNativeManager.jvmPropertyArgFor(paths.appContext.filesDir, launchArgs)
         val rawTokens = buildList {
             if (nativeAccessArg.isNotBlank()) add(nativeAccessArg.trim())
             if (trustStoreArgs.isNotBlank()) {
                 addAll(JvmArgfileExpander.splitCommandTokens(trustStoreArgs))
+            }
+            if (netherNetArg != null) {
+                add(netherNetArg)
             }
             addAll(
                 JvmArgfileExpander.splitCommandTokens(
@@ -149,9 +153,10 @@ internal class JvmProcessLauncher(
             extraLibraryDirs = extraLibDirs,
             extraEnv = extraEnv
         )
+        val netherNetSummary = if (netherNetArg != null) "native(arm64-v8a)" else "off"
         val envSummary = "[startMc] 启动环境: 来源=${javaVendor.logName} 实现=LibLaunch($jvmFlavor) " +
             "java=${launcherBin.name} jre=${hostJvmHome.name} heaptagfix=内置mallopt(-204) " +
-            "LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
+            "nethernet=$netherNetSummary LD_PRELOAD=${extraEnv["LD_PRELOAD"] ?: "(无)"}"
         logger.lastLaunchEnvSummary = envSummary
         logger.emitLog(envSummary)
         Log.i(TAG, envSummary)

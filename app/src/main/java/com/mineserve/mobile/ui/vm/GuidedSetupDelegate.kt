@@ -16,6 +16,7 @@ import com.mineserve.mobile.data.MirrorUrlResolver
 import com.mineserve.mobile.data.PhpVersion
 import com.mineserve.mobile.data.PropertiesMode
 import com.mineserve.mobile.data.ServerCore
+import com.mineserve.mobile.runtime.NetherNetNativeManager
 import com.mineserve.mobile.server.FabricOptimizationPack
 import com.mineserve.mobile.server.GeyserCompatibilityInfo
 import com.mineserve.mobile.server.GeyserPlatform
@@ -385,6 +386,45 @@ internal class GuidedSetupDelegate(
                         completedItems += "Geyser 互通栈：${geyserRes.installedFiles.size} 个组件已就绪"
                     }
                     warnings += geyserRes.warnings
+
+                    // 按需拉取 Android 原生 libdatachannel-java.so，免 PRoot 支持基岩 1.26.60+ NetherNet
+                    var nnSpeed = 0L
+                    _execution.value = _execution.value.copy(
+                        stage = SetupExecutionStage.InstallingGeyser,
+                        progressPercent = 76,
+                        statusText = "按需准备 Android 原生 NetherNet 库",
+                        detailText = "免 PRoot 支持基岩版 1.26.60+ 联机（约 3.8 MB）",
+                        currentFileName = NetherNetNativeManager.LOCAL_SO_NAME,
+                        downloadedBytes = 0L,
+                        totalBytes = -1L,
+                        speedBps = 0L,
+                        etaSeconds = null,
+                        completedItems = completedItems.toList()
+                    )
+                    val nnRes = NetherNetNativeManager.ensureInstalled(
+                        filesDir = app.filesDir,
+                        forceUpdate = false,
+                        perSourceTimeoutMs = 15_000L,
+                        overallTimeoutMs = 40_000L,
+                        onProgress = { downloaded, total, speed ->
+                            nnSpeed = GuidedSetupLogic.computeEmaSpeed(nnSpeed, speed)
+                            val eta = GuidedSetupLogic.computeEtaSeconds(downloaded, total, nnSpeed)
+                            _execution.value = _execution.value.copy(
+                                stage = SetupExecutionStage.InstallingGeyser,
+                                progressPercent = 78,
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                speedBps = nnSpeed,
+                                etaSeconds = eta,
+                                detailText = buildProgressLine(downloaded, total, nnSpeed, eta)
+                            )
+                        }
+                    )
+                    if (nnRes.ok && nnRes.libFile != null) {
+                        completedItems += "Android 原生 NetherNet 库已就绪（免 PRoot）"
+                    } else {
+                        warnings += "Android 原生 NetherNet 库暂未下载成功，可稍后在「依赖与环境管理 → 依赖」重试或切 PRoot 启动"
+                    }
                 }
 
                 // 4) Fabric 手机端优化包自动安装
