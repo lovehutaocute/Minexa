@@ -63,6 +63,13 @@ object AiProviderPresets {
             defaultModel = "anthropic/claude-sonnet-4"
         ),
         AiProviderPreset(
+            id = "aiapi-network",
+            displayName = "AI API (aiapi.network)",
+            protocol = AiProtocol.OpenAiCompatible,
+            defaultBaseUrl = "https://api.aiapi.network/v1",
+            defaultModel = "gpt-6.1-terra"
+        ),
+        AiProviderPreset(
             id = "ollama",
             displayName = "本地 Ollama / LAN",
             protocol = AiProtocol.OpenAiCompatible,
