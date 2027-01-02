@@ -15,6 +15,7 @@ import com.mineserve.ai.api.AiMessageRole
 import com.mineserve.ai.api.AiOperationMode
 import com.mineserve.ai.api.AiPermissionMode
 import com.mineserve.ai.api.AiProtocol
+import com.mineserve.ai.api.AiProviderPresets
 import com.mineserve.ai.api.AiProviderProfile
 import com.mineserve.ai.api.AiReasoningEffort
 import com.mineserve.ai.api.AiSession
@@ -604,6 +605,14 @@ class AiRuntimeEngineTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test
+    fun aiapiNetworkPresetUsesItsOwnAddress() {
+        val preset = AiProviderPresets.byId("aiapi-network")
+        assertEquals(AiProtocol.OpenAiCompatible, preset.protocol)
+        assertEquals("https://api.aiapi.network/v1", preset.defaultBaseUrl)
+        assertEquals("custom", AiProviderPresets.byId("unknown").id)
     }
 
     @Test
